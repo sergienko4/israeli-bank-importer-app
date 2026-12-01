@@ -167,10 +167,7 @@ function Fields({
         const path = [...basePath, field.key];
         if (field.kind === 'group') {
           return (
-            <View
-              key={field.key}
-              style={[styles.group, basePath.length > 1 ? styles.nested : null]}
-            >
+            <View key={field.key} style={[styles.group, path.length > 1 ? styles.nested : null]}>
               <View style={[styles.groupHead, { borderBottomColor: theme.colors.border }]}>
                 <Text
                   accessibilityRole="header"

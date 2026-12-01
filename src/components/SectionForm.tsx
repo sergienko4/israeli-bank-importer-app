@@ -9,6 +9,7 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { ConfigObject, FieldDef, SectionDef } from '../api/manifest';
 import { getAtPath } from '../config/formState';
+import { sectionBasePath } from '../config/sections';
 import { isFieldVisible } from '../config/visibility';
 import { useTheme } from '../theme/ThemeContext';
 import { FieldInput } from './FieldInput';
@@ -250,7 +251,7 @@ export function SectionForm({
   return (
     <Fields
       fields={section.fields ?? []}
-      basePath={[section.key]}
+      basePath={sectionBasePath(section.key)}
       config={config}
       onChange={onChange}
       onValidityChange={onValidityChange}

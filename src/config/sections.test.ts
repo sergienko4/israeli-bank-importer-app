@@ -1,5 +1,5 @@
 import type { Manifest, SectionDef } from '../api/manifest';
-import { editableSections } from './sections';
+import { editableSections, sectionBasePath } from './sections';
 
 const objectSection: SectionDef = {
   key: 'actualBudget',
@@ -50,5 +50,15 @@ describe('editableSections', () => {
     expect(
       editableSections(manifest([objectSection, bankMapSection, another])).map((s) => s.key),
     ).toEqual(['actualBudget', 'notifications']);
+  });
+});
+
+describe('sectionBasePath', () => {
+  it('puts a named section under its own key', () => {
+    expect(sectionBasePath('proxy')).toEqual(['proxy']);
+  });
+
+  it('puts the root section at the config root', () => {
+    expect(sectionBasePath('')).toEqual([]);
   });
 });

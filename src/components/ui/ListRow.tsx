@@ -17,6 +17,8 @@ interface ListRowProps {
   title: string;
   /** Secondary text under the title. */
   subtitle?: string;
+  /** Lines the subtitle may use; 0 means no limit. Default 3. */
+  subtitleLines?: number;
   /** Leading Ionicons glyph. */
   icon?: keyof typeof Ionicons.glyphMap;
   /** Press handler; a chevron is shown when set unless `right` is provided. */
@@ -45,6 +47,7 @@ interface RowIconProps {
 interface RowTextsProps {
   title: string;
   subtitle?: string;
+  subtitleLines: number;
   danger: boolean;
 }
 
@@ -66,7 +69,12 @@ function RowIcon({ icon, tint }: Readonly<RowIconProps>): ReactElement | null {
   );
 }
 
-function RowTexts({ title, subtitle, danger }: Readonly<RowTextsProps>): ReactElement {
+function RowTexts({
+  title,
+  subtitle,
+  subtitleLines,
+  danger,
+}: Readonly<RowTextsProps>): ReactElement {
   const theme = useTheme();
   const titleColor = danger ? theme.colors.danger : theme.colors.text;
 
@@ -74,7 +82,10 @@ function RowTexts({ title, subtitle, danger }: Readonly<RowTextsProps>): ReactEl
     <View style={styles.texts}>
       <Text style={[theme.typography.bodyMedium, { color: titleColor }]}>{title}</Text>
       {subtitle ? (
-        <Text style={[theme.typography.small, { color: theme.colors.textMuted }]} numberOfLines={3}>
+        <Text
+          style={[theme.typography.small, { color: theme.colors.textMuted }]}
+          numberOfLines={subtitleLines === 0 ? undefined : subtitleLines}
+        >
           {subtitle}
         </Text>
       ) : null}
@@ -148,6 +159,7 @@ function rowPadding(
 export function ListRow({
   title,
   subtitle,
+  subtitleLines = 3,
   icon,
   onPress,
   right,
@@ -167,7 +179,7 @@ export function ListRow({
   const content = (
     <>
       <RowIcon icon={icon} tint={tint} />
-      <RowTexts title={title} subtitle={subtitle} danger={danger} />
+      <RowTexts title={title} subtitle={subtitle} subtitleLines={subtitleLines} danger={danger} />
       <RowTrailing right={right} onPress={onPress} color={theme.colors.textSubtle} />
     </>
   );

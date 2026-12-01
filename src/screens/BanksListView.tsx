@@ -120,6 +120,8 @@ export function BanksListView({
               <Entrance key={id} index={index}>
                 <ListRow
                   title={nameOf(id)}
+                  accessibilityLabel={`Add ${nameOf(id)}`}
+                  accessibilityHint="Adds this bank to your configuration."
                   right={
                     <Text
                       style={[
@@ -135,7 +137,7 @@ export function BanksListView({
                     onStartAdd(id);
                   }}
                 />
-                {index < catalog.length - 1 ? <Divider style={styles.indent} /> : null}
+                {index < catalog.length - 1 ? <Divider style={styles.catalogueIndent} /> : null}
               </Entrance>
             ))}
           </Card>
@@ -148,6 +150,7 @@ export function BanksListView({
 const styles = StyleSheet.create({
   menu: { overflow: 'hidden' },
   indent: { marginLeft: 52 },
+  catalogueIndent: { marginLeft: 16 },
   sectionLabel: { marginBottom: 8, marginLeft: 4 },
   addLabel: { marginTop: 20 },
   addAction: { fontWeight: '500' },

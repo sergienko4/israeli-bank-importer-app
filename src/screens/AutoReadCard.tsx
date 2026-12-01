@@ -101,6 +101,7 @@ export function AutoReadCard(): ReactElement {
         <ListRow
           icon="chatbox-ellipses-outline"
           title="Read codes from messages"
+          subtitleLines={0}
           subtitle="Android will ask to let this app receive SMS. It never reads your existing messages. A code that arrives before the importer asks is kept for ten minutes, then dropped."
           accessibilityRole="switch"
           accessibilityState={{ checked: enabled }}
@@ -122,7 +123,14 @@ export function AutoReadCard(): ReactElement {
           }
         />
       </Card>
-      <Text style={[theme.typography.small, styles.hint, { color: theme.colors.textMuted }]}>
+      <Text
+        style={[
+          theme.typography.small,
+          styles.hint,
+          styles.caution,
+          { color: theme.colors.textMuted },
+        ]}
+      >
         This permission covers every incoming message, not only bank codes. The app reads one only
         while it is waiting for a code and discards it immediately. If that trade is not worth it to
         you, leave this off. The consent prompt still works with one tap.
@@ -134,6 +142,7 @@ export function AutoReadCard(): ReactElement {
 
 const styles = StyleSheet.create({
   hint: { marginBottom: 12, marginLeft: 4 },
+  caution: { marginTop: 12 },
   menu: { overflow: 'hidden' },
   section: { marginTop: 24 },
 });

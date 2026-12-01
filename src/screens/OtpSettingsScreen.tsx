@@ -122,6 +122,7 @@ function AutoSubmitCard(): ReactElement {
         <ListRow
           icon="flash-outline"
           title="Submit codes automatically"
+          subtitleLines={0}
           subtitle="You get three seconds to cancel. Only whole codes that arrive at once count. Typing is never submitted for you."
           accessibilityRole="switch"
           accessibilityState={{ checked: enabled }}
@@ -206,39 +207,41 @@ export function OtpSettingsScreen({ onBack }: Readonly<Props>): ReactElement {
       <Text style={[theme.typography.small, styles.hint, { color: theme.colors.textMuted }]}>
         Choose how the importer asks you for a bank&apos;s one-time code during login.
       </Text>
-      <Card padded={false} style={styles.menu}>
-        {CHOICES.map((choice) => {
-          const selected = choice.channel === channel;
-          return (
-            <ListRow
-              key={choice.channel}
-              icon={choice.icon}
-              title={choice.title}
-              subtitle={choice.subtitle}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: selected, selected, disabled: saving }}
-              accessibilityHint="Selects this OTP delivery method."
-              onPress={() => {
-                if (!saving) {
-                  void choose(choice.channel);
+      <View accessibilityRole="radiogroup" accessibilityLabel="OTP delivery method">
+        <Card padded={false} style={styles.menu}>
+          {CHOICES.map((choice) => {
+            const selected = choice.channel === channel;
+            return (
+              <ListRow
+                key={choice.channel}
+                icon={choice.icon}
+                title={choice.title}
+                subtitle={choice.subtitle}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected, selected, disabled: saving }}
+                accessibilityHint="Selects this OTP delivery method."
+                onPress={() => {
+                  if (!saving) {
+                    void choose(choice.channel);
+                  }
+                }}
+                right={
+                  selected ? (
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={20}
+                      color={theme.colors.primary}
+                      accessible={false}
+                    />
+                  ) : (
+                    <View style={[styles.dot, { borderColor: theme.colors.borderStrong }]} />
+                  )
                 }
-              }}
-              right={
-                selected ? (
-                  <Ionicons
-                    name="checkmark-circle"
-                    size={22}
-                    color={theme.colors.primary}
-                    accessible={false}
-                  />
-                ) : (
-                  <View style={[styles.dot, { borderColor: theme.colors.borderStrong }]} />
-                )
-              }
-            />
-          );
-        })}
-      </Card>
+              />
+            );
+          })}
+        </Card>
+      </View>
       {/* Only shown for the app channel: with Telegram the code never reaches
           this field, so an auto-submit switch here would do nothing. */}
       {channel === 'app' ? <AutoSubmitCard /> : null}

@@ -167,7 +167,10 @@ function Fields({
         const path = [...basePath, field.key];
         if (field.kind === 'group') {
           return (
-            <View key={field.key} style={styles.group}>
+            <View
+              key={field.key}
+              style={[styles.group, basePath.length > 1 ? styles.nested : null]}
+            >
               <View style={[styles.groupHead, { borderBottomColor: theme.colors.border }]}>
                 <Text
                   accessibilityRole="header"
@@ -243,7 +246,7 @@ export function SectionForm({
   const theme = useTheme();
   if (section.kind !== 'object') {
     return (
-      <Text style={[styles.help, { color: theme.colors.textSubtle }]}>
+      <Text style={[theme.typography.small, styles.help, { color: theme.colors.textMuted }]}>
         This section is managed in the web portal.
       </Text>
     );
@@ -262,6 +265,7 @@ export function SectionForm({
 
 const styles = StyleSheet.create({
   group: { marginBottom: 24 },
+  nested: { paddingLeft: 12 },
   groupHead: { borderBottomWidth: 1, paddingBottom: 8, marginBottom: 12 },
   help: { marginTop: 4, marginBottom: 8 },
   listRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },

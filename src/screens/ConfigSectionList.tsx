@@ -2,7 +2,6 @@
  * Configuration section picker: the manifest's editable sections plus the
  * device-only OTP delivery screen.
  */
-import type { Ionicons } from '@expo/vector-icons';
 import type { ReactElement } from 'react';
 import { StyleSheet, Text } from 'react-native';
 
@@ -10,29 +9,7 @@ import type { SectionDef } from '../api/manifest';
 import { AppHeader, Card, Divider, Entrance, ListRow, Screen, SectionHead } from '../components/ui';
 import { haptics } from '../lib/haptics';
 import { useTheme } from '../theme/ThemeContext';
-
-/** Icons for the sections this app knows; the manifest no longer supplies one. */
-const SECTION_ICONS: Record<string, keyof typeof Ionicons.glyphMap> = {
-  general: 'options-outline',
-  actual: 'cash-outline',
-  alerts: 'notifications-outline',
-  categories: 'pricetags-outline',
-  logging: 'document-text-outline',
-  proxy: 'globe-outline',
-  portal: 'desktop-outline',
-};
-
-/** Shown for a section the map does not know. */
-const FALLBACK_ICON: keyof typeof Ionicons.glyphMap = 'cube-outline';
-
-/**
- * Picks the icon for a section key.
- * @param key - The manifest section key.
- * @returns The icon, or the fallback.
- */
-function sectionIcon(key: string): keyof typeof Ionicons.glyphMap {
-  return SECTION_ICONS[key] ?? FALLBACK_ICON;
-}
+import { sectionIcon } from './sectionIcons';
 
 interface ConfigSectionListProps {
   sections: SectionDef[];

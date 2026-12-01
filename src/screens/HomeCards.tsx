@@ -12,7 +12,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { RunEntry } from '../api/status';
 import { Card, Entrance, ListRow, Skeleton, StatusPill } from '../components/ui';
-import { bankCountCardLabel, lastImportCardLabel } from '../lib/a11yLabels';
+import { bankCountCardLabel, bankRunRowLabel, lastImportCardLabel } from '../lib/a11yLabels';
 import { haptics } from '../lib/haptics';
 import { relativeTime, runSummary } from '../lib/homeOverview';
 import { useTheme } from '../theme/ThemeContext';
@@ -73,6 +73,52 @@ function bankOutcome(run: RunEntry): string {
 }
 
 /**
+ * Picks the line beside a bank in the run panel.
+ *
+ * Only a recorded failure is marked failed; any other outcome word the
+ * importer uses (for example a skip) is shown as itself, with its count.
+ * @param bank - The bank outcome.
+ * @returns The line to show.
+ */
+function bankLineText(bank: RunEntry['banks'][number]): string {
+  if (bank.status === 'failure') {
+    return 'failed';
+  }
+  if (bank.status === 'success') {
+    return `${String(bank.txns)} txns`;
+  }
+  return `${bank.status} ${String(bank.txns)}`;
+}
+
+/**
+ * Narrows a bank outcome to the ones that recorded an error.
+ * @param bank - The bank outcome.
+ * @returns True when the bank carries an error message.
+ */
+function hasError(
+  bank: RunEntry['banks'][number],
+): bank is RunEntry['banks'][number] & { error: string } {
+  return typeof bank.error === 'string' && bank.error.length > 0;
+}
+
+/**
+ * Builds the spoken detail for a run: one sentence per bank and any error.
+ * @param run - The run, or null.
+ * @returns The detail sentences, or an empty string.
+ */
+function runDetail(run: RunEntry | null): string {
+  if (!run) {
+    return '';
+  }
+  const banks = run.banks.map(bankRunRowLabel).join(' ');
+  const errors = run.banks
+    .filter(hasError)
+    .map((bank) => `${bank.name}: ${bank.error}`)
+    .join(' ');
+  return [banks, errors].filter(Boolean).join(' ');
+}
+
+/**
  * Renders the brand mark, the app name and the connection state.
  * @param props - The saved importer address.
  * @returns The masthead element.
@@ -113,7 +159,7 @@ export function HomeMasthead({ baseUrl }: Readonly<HomeMastheadProps>): ReactEle
 
 function BankLine({ bank }: Readonly<BankLineProps>): ReactElement {
   const theme = useTheme();
-  const failed = bank.status !== 'success';
+  const failed = bank.status === 'failure';
 
   return (
     <View style={styles.bankLine}>
@@ -127,7 +173,7 @@ function BankLine({ bank }: Readonly<BankLineProps>): ReactElement {
           { color: failed ? theme.colors.danger : theme.colors.textMuted },
         ]}
       >
-        {failed ? 'failed' : `${String(bank.txns)} txns`}
+        {bankLineText(bank)}
       </Text>
     </View>
   );
@@ -248,13 +294,15 @@ export function RunPanel({
   const theme = useTheme();
   const summary = last ? runSummary(last) : null;
   const when = last ? relativeTime(last.timestamp) : null;
+  const detail = runDetail(last);
+  const label = lastImportCardLabel({ loading, unavailable, summary, when });
 
   return (
     <Entrance index={1}>
       <Card padded={false} style={styles.panel}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={lastImportCardLabel({ loading, unavailable, summary, when })}
+          accessibilityLabel={detail ? `${label} ${detail}` : label}
           accessibilityHint="Shows recent importer runs and per-bank results."
           onPress={onOpen}
           onPressIn={() => {

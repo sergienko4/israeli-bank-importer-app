@@ -163,7 +163,7 @@ export function Sheet({
             },
           ]}
         >
-          <View style={[styles.handle, { backgroundColor: theme.colors.borderStrong }]} />
+          <View style={[styles.handle, { backgroundColor: theme.colors.border }]} />
           {title ? (
             <Text
               accessibilityRole="header"

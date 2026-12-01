@@ -70,7 +70,6 @@ export function StatusPill({
         {
           backgroundColor: style.bg,
           borderRadius: theme.radius.pill,
-          opacity: pop.opacity,
           transform: [{ scale: pop.scale }],
         },
       ]}

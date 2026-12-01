@@ -141,6 +141,7 @@ export function Screen({
   });
 
   const contentContainerStyle = [
+    styles.column,
     { padding: pad, paddingBottom: pad + theme.spacing.xl },
     contentStyle,
   ];
@@ -165,7 +166,10 @@ export function Screen({
     // input, but leaving the branch unprotected means the first field added here
     // is invisible while being typed into — the exact bug this change fixes, and
     // one the `TextInput` lint guard cannot see because it is a layout choice.
-    <KeyboardAvoidingView behavior="padding" style={[styles.flex, { padding: pad }, contentStyle]}>
+    <KeyboardAvoidingView
+      behavior="padding"
+      style={[styles.flex, styles.column, { padding: pad }, contentStyle]}
+    >
       {children}
     </KeyboardAvoidingView>
   );
@@ -183,4 +187,10 @@ export function Screen({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  /**
+   * One container recipe for every screen. On a phone the column fills the
+   * width; on a tablet it stops at a readable measure instead of stretching
+   * every row and field to the bezel.
+   */
+  column: { width: '100%', maxWidth: 560, alignSelf: 'center' },
 });

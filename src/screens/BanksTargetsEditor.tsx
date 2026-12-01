@@ -6,7 +6,7 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import type { FieldDef } from '../api/manifest';
 import { FieldInput } from '../components/FieldInput';
-import { Button, Card, SectionLabel } from '../components/ui';
+import { Button, Card, SectionHead } from '../components/ui';
 import { animateNextLayout } from '../lib/layoutAnimation';
 import { useReducedMotion } from '../lib/useReducedMotion';
 import { useTheme } from '../theme/ThemeContext';
@@ -93,7 +93,7 @@ export function BanksTargetsEditor({
 
   return (
     <View style={styles.targets}>
-      <SectionLabel style={styles.sectionLabel}>TARGETS</SectionLabel>
+      <SectionHead style={styles.sectionLabel}>Targets</SectionHead>
       {targets.map((target, index) => (
         <Card key={targetId(target)} elevation={0} style={styles.targetCard}>
           <View style={styles.targetHeader}>

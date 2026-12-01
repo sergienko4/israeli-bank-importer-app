@@ -1,8 +1,12 @@
 /**
- * Entrance animation wrapper: fades and slides its children up on mount, with an
- * optional stagger derived from a list index. Uses the built-in Animated API
+ * Entrance animation wrapper: slides its children up into place on mount, with
+ * an optional stagger derived from a list index. Uses the built-in Animated API
  * (native driver) so it runs smoothly without extra native dependencies, and
  * collapses to an instant appearance when reduced motion is requested.
+ *
+ * Only the transform is animated. Content is painted at full opacity from the
+ * first frame, because a mount fade that fails to run would leave the screen
+ * permanently blank.
  */
 import type { ReactElement, ReactNode } from 'react';
 import { useEffect, useState } from 'react';
@@ -26,7 +30,7 @@ interface EntranceProps {
 }
 
 /**
- * Animates children in with a fade and slide transition.
+ * Animates children in with a short slide.
  * @param props - Entrance configuration.
  * @returns The animated container element.
  */
@@ -60,11 +64,14 @@ export function Entrance({
   }, [progress, index, reducedMotion]);
 
   const translate = progress.interpolate({ inputRange: [0, 1], outputRange: [distance, 0] });
+  // Opacity is deliberately not animated: a native-driven fade that fails to
+  // start (for example while the parent screen is still transitioning) leaves
+  // real content invisible with no way for the user to bring it back. The
+  // entrance is a short slide, so the content is on screen from the first frame.
   return (
     <Animated.View
       style={[
         {
-          opacity: progress,
           transform: [axis === 'x' ? { translateX: translate } : { translateY: translate }],
         },
         style,

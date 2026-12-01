@@ -182,7 +182,6 @@ export function TextControl({
           styles.input,
           {
             borderColor: inputBorder(theme, invalid, focused),
-            borderWidth: focused ? 2 : 1,
             backgroundColor: theme.colors.surface,
             color: theme.colors.text,
             borderRadius: theme.radius.md,
@@ -218,5 +217,5 @@ export function TextControl({
 
 const styles = StyleSheet.create({
   fieldError: { fontSize: 12, marginTop: 6 },
-  input: { minHeight: 44, padding: 12, fontSize: 16 },
+  input: { minHeight: 40, padding: 8, borderWidth: 2, fontSize: 16, lineHeight: 20 },
 });

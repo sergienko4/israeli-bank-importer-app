@@ -1,9 +1,10 @@
 /**
- * Uppercase section heading above a card group.
+ * Sentence-case heading above a group of rows or a card.
  *
  * A heading role is what lets a screen-reader user jump between sections
- * instead of swiping through every row to learn the structure. The same label
- * used to be copy-pasted into six screens with slightly different margins.
+ * instead of swiping through every row to learn the structure. The label sits
+ * in the body face at the h3 step, untracked, so it reads as a heading rather
+ * than as a machine-set caption.
  */
 import type { ReactElement } from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
@@ -11,8 +12,8 @@ import { StyleSheet, Text } from 'react-native';
 
 import { useTheme } from '../../theme/ThemeContext';
 
-interface SectionLabelProps {
-  /** Heading text, shown uppercase by the JSX caller. */
+interface SectionHeadProps {
+  /** Heading text, written in sentence case. */
   children: string;
   /** Extra spacing for the screen's layout. */
   style?: StyleProp<TextStyle>;
@@ -23,12 +24,12 @@ interface SectionLabelProps {
  * @param props - The heading text and optional layout style.
  * @returns The heading element.
  */
-export function SectionLabel({ children, style }: Readonly<SectionLabelProps>): ReactElement {
+export function SectionHead({ children, style }: Readonly<SectionHeadProps>): ReactElement {
   const theme = useTheme();
   return (
     <Text
       accessibilityRole="header"
-      style={[theme.typography.caption, styles.label, { color: theme.colors.textSubtle }, style]}
+      style={[theme.typography.h3, styles.head, { color: theme.colors.text }, style]}
     >
       {children}
     </Text>
@@ -36,5 +37,5 @@ export function SectionLabel({ children, style }: Readonly<SectionLabelProps>): 
 }
 
 const styles = StyleSheet.create({
-  label: { letterSpacing: 0.6 },
+  head: { marginBottom: 8 },
 });

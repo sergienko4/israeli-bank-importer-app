@@ -12,7 +12,7 @@ import { getConfig, getStatus } from '../api/importerClient';
 import type { ConfigObject } from '../api/manifest';
 import type { RunEntry } from '../api/status';
 import { useAuth } from '../auth/AuthContext';
-import { Banner, Button, Screen, SectionLabel } from '../components/ui';
+import { Banner, Button, Screen, SectionHead } from '../components/ui';
 import { haptics } from '../lib/haptics';
 import { banksConfigured, latestRun } from '../lib/homeOverview';
 import { isOverviewTimeout, withOverviewTimeout } from '../lib/overviewTimeout';
@@ -111,7 +111,7 @@ export function HomeScreen({ onNavigate }: Readonly<Props>): ReactElement {
       <HomeHero />
       <ConnectionCard baseUrl={connection?.baseUrl} />
 
-      <SectionLabel style={styles.section}>OVERVIEW</SectionLabel>
+      <SectionHead style={styles.section}>Overview</SectionHead>
 
       {overviewError && !loading ? (
         <View style={styles.overviewNote}>

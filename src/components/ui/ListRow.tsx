@@ -40,8 +40,6 @@ interface ListRowProps {
 interface RowIconProps {
   icon?: keyof typeof Ionicons.glyphMap;
   emoji?: string;
-  bubbleBg: string;
-  radius: number;
   tint: string;
 }
 
@@ -57,19 +55,13 @@ interface RowTrailingProps {
   color: string;
 }
 
-function RowIcon({
-  icon,
-  emoji,
-  bubbleBg,
-  radius,
-  tint,
-}: Readonly<RowIconProps>): ReactElement | null {
+function RowIcon({ icon, emoji, tint }: Readonly<RowIconProps>): ReactElement | null {
   if (!icon && !emoji) {
     return null;
   }
 
   return (
-    <View style={[styles.bubble, { backgroundColor: bubbleBg, borderRadius: radius }]}>
+    <View style={styles.icon}>
       {emoji ? <Text style={styles.emoji}>{emoji}</Text> : null}
       {!emoji && icon ? <Ionicons name={icon} size={20} color={tint} accessible={false} /> : null}
     </View>
@@ -82,9 +74,9 @@ function RowTexts({ title, subtitle, danger }: Readonly<RowTextsProps>): ReactEl
 
   return (
     <View style={styles.texts}>
-      <Text style={[theme.typography.h3, { color: titleColor }]}>{title}</Text>
+      <Text style={[theme.typography.bodyMedium, { color: titleColor }]}>{title}</Text>
       {subtitle ? (
-        <Text style={[theme.typography.small, { color: theme.colors.textMuted }]} numberOfLines={2}>
+        <Text style={[theme.typography.small, { color: theme.colors.textMuted }]} numberOfLines={3}>
           {subtitle}
         </Text>
       ) : null}
@@ -105,15 +97,13 @@ function RowTrailing({ right, onPress, color }: Readonly<RowTrailingProps>): Rea
 }
 
 /**
- * Resolves the row's icon tint and bubble fill.
+ * Resolves the row's icon tint.
  * @param theme - The active theme.
  * @param danger - Whether the row is destructive.
- * @returns The tint and bubble colours.
+ * @returns The tint.
  */
-function rowTone(theme: Theme, danger: boolean): { tint: string; bubbleBg: string } {
-  return danger
-    ? { tint: theme.colors.danger, bubbleBg: theme.colors.dangerSoft }
-    : { tint: theme.colors.primary, bubbleBg: theme.colors.primarySoft };
+function rowTone(theme: Theme, danger: boolean): { tint: string } {
+  return { tint: danger ? theme.colors.danger : theme.colors.textMuted };
 }
 
 /**
@@ -146,7 +136,7 @@ function rowPadding(
   hasTrailing: boolean,
 ): { paddingVertical: number; paddingLeft: number; paddingRight: number } {
   return {
-    paddingVertical: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
     paddingLeft: theme.spacing.lg,
     paddingRight: hasTrailing ? theme.spacing.sm : theme.spacing.lg,
   };
@@ -172,21 +162,22 @@ export function ListRow({
 }: Readonly<ListRowProps>): ReactElement {
   const theme = useTheme();
   const press = usePressScale(0.98);
-  const { tint, bubbleBg } = rowTone(theme, danger);
+  const { tint } = rowTone(theme, danger);
   const accessibleName = rowName(title, subtitle);
   const hasTrailing = hasContent(trailing);
 
   const content = (
     <>
-      <RowIcon icon={icon} emoji={emoji} bubbleBg={bubbleBg} radius={theme.radius.md} tint={tint} />
+      <RowIcon icon={icon} emoji={emoji} tint={tint} />
       <RowTexts title={title} subtitle={subtitle} danger={danger} />
       <RowTrailing right={right} onPress={onPress} color={theme.colors.textSubtle} />
     </>
   );
 
   const rowStyle = {
-    paddingVertical: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
     paddingHorizontal: theme.spacing.lg,
+    minHeight: 56,
     backgroundColor: theme.colors.surface,
   };
 
@@ -235,10 +226,10 @@ export function ListRow({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
   shell: { flexDirection: 'row', alignItems: 'center' },
-  pressable: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  bubble: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  pressable: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
+  icon: { width: 24, alignItems: 'center', justifyContent: 'center' },
   emoji: { fontSize: 20 },
   texts: { flex: 1 },
 });

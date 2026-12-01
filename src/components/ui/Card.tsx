@@ -5,10 +5,9 @@
  */
 import type { ReactElement, ReactNode } from 'react';
 import type { AccessibilityRole, StyleProp, ViewStyle } from 'react-native';
-import { Animated, Pressable, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
 import { haptics } from '../../lib/haptics';
-import { usePressScale } from '../../lib/usePressScale';
 import type { Elevation } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
 
@@ -47,7 +46,6 @@ export function Card({
   style,
 }: Readonly<CardProps>): ReactElement {
   const theme = useTheme();
-  const press = usePressScale();
   const cardStyle: StyleProp<ViewStyle> = [
     {
       backgroundColor: theme.colors.surface,
@@ -68,21 +66,20 @@ export function Card({
 
   const pressIn = (): void => {
     haptics.light();
-    press.onPressIn();
   };
   return (
-    <Animated.View style={{ transform: [{ scale: press.scale }] }}>
-      <Pressable
-        accessibilityRole={accessibilityRole}
-        accessibilityLabel={accessibilityLabel}
-        accessibilityHint={accessibilityHint}
-        onPress={onPress}
-        onPressIn={pressIn}
-        onPressOut={press.onPressOut}
-        style={({ pressed }) => [cardStyle, { opacity: pressed ? 0.92 : 1 }]}
-      >
-        {children}
-      </Pressable>
-    </Animated.View>
+    <Pressable
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
+      onPress={onPress}
+      onPressIn={pressIn}
+      style={({ pressed }) => [
+        cardStyle,
+        pressed ? { backgroundColor: theme.colors.surfaceAlt } : null,
+      ]}
+    >
+      {children}
+    </Pressable>
   );
 }

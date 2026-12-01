@@ -83,7 +83,7 @@ function FieldLabel({ label }: Readonly<FieldLabelProps>): ReactElement | null {
   }
 
   return (
-    <Text style={[theme.typography.caption, styles.label, { color: theme.colors.textMuted }]}>
+    <Text style={[theme.typography.label, styles.label, { color: theme.colors.textMuted }]}>
       {label}
     </Text>
   );
@@ -137,17 +137,20 @@ function FieldSupportText({ error, help }: Readonly<FieldSupportTextProps>): Rea
   const theme = useTheme();
   if (error) {
     return (
-      <Text style={[theme.typography.small, { color: theme.colors.danger, marginTop: 6 }]}>
+      <View style={styles.supportRow}>
         {/* The mark carries the error where colour cannot: a red border alone
             says nothing to a screen reader or to anyone who cannot see red. */}
-        ⚠ {error}
-      </Text>
+        <Ionicons name="alert-circle" size={14} color={theme.colors.danger} accessible={false} />
+        <Text style={[theme.typography.small, styles.supportText, { color: theme.colors.danger }]}>
+          {error}
+        </Text>
+      </View>
     );
   }
 
   if (help) {
     return (
-      <Text style={[theme.typography.small, { color: theme.colors.textSubtle, marginTop: 6 }]}>
+      <Text style={[theme.typography.small, styles.help, { color: theme.colors.textSubtle }]}>
         {help}
       </Text>
     );
@@ -193,11 +196,9 @@ export function TextField({
           styles.field,
           {
             borderColor,
-            borderWidth: focused ? 2 : 1,
             backgroundColor: theme.colors.surface,
             borderRadius: theme.radius.md,
-            paddingHorizontal: theme.spacing.md,
-            paddingVertical: focused ? theme.spacing.md - 1 : theme.spacing.md,
+            paddingHorizontal: theme.spacing.md - 1,
           },
         ]}
       >
@@ -235,9 +236,12 @@ export function TextField({
 
 const styles = StyleSheet.create({
   root: { marginBottom: 4 },
-  label: { marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.4 },
-  field: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  label: { marginBottom: 6 },
+  field: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 2, minHeight: 40 },
   leading: { marginRight: 2 },
-  input: { flex: 1, fontSize: 16, padding: 0 },
+  input: { flex: 1, fontSize: 16, lineHeight: 20, padding: 0 },
   reveal: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
+  supportRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6 },
+  supportText: { flex: 1 },
+  help: { marginTop: 6 },
 });

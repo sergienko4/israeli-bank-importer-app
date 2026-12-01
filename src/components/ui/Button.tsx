@@ -63,14 +63,21 @@ function variantColors(
   }
 }
 
+/**
+ * App-dense control heights, with the 44 pt target restored by hit-slop
+ * rather than by making every button tall.
+ */
 const SIZES: Record<
   ButtonSize,
   { padV: number; fontSize: number; iconSize: number; height: number }
 > = {
-  sm: { padV: 8, fontSize: 14, iconSize: 16, height: 38 },
-  md: { padV: 12, fontSize: 15, iconSize: 18, height: 48 },
-  lg: { padV: 15, fontSize: 16, iconSize: 20, height: 54 },
+  sm: { padV: 6, fontSize: 14, iconSize: 16, height: 34 },
+  md: { padV: 8, fontSize: 15, iconSize: 18, height: 40 },
+  lg: { padV: 12, fontSize: 16, iconSize: 20, height: 48 },
 };
+
+/** The minimum touch target, achieved with hit-slop on short controls. */
+const MIN_TARGET = 44;
 
 /**
  * Resolves the palette of an inactive button.
@@ -183,6 +190,7 @@ export function Button({
   );
   const blocked = disabled || loading;
   const press = usePressScale(0.96);
+  const verticalHit = Math.max(0, Math.ceil((MIN_TARGET - dims.height) / 2));
 
   const pressIn = (): void => {
     if (blocked) {
@@ -204,13 +212,14 @@ export function Button({
         accessibilityLabel={title}
         accessibilityState={{ disabled: blocked, busy: loading }}
         disabled={blocked}
+        hitSlop={{ top: verticalHit, bottom: verticalHit }}
         onPress={onPress}
         onPressIn={pressIn}
         onPressOut={press.onPressOut}
         style={({ pressed }) => [
           styles.base,
           {
-            minHeight: Math.max(dims.height, 44),
+            minHeight: dims.height,
             minWidth: 44,
             paddingVertical: dims.padV,
             paddingHorizontal: theme.spacing.lg,

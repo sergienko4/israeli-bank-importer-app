@@ -45,7 +45,6 @@ export function EmptyState({
           {
             backgroundColor: theme.colors.primarySoft,
             borderRadius: theme.radius.pill,
-            opacity: pop.opacity,
             transform: [{ scale: pop.scale }],
           },
         ]}

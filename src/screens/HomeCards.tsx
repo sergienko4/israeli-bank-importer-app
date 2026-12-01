@@ -86,11 +86,7 @@ export function ConnectionCard({ baseUrl }: Readonly<ConnectionCardProps>): Reac
     <Entrance index={1}>
       <Card style={styles.connection} elevation={2}>
         <View style={styles.rowBetween}>
-          <Text
-            style={[theme.typography.caption, styles.eyebrow, { color: theme.colors.textSubtle }]}
-          >
-            IMPORTER
-          </Text>
+          <Text style={[theme.typography.label, { color: theme.colors.textSubtle }]}>Importer</Text>
           <StatusPill label="Connected" tone="success" />
         </View>
         <Text style={[theme.typography.bodyMedium, { color: theme.colors.text }]}>{baseUrl}</Text>
@@ -280,7 +276,6 @@ const styles = StyleSheet.create({
   logo: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   connection: { gap: 10 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  eyebrow: { letterSpacing: 0.6 },
   card: { gap: 12 },
   cardAction: { minHeight: 44, justifyContent: 'center', borderRadius: 8 },
   cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

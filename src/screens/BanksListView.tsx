@@ -14,7 +14,7 @@ import {
   Entrance,
   ListRow,
   Screen,
-  SectionLabel,
+  SectionHead,
 } from '../components/ui';
 import { targetsLabel } from '../lib/bankDrafts';
 import { useTheme } from '../theme/ThemeContext';
@@ -76,7 +76,7 @@ export function BanksListView({
         </Entrance>
       ) : (
         <>
-          <SectionLabel style={styles.sectionLabel}>YOUR BANKS</SectionLabel>
+          <SectionHead style={styles.sectionLabel}>Your banks</SectionHead>
           <Card padded={false} style={styles.menu}>
             {configuredIds.map((id, index) => (
               <Entrance key={id} index={index}>
@@ -114,7 +114,7 @@ export function BanksListView({
 
       {catalog.length > 0 ? (
         <>
-          <SectionLabel style={[styles.sectionLabel, styles.addLabel]}>ADD A BANK</SectionLabel>
+          <SectionHead style={[styles.sectionLabel, styles.addLabel]}>Add a bank</SectionHead>
           <Card padded={false} style={styles.menu}>
             {catalog.map((id, index) => (
               <Entrance key={id} index={index}>

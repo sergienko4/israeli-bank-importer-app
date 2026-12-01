@@ -9,10 +9,9 @@
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactElement } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useAnnounceOnChange } from '../../lib/useAnnounce';
-import { useMountPop } from '../../lib/useMountPop';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
 
@@ -102,23 +101,19 @@ export function Banner({
   announcement,
 }: Readonly<BannerProps>): ReactElement | null {
   const theme = useTheme();
-  const pop = useMountPop();
   useAnnounceOnChange(bannerAnnouncement(messages, tone, announcement));
   if (messages.length === 0) {
     return null;
   }
 
   const style = resolveBannerToneStyle(theme, tone);
-  const translateY = pop.opacity.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] });
   return (
-    <Animated.View
+    <View
       style={[
         styles.root,
         {
           backgroundColor: style.bg,
           borderRadius: theme.radius.md,
-          opacity: pop.opacity,
-          transform: [{ translateY }],
         },
       ]}
     >
@@ -157,7 +152,7 @@ export function Banner({
           </Pressable>
         ) : null}
       </View>
-    </Animated.View>
+    </View>
   );
 }
 

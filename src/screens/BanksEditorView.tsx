@@ -13,7 +13,7 @@ import {
   Card,
   ListRow,
   Screen,
-  SectionLabel,
+  SectionHead,
   Sheet,
 } from '../components/ui';
 import { useGuardedBack, useInvalidFields } from '../lib/useInvalidFields';
@@ -103,7 +103,7 @@ export function BanksEditorView({
         />
       }
     >
-      <SectionLabel style={styles.sectionLabel}>CREDENTIALS</SectionLabel>
+      <SectionHead style={styles.sectionLabel}>Credentials</SectionHead>
       <Card>
         {presentFields.map((field) => {
           const isRequired = requiredKeys.has(field.key);

@@ -203,6 +203,7 @@ export function Button({
   return (
     <Animated.View
       style={[
+        styles.wrapper,
         { transform: [{ scale: press.scale }], alignSelf: fullWidth ? 'stretch' : 'flex-start' },
         style,
       ]}
@@ -248,6 +249,9 @@ export function Button({
 }
 
 const styles = StyleSheet.create({
+  // The wrapper owns the 44 px target: hit-slop cannot extend past the parent
+  // view, so a 40 px button inside a 44 px wrapper is what makes it reachable.
+  wrapper: { minHeight: MIN_TARGET, justifyContent: 'center' },
   base: { borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   content: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   label: { fontWeight: '600' },

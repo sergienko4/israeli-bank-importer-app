@@ -137,7 +137,7 @@ export function BanksListView({
 
 const styles = StyleSheet.create({
   menu: { overflow: 'hidden' },
-  indent: { marginLeft: 68 },
+  indent: { marginLeft: 52 },
   sectionLabel: { marginBottom: 8, marginLeft: 4 },
   addLabel: { marginTop: 20 },
   iconBtn: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },

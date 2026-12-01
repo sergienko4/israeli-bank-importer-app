@@ -166,5 +166,5 @@ const styles = StyleSheet.create({
   // The action keeps full contrast while pressed: a fade dropped every tone
   // below AA. The permanent underline is the affordance.
   // Underlined so the action is not signalled by colour alone.
-  actionLabel: { fontWeight: '700', textDecorationLine: 'underline' },
+  actionLabel: { fontWeight: '600', textDecorationLine: 'underline' },
 });

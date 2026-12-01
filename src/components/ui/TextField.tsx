@@ -11,6 +11,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAnnounceOnChange } from '../../lib/useAnnounce';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { FieldRing } from './FieldRing';
 
 interface TextFieldProps {
   /** Field label. */
@@ -191,44 +192,46 @@ export function TextField({
   return (
     <View style={styles.root}>
       <FieldLabel label={label} />
-      <View
-        style={[
-          styles.field,
-          {
-            borderColor,
-            backgroundColor: theme.colors.surface,
-            borderRadius: theme.radius.md,
-            paddingHorizontal: theme.spacing.md - 1,
-          },
-        ]}
-      >
-        <LeadingIcon icon={icon} />
-        <TextInput
-          ref={(input) => {
-            onInputReady?.(input);
-          }}
-          style={[styles.input, { color: theme.colors.text }]}
-          value={value}
-          onChangeText={onChangeText}
-          placeholder={placeholder}
-          placeholderTextColor={theme.colors.textSubtle}
-          secureTextEntry={secure && !revealed}
-          accessibilityLabel={label ?? placeholder}
-          accessibilityHint={help}
-          keyboardType={keyboardType}
-          autoCapitalize={autoCapitalize}
-          autoComplete={autoComplete}
-          textContentType={textContentType}
-          autoCorrect={false}
-          onFocus={() => {
-            setFocused(true);
-          }}
-          onBlur={() => {
-            setFocused(false);
-          }}
-        />
-        <SecureRevealButton secure={secure} revealed={revealed} onToggle={toggleRevealed} />
-      </View>
+      <FieldRing focused={focused}>
+        <View
+          style={[
+            styles.field,
+            {
+              borderColor,
+              backgroundColor: theme.colors.surface,
+              borderRadius: theme.radius.md,
+              paddingHorizontal: theme.spacing.md - 1,
+            },
+          ]}
+        >
+          <LeadingIcon icon={icon} />
+          <TextInput
+            ref={(input) => {
+              onInputReady?.(input);
+            }}
+            style={[styles.input, { color: theme.colors.text }]}
+            value={value}
+            onChangeText={onChangeText}
+            placeholder={placeholder}
+            placeholderTextColor={theme.colors.textSubtle}
+            secureTextEntry={secure && !revealed}
+            accessibilityLabel={label ?? placeholder}
+            accessibilityHint={help}
+            keyboardType={keyboardType}
+            autoCapitalize={autoCapitalize}
+            autoComplete={autoComplete}
+            textContentType={textContentType}
+            autoCorrect={false}
+            onFocus={() => {
+              setFocused(true);
+            }}
+            onBlur={() => {
+              setFocused(false);
+            }}
+          />
+          <SecureRevealButton secure={secure} revealed={revealed} onToggle={toggleRevealed} />
+        </View>
+      </FieldRing>
       <FieldSupportText error={error} help={help} />
     </View>
   );
@@ -239,8 +242,8 @@ const styles = StyleSheet.create({
   label: { marginBottom: 6 },
   field: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 2, minHeight: 40 },
   leading: { marginRight: 2 },
-  input: { flex: 1, fontSize: 16, lineHeight: 20, padding: 0 },
-  reveal: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
+  input: { flex: 1, alignSelf: 'stretch', fontSize: 16, padding: 0 },
+  reveal: { minHeight: 40, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
   supportRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6 },
   supportText: { flex: 1 },
   help: { marginTop: 6 },

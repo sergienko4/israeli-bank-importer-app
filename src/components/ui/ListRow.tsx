@@ -1,5 +1,5 @@
 /**
- * Tappable list row with a leading icon bubble, a title, an optional subtitle,
+ * Tappable list row with a leading icon, a title, an optional subtitle,
  * and a trailing slot (defaults to a chevron when the row is pressable).
  */
 import { Ionicons } from '@expo/vector-icons';

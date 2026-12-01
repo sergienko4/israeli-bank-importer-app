@@ -12,6 +12,7 @@ import type { FieldDef } from '../api/manifest';
 import { useAnnounceOnChange } from '../lib/useAnnounce';
 import type { Theme } from '../theme/ThemeContext';
 import { useTheme } from '../theme/ThemeContext';
+import { FieldRing } from './ui/FieldRing';
 
 type ParsedNumberFieldText = { kind: 'valid'; value: number | undefined } | { kind: 'invalid' };
 
@@ -177,37 +178,39 @@ export function TextControl({
 
   return (
     <View>
-      <TextInput
-        style={[
-          styles.input,
-          {
-            borderColor: inputBorder(theme, invalid, focused),
-            backgroundColor: theme.colors.surface,
-            color: theme.colors.text,
-            borderRadius: theme.radius.md,
-          },
-        ]}
-        keyboardType={keyboardFor(isNumber)}
-        secureTextEntry={field.kind === 'secret'}
-        editable={!disabled}
-        accessibilityState={{ disabled }}
-        accessibilityLabel={label}
-        accessibilityHint={field.help}
-        autoCapitalize="none"
-        autoCorrect={false}
-        placeholderTextColor={theme.colors.textSubtle}
-        value={text}
-        onChangeText={handleChange}
-        onFocus={() => {
-          setFocused(true);
-          if (!invalid) {
-            setDraft(stringifyTextInputValue(value));
-          }
-        }}
-        onBlur={() => {
-          setFocused(false);
-        }}
-      />
+      <FieldRing focused={focused}>
+        <TextInput
+          style={[
+            styles.input,
+            {
+              borderColor: inputBorder(theme, invalid, focused),
+              backgroundColor: theme.colors.surface,
+              color: theme.colors.text,
+              borderRadius: theme.radius.md,
+            },
+          ]}
+          keyboardType={keyboardFor(isNumber)}
+          secureTextEntry={field.kind === 'secret'}
+          editable={!disabled}
+          accessibilityState={{ disabled }}
+          accessibilityLabel={label}
+          accessibilityHint={field.help}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholderTextColor={theme.colors.textSubtle}
+          value={text}
+          onChangeText={handleChange}
+          onFocus={() => {
+            setFocused(true);
+            if (!invalid) {
+              setDraft(stringifyTextInputValue(value));
+            }
+          }}
+          onBlur={() => {
+            setFocused(false);
+          }}
+        />
+      </FieldRing>
       {showError ? (
         <Text style={[styles.fieldError, { color: theme.colors.danger }]}>{NUMBER_ERROR}</Text>
       ) : null}
@@ -217,5 +220,5 @@ export function TextControl({
 
 const styles = StyleSheet.create({
   fieldError: { fontSize: 12, marginTop: 6 },
-  input: { minHeight: 40, padding: 8, borderWidth: 2, fontSize: 16, lineHeight: 20 },
+  input: { minHeight: 40, padding: 8, borderWidth: 2, fontSize: 16 },
 });

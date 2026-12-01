@@ -8,7 +8,7 @@
  */
 import type { ReactElement } from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
-import { StyleSheet, Text } from 'react-native';
+import { Text } from 'react-native';
 
 import { useTheme } from '../../theme/ThemeContext';
 
@@ -29,13 +29,9 @@ export function SectionHead({ children, style }: Readonly<SectionHeadProps>): Re
   return (
     <Text
       accessibilityRole="header"
-      style={[theme.typography.h3, styles.head, { color: theme.colors.text }, style]}
+      style={[theme.typography.h3, { color: theme.colors.text }, style]}
     >
       {children}
     </Text>
   );
 }
-
-const styles = StyleSheet.create({
-  head: { marginBottom: 8 },
-});

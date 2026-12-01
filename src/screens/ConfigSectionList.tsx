@@ -70,5 +70,5 @@ const styles = StyleSheet.create({
   hint: { marginBottom: 12, marginLeft: 4 },
   sectionLabel: { marginTop: 20, marginBottom: 8, marginLeft: 4 },
   menu: { overflow: 'hidden' },
-  indent: { marginLeft: 68 },
+  indent: { marginLeft: 52 },
 });

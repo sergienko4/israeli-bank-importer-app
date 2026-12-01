@@ -11,6 +11,7 @@ export { Divider } from './Divider';
 export { EmptyState } from './EmptyState';
 export { Entrance } from './Entrance';
 export { ErrorView, Loader } from './Feedback';
+export { FieldRing } from './FieldRing';
 export { ListRow } from './ListRow';
 export { Screen } from './Screen';
 export { ScreenSwitch } from './ScreenSwitch';

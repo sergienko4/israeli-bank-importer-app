@@ -13,6 +13,7 @@ import { isFieldVisible } from '../config/visibility';
 import { useTheme } from '../theme/ThemeContext';
 import { FieldInput } from './FieldInput';
 import { Button } from './ui';
+import { FieldRing } from './ui/FieldRing';
 
 /** Change handler: replaces the value at a config key path. */
 type ChangeAt = (path: string[], value: unknown) => void;
@@ -62,35 +63,35 @@ function ListField({
       </Text>
       {strings.map((entry, index) => (
         <View key={`${field.key}-${String(index)}`} style={styles.listRow}>
-          <TextInput
-            accessibilityLabel={`${field.label} item ${String(index + 1)}`}
-            style={[
-              styles.listInput,
-              {
-                borderColor:
-                  focusedIndex === index ? theme.colors.primary : theme.colors.borderStrong,
-                borderWidth: focusedIndex === index ? 2 : 1,
-                backgroundColor: theme.colors.surface,
-                color: theme.colors.text,
-                borderRadius: theme.radius.md,
-                padding: focusedIndex === index ? 11 : 12,
-              },
-            ]}
-            autoCapitalize="none"
-            editable={!disabled}
-            accessibilityState={{ disabled }}
-            placeholderTextColor={theme.colors.textSubtle}
-            value={entry}
-            onChangeText={(text) => {
-              setItem(index, text);
-            }}
-            onFocus={() => {
-              setFocusedIndex(index);
-            }}
-            onBlur={() => {
-              setFocusedIndex((current) => (current === index ? null : current));
-            }}
-          />
+          <FieldRing focused={focusedIndex === index}>
+            <TextInput
+              accessibilityLabel={`${field.label} item ${String(index + 1)}`}
+              style={[
+                styles.listInput,
+                {
+                  borderColor:
+                    focusedIndex === index ? theme.colors.primary : theme.colors.borderStrong,
+                  backgroundColor: theme.colors.surface,
+                  color: theme.colors.text,
+                  borderRadius: theme.radius.md,
+                },
+              ]}
+              autoCapitalize="none"
+              editable={!disabled}
+              accessibilityState={{ disabled }}
+              placeholderTextColor={theme.colors.textSubtle}
+              value={entry}
+              onChangeText={(text) => {
+                setItem(index, text);
+              }}
+              onFocus={() => {
+                setFocusedIndex(index);
+              }}
+              onBlur={() => {
+                setFocusedIndex((current) => (current === index ? null : current));
+              }}
+            />
+          </FieldRing>
           <Button
             title="Remove"
             variant="ghost"
@@ -260,7 +261,9 @@ const styles = StyleSheet.create({
   listRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   listInput: {
     flex: 1,
-    minHeight: 44,
+    minHeight: 40,
+    paddingHorizontal: 8,
+    borderWidth: 2,
     fontSize: 16,
   },
   addBtn: { marginTop: 4 },

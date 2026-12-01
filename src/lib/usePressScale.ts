@@ -1,7 +1,7 @@
 /**
  * Press micro-interaction: a spring-driven scale that depresses a pressable on
  * press-in and settles it back on release, honoring reduced motion. Share this
- * across Button, ListRow, and Card so every tappable surface feels the same.
+ * across Button and ListRow so every tappable surface feels the same.
  */
 import { useEffect, useState } from 'react';
 import { Animated } from 'react-native';

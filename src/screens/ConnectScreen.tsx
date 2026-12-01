@@ -67,7 +67,7 @@ export function ConnectScreen(): ReactElement {
         </Text>
       </View>
 
-      <Card style={styles.card} elevation={2}>
+      <Card style={styles.card}>
         <TextField
           label="Importer URL"
           icon="link-outline"

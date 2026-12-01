@@ -83,7 +83,7 @@ export function SkeletonRow(): ReactElement {
   const theme = useTheme();
   return (
     <View style={styles.row}>
-      <Skeleton width={40} height={40} radius={theme.radius.md} />
+      <Skeleton width={24} height={20} radius={theme.radius.sm} />
       <View style={styles.texts}>
         <Skeleton width="55%" height={14} />
         <Skeleton width="80%" height={12} />
@@ -121,8 +121,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    padding: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    minHeight: 56,
   },
   texts: { flex: 1, gap: 8 },
-  indent: { marginLeft: 68 },
+  indent: { marginLeft: 52 },
 });

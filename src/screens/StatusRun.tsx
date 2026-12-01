@@ -1,14 +1,21 @@
 /**
  * One import run as a ledger block: the transaction figure, the outcome in
- * words, then a line per bank with its status word and count.
+ * words, then a line per bank with its status word and count. A failing bank
+ * carries its reason in the same block, so the error can never drift away from
+ * the bank it belongs to.
  */
 import type { ReactElement } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import type { RunEntry } from '../api/status';
-import { bankRunRowLabel, runPillLabel } from '../lib/a11yLabels';
-import { type RunTone, runTone } from '../lib/runOutcome';
-import type { Theme } from '../theme/ThemeContext';
+import { bankRunRowLabel } from '../lib/a11yLabels';
+import {
+  bankStatusWord,
+  runOutcomeLabel,
+  runToneColor,
+  transactionsLabel,
+  txnCountLabel,
+} from '../lib/runOutcome';
 import { useTheme } from '../theme/ThemeContext';
 
 /**
@@ -26,54 +33,24 @@ function formatTime(iso: string): string {
 }
 
 /**
- * Maps a recorded bank status to the word shown beside the bank.
- * @param status - The status word the importer recorded.
- * @returns The word a reader sees.
- */
-function bankWord(status: string): string {
-  if (status === 'success') {
-    return 'imported';
-  }
-  if (status === 'failure') {
-    return 'failed';
-  }
-  return status;
-}
-
-/**
- * Picks the ink for a run's outcome line.
- * @param theme - The active theme.
- * @param tone - The run's semantic tone.
- * @returns The text colour.
- */
-function outcomeColor(theme: Theme, tone: RunTone): string {
-  if (tone === 'danger') {
-    return theme.colors.danger;
-  }
-  if (tone === 'warning') {
-    return theme.colors.warning;
-  }
-  if (tone === 'neutral') {
-    return theme.colors.textMuted;
-  }
-  return theme.colors.text;
-}
-
-/**
- * Renders one import run as a ledger block: the transaction figure, the outcome
- * in words, then one line per bank with its status word and count.
+ * Renders one import run as a ledger block.
  * @param props - The run entry to render.
  * @returns The run block.
  */
 export function RunBlock({ entry }: Readonly<{ entry: RunEntry }>): ReactElement {
   const theme = useTheme();
-  const tone = runTone(entry.totalBanks, entry.successfulBanks);
-  const failures = entry.banks.filter((bank) => bank.error);
+  const outcome = runOutcomeLabel(entry);
+  const when = formatTime(entry.timestamp);
+  const figureLabel = `${transactionsLabel(entry.totalTransactions)}, ${outcome}, ${when}`;
 
   return (
     <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-      <View style={styles.blockHead}>
-        <View style={styles.figureRow}>
+      <View
+        accessible
+        accessibilityLabel={figureLabel}
+        style={[styles.blockHead, { gap: theme.spacing.md }]}
+      >
+        <View style={[styles.figureRow, { gap: theme.spacing.sm }]}>
           <Text style={[theme.typography.h2, styles.numeric, { color: theme.colors.text }]}>
             {String(entry.totalTransactions)}
           </Text>
@@ -86,14 +63,14 @@ export function RunBlock({ entry }: Readonly<{ entry: RunEntry }>): ReactElement
             style={[
               theme.typography.bodyMedium,
               styles.outcomeText,
-              { color: outcomeColor(theme, tone) },
+              {
+                color: runToneColor(theme.colors, entry.totalBanks, entry.successfulBanks),
+              },
             ]}
           >
-            {runPillLabel(entry)}
+            {outcome}
           </Text>
-          <Text style={[theme.typography.label, { color: theme.colors.textMuted }]}>
-            {formatTime(entry.timestamp)}
-          </Text>
+          <Text style={[theme.typography.label, { color: theme.colors.textMuted }]}>{when}</Text>
         </View>
       </View>
       <View style={{ gap: theme.spacing.sm }}>
@@ -104,44 +81,45 @@ export function RunBlock({ entry }: Readonly<{ entry: RunEntry }>): ReactElement
               key={`${bank.name}-${String(index)}`}
               accessible
               accessibilityLabel={bankRunRowLabel(bank)}
-              style={[styles.bankRow, { gap: theme.spacing.md }]}
+              style={{ gap: theme.spacing.xs }}
             >
-              <Text
-                numberOfLines={1}
-                style={[theme.typography.body, styles.bankName, { color: theme.colors.text }]}
-              >
-                {bank.name}
-              </Text>
-              <Text
-                style={[
-                  theme.typography.small,
-                  { color: failed ? theme.colors.danger : theme.colors.textMuted },
-                ]}
-              >
-                {bankWord(bank.status)}
-              </Text>
-              <Text
-                style={[
-                  theme.typography.small,
-                  styles.numeric,
-                  styles.bankCount,
-                  { color: theme.colors.textMuted },
-                ]}
-              >
-                {`${String(bank.txns)} txns`}
-              </Text>
+              <View style={[styles.bankRow, { gap: theme.spacing.md }]}>
+                <Text
+                  numberOfLines={1}
+                  style={[theme.typography.body, styles.bankName, { color: theme.colors.text }]}
+                >
+                  {bank.name}
+                </Text>
+                <Text
+                  style={[
+                    theme.typography.small,
+                    { color: failed ? theme.colors.danger : theme.colors.textMuted },
+                  ]}
+                >
+                  {bankStatusWord(bank.status)}
+                </Text>
+                {failed ? null : (
+                  <Text
+                    style={[
+                      theme.typography.small,
+                      styles.numeric,
+                      styles.bankCount,
+                      { color: theme.colors.textMuted },
+                    ]}
+                  >
+                    {txnCountLabel(bank.txns)}
+                  </Text>
+                )}
+              </View>
+              {bank.error ? (
+                <Text style={[theme.typography.small, { color: theme.colors.danger }]}>
+                  {bank.error}
+                </Text>
+              ) : null}
             </View>
           );
         })}
       </View>
-      {failures.map((bank, index) => (
-        <Text
-          key={`err-${String(index)}`}
-          style={[theme.typography.small, styles.errorLine, { color: theme.colors.danger }]}
-        >
-          {bank.name}: {bank.error}
-        </Text>
-      ))}
     </View>
   );
 }
@@ -151,14 +129,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: 12,
   },
-  figureRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
+  figureRow: { flexDirection: 'row', alignItems: 'baseline' },
   outcome: { flexShrink: 1, alignItems: 'flex-end' },
   outcomeText: { textAlign: 'right' },
   bankRow: { flexDirection: 'row', alignItems: 'center', minHeight: 24 },
   bankName: { flex: 1 },
   bankCount: { minWidth: 56, textAlign: 'right' },
   numeric: { fontVariant: ['tabular-nums'] },
-  errorLine: { marginTop: 2 },
 });

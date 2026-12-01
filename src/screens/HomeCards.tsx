@@ -15,6 +15,7 @@ import { Card, Entrance, ListRow, Skeleton, StatusPill } from '../components/ui'
 import { bankCountCardLabel, bankRunRowLabel, lastImportCardLabel } from '../lib/a11yLabels';
 import { haptics } from '../lib/haptics';
 import { relativeTime, runSummary } from '../lib/homeOverview';
+import { bankStatusWord, runOutcomeLabel, runToneColor, txnCountLabel } from '../lib/runOutcome';
 import { useTheme } from '../theme/ThemeContext';
 
 interface HomeMastheadProps {
@@ -61,18 +62,6 @@ function bankCountText(unavailable: boolean, bankCount: number): string {
 }
 
 /**
- * States the run's outcome in words rather than as a percentage.
- * @param run - The run to describe.
- * @returns A sentence such as "2 of 2 banks imported".
- */
-function bankOutcome(run: RunEntry): string {
-  if (run.totalBanks <= 0) {
-    return 'No banks attempted';
-  }
-  return `${String(run.successfulBanks)} of ${String(run.totalBanks)} banks imported`;
-}
-
-/**
  * Picks the line beside a bank in the run panel.
  *
  * Only a recorded failure is marked failed; any other outcome word the
@@ -85,37 +74,18 @@ function bankLineText(bank: RunEntry['banks'][number]): string {
     return 'failed';
   }
   if (bank.status === 'success') {
-    return `${String(bank.txns)} txns`;
+    return txnCountLabel(bank.txns);
   }
-  return `${bank.status} ${String(bank.txns)}`;
+  return `${bankStatusWord(bank.status)} ${txnCountLabel(bank.txns)}`;
 }
 
 /**
- * Narrows a bank outcome to the ones that recorded an error.
- * @param bank - The bank outcome.
- * @returns True when the bank carries an error message.
- */
-function hasError(
-  bank: RunEntry['banks'][number],
-): bank is RunEntry['banks'][number] & { error: string } {
-  return typeof bank.error === 'string' && bank.error.length > 0;
-}
-
-/**
- * Builds the spoken detail for a run: one sentence per bank and any error.
+ * Builds the spoken detail for a run: one sentence per bank, including errors.
  * @param run - The run, or null.
  * @returns The detail sentences, or an empty string.
  */
 function runDetail(run: RunEntry | null): string {
-  if (!run) {
-    return '';
-  }
-  const banks = run.banks.map(bankRunRowLabel).join(' ');
-  const errors = run.banks
-    .filter(hasError)
-    .map((bank) => `${bank.name}: ${bank.error}`)
-    .join(' ');
-  return [banks, errors].filter(Boolean).join(' ');
+  return run ? run.banks.map(bankRunRowLabel).join(' ') : '';
 }
 
 /**
@@ -202,8 +172,15 @@ function RunBody({ run }: Readonly<RunBodyProps>): ReactElement {
           transactions
         </Text>
       </View>
-      <Text style={[theme.typography.bodyMedium, { color: theme.colors.text }]}>
-        {bankOutcome(run)}
+      <Text
+        style={[
+          theme.typography.bodyMedium,
+          {
+            color: runToneColor(theme.colors, run.totalBanks, run.successfulBanks),
+          },
+        ]}
+      >
+        {runOutcomeLabel(run)}
       </Text>
       <View style={styles.bankLines}>
         {run.banks.map((bank, index) => (

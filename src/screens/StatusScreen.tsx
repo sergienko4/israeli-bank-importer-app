@@ -96,7 +96,7 @@ function RunList({
       <EmptyState
         icon="pulse-outline"
         title="No runs yet"
-        message="Import runs will appear here after the importer scrapes your banks."
+        message="Runs appear here after the importer scrapes your banks."
         actionLabel="Refresh"
         onAction={onRefresh}
       />

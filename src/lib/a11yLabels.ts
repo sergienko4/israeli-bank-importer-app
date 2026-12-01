@@ -88,24 +88,12 @@ function bankStatusLabel(status: string): string {
 }
 
 /**
- * Builds the accessible name for one per-bank row in a run card.
+ * Builds the accessible name for one per-bank row in a run.
  * @param bank - The bank outcome.
- * @returns The bank name, outcome, and transaction count.
+ * @returns The bank name, outcome, transaction count, and error if any.
  */
 export function bankRunRowLabel(bank: RunBank): string {
   const noun = bank.txns === 1 ? 'transaction' : 'transactions';
-  return `${bank.name}: ${bankStatusLabel(bank.status)}, ${String(bank.txns)} ${noun}.`;
-}
-
-/**
- * Builds the accessible name for a run's status pill.
- * @param run - The run entry.
- * @returns The successful-bank count spelled out.
- */
-export function runPillLabel(run: RunEntry): string {
-  if (run.totalBanks <= 0) {
-    return 'No banks were attempted';
-  }
-  const noun = run.totalBanks === 1 ? 'bank' : 'banks';
-  return `${String(run.successfulBanks)} of ${String(run.totalBanks)} ${noun} succeeded`;
+  const base = `${bank.name}: ${bankStatusLabel(bank.status)}, ${String(bank.txns)} ${noun}.`;
+  return bank.error ? `${base} ${bank.error}` : base;
 }

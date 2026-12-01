@@ -108,8 +108,9 @@ export function FieldInput({
 }: Readonly<Props>): ReactElement {
   const theme = useTheme();
   const accessibleLabel = field.required ? `${field.label}, required` : field.label;
+  const labelRole = field.kind === 'boolean' ? theme.typography.bodyMedium : theme.typography.label;
   const labelText = (
-    <Text style={[styles.label, { color: theme.colors.text }]}>
+    <Text style={[labelRole, styles.label, { color: theme.colors.text }]}>
       {field.label}
       {field.required ? <Text style={{ color: theme.colors.danger }}> *</Text> : null}
     </Text>
@@ -133,7 +134,9 @@ export function FieldInput({
         <View style={styles.boolText}>
           {labelText}
           {field.help ? (
-            <Text style={[styles.help, { color: theme.colors.textSubtle }]}>{field.help}</Text>
+            <Text style={[theme.typography.small, styles.help, { color: theme.colors.textMuted }]}>
+              {field.help}
+            </Text>
           ) : null}
         </View>
         <Pressable
@@ -187,7 +190,9 @@ export function FieldInput({
         />
       )}
       {field.help ? (
-        <Text style={[styles.help, { color: theme.colors.textSubtle }]}>{field.help}</Text>
+        <Text style={[theme.typography.small, styles.help, { color: theme.colors.textMuted }]}>
+          {field.help}
+        </Text>
       ) : null}
     </View>
   );
@@ -196,7 +201,7 @@ export function FieldInput({
 const styles = StyleSheet.create({
   row: { marginBottom: 16 },
   labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  label: { fontSize: 14, marginBottom: 6, fontWeight: '600' },
+  label: { marginBottom: 6 },
   remove: {
     minHeight: 44,
     minWidth: 44,
@@ -204,7 +209,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 6,
   },
-  help: { fontSize: 12, marginTop: 6 },
+  help: { marginTop: 6 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
     borderWidth: 1,

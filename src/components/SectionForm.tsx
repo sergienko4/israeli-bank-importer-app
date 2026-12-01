@@ -42,12 +42,17 @@ function ListField({
   const items = Array.isArray(value) ? (value as unknown[]) : [];
   if ((field.fields?.length ?? 0) > 0) {
     return (
-      <View style={[styles.group, { borderLeftColor: theme.colors.border }]}>
-        <Text accessibilityRole="header" style={[styles.groupLabel, { color: theme.colors.text }]}>
-          {field.label}
-        </Text>
-        <Text style={[styles.help, { color: theme.colors.textSubtle }]}>
-          {String(items.length)} item(s). Structured lists are edited in the web portal.
+      <View style={styles.group}>
+        <View style={[styles.groupHead, { borderBottomColor: theme.colors.border }]}>
+          <Text
+            accessibilityRole="header"
+            style={[theme.typography.h3, { color: theme.colors.text }]}
+          >
+            {field.label}
+          </Text>
+        </View>
+        <Text style={[theme.typography.small, styles.help, { color: theme.colors.textMuted }]}>
+          {`${String(items.length)} ${items.length === 1 ? 'item' : 'items'}. Structured lists are edited in the web portal.`}
         </Text>
       </View>
     );
@@ -57,10 +62,15 @@ function ListField({
     onChange(strings.map((existing, i) => (i === index ? text : existing)));
   };
   return (
-    <View style={[styles.group, { borderLeftColor: theme.colors.primarySoft }]}>
-      <Text accessibilityRole="header" style={[styles.groupLabel, { color: theme.colors.text }]}>
-        {field.label}
-      </Text>
+    <View style={styles.group}>
+      <View style={[styles.groupHead, { borderBottomColor: theme.colors.border }]}>
+        <Text
+          accessibilityRole="header"
+          style={[theme.typography.h3, { color: theme.colors.text }]}
+        >
+          {field.label}
+        </Text>
+      </View>
       {strings.map((entry, index) => (
         <View key={`${field.key}-${String(index)}`} style={styles.listRow}>
           <FieldRing focused={focusedIndex === index}>
@@ -156,16 +166,15 @@ function Fields({
         const path = [...basePath, field.key];
         if (field.kind === 'group') {
           return (
-            <View
-              key={field.key}
-              style={[styles.group, { borderLeftColor: theme.colors.primarySoft }]}
-            >
-              <Text
-                accessibilityRole="header"
-                style={[styles.groupLabel, { color: theme.colors.text }]}
-              >
-                {field.label}
-              </Text>
+            <View key={field.key} style={styles.group}>
+              <View style={[styles.groupHead, { borderBottomColor: theme.colors.border }]}>
+                <Text
+                  accessibilityRole="header"
+                  style={[theme.typography.h3, { color: theme.colors.text }]}
+                >
+                  {field.label}
+                </Text>
+              </View>
               <Fields
                 fields={field.fields ?? []}
                 basePath={path}
@@ -251,13 +260,9 @@ export function SectionForm({
 }
 
 const styles = StyleSheet.create({
-  group: {
-    marginBottom: 16,
-    paddingLeft: 12,
-    borderLeftWidth: 3,
-  },
-  groupLabel: { fontSize: 15, fontWeight: '600', marginBottom: 10 },
-  help: { fontSize: 12, marginTop: 4, marginBottom: 8 },
+  group: { marginBottom: 24 },
+  groupHead: { borderBottomWidth: 1, paddingBottom: 8, marginBottom: 12 },
+  help: { marginTop: 4, marginBottom: 8 },
   listRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   listInput: {
     flex: 1,

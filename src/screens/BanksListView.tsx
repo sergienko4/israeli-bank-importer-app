@@ -3,7 +3,7 @@
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactElement } from 'react';
-import { Pressable, StyleSheet } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 
 import {
   AppHeader,
@@ -119,8 +119,18 @@ export function BanksListView({
             {catalog.map((id, index) => (
               <Entrance key={id} index={index}>
                 <ListRow
-                  icon="add-circle-outline"
                   title={nameOf(id)}
+                  right={
+                    <Text
+                      style={[
+                        theme.typography.small,
+                        styles.addAction,
+                        { color: theme.colors.primary },
+                      ]}
+                    >
+                      Add
+                    </Text>
+                  }
                   onPress={() => {
                     onStartAdd(id);
                   }}
@@ -140,5 +150,6 @@ const styles = StyleSheet.create({
   indent: { marginLeft: 52 },
   sectionLabel: { marginBottom: 8, marginLeft: 4 },
   addLabel: { marginTop: 20 },
+  addAction: { fontWeight: '500' },
   iconBtn: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
 });

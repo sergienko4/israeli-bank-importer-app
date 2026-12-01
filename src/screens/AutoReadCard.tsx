@@ -125,7 +125,7 @@ export function AutoReadCard(): ReactElement {
       <Text style={[theme.typography.small, styles.hint, { color: theme.colors.textMuted }]}>
         This permission covers every incoming message, not only bank codes. The app reads one only
         while it is waiting for a code and discards it immediately. If that trade is not worth it to
-        you, leave this off — the consent prompt still works with one tap.
+        you, leave this off. The consent prompt still works with one tap.
       </Text>
       {error ? <Banner messages={[error]} /> : null}
     </View>

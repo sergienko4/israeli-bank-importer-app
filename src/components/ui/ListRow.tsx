@@ -19,8 +19,6 @@ interface ListRowProps {
   subtitle?: string;
   /** Leading Ionicons glyph. */
   icon?: keyof typeof Ionicons.glyphMap;
-  /** Emoji used instead of an icon (e.g. a manifest-provided glyph). */
-  emoji?: string;
   /** Press handler; a chevron is shown when set unless `right` is provided. */
   onPress?: () => void;
   /** Trailing content (overrides the default chevron). */
@@ -41,7 +39,6 @@ interface ListRowProps {
 
 interface RowIconProps {
   icon?: keyof typeof Ionicons.glyphMap;
-  emoji?: string;
   tint: string;
 }
 
@@ -57,15 +54,14 @@ interface RowTrailingProps {
   color: string;
 }
 
-function RowIcon({ icon, emoji, tint }: Readonly<RowIconProps>): ReactElement | null {
-  if (!icon && !emoji) {
+function RowIcon({ icon, tint }: Readonly<RowIconProps>): ReactElement | null {
+  if (!icon) {
     return null;
   }
 
   return (
     <View style={styles.icon}>
-      {emoji ? <Text style={styles.emoji}>{emoji}</Text> : null}
-      {!emoji && icon ? <Ionicons name={icon} size={20} color={tint} accessible={false} /> : null}
+      <Ionicons name={icon} size={20} color={tint} accessible={false} />
     </View>
   );
 }
@@ -153,7 +149,6 @@ export function ListRow({
   title,
   subtitle,
   icon,
-  emoji,
   onPress,
   right,
   trailing,
@@ -171,7 +166,7 @@ export function ListRow({
 
   const content = (
     <>
-      <RowIcon icon={icon} emoji={emoji} tint={tint} />
+      <RowIcon icon={icon} tint={tint} />
       <RowTexts title={title} subtitle={subtitle} danger={danger} />
       <RowTrailing right={right} onPress={onPress} color={theme.colors.textSubtle} />
     </>
@@ -233,6 +228,5 @@ const styles = StyleSheet.create({
   shell: { flexDirection: 'row', alignItems: 'center' },
   pressable: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
   icon: { width: 24, alignItems: 'center', justifyContent: 'center' },
-  emoji: { fontSize: 20 },
   texts: { flex: 1 },
 });

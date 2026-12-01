@@ -48,7 +48,7 @@ const CHOICES: Choice[] = [
     channel: 'app',
     icon: 'phone-portrait-outline',
     title: 'This app',
-    subtitle: 'Get a push and enter the OTP code here — no Telegram needed.',
+    subtitle: 'Get a push and enter the OTP code here. No Telegram needed.',
   },
   {
     channel: 'telegram',
@@ -122,7 +122,7 @@ function AutoSubmitCard(): ReactElement {
         <ListRow
           icon="flash-outline"
           title="Submit codes automatically"
-          subtitle="You get three seconds to cancel. Only whole codes that arrive at once count — typing is never submitted for you."
+          subtitle="You get three seconds to cancel. Only whole codes that arrive at once count. Typing is never submitted for you."
           accessibilityRole="switch"
           accessibilityState={{ checked: enabled }}
           accessibilityHint="Sends a filled one-time code without pressing Submit."
@@ -143,7 +143,14 @@ function AutoSubmitCard(): ReactElement {
           }
         />
       </Card>
-      <Text style={[theme.typography.small, styles.hint, { color: theme.colors.textMuted }]}>
+      <Text
+        style={[
+          theme.typography.small,
+          styles.hint,
+          styles.caution,
+          { color: theme.colors.textMuted },
+        ]}
+      >
         Leave this off if you would rather check every code first. A scam text can look like a real
         one, and an auto-submitted wrong code still costs one of the bank&apos;s few attempts.
       </Text>
@@ -245,6 +252,7 @@ export function OtpSettingsScreen({ onBack }: Readonly<Props>): ReactElement {
 
 const styles = StyleSheet.create({
   hint: { marginBottom: 12, marginLeft: 4 },
+  caution: { marginTop: 12 },
   section: { marginTop: 24 },
   menu: { overflow: 'hidden' },
   dot: {

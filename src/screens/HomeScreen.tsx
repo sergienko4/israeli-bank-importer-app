@@ -12,11 +12,11 @@ import { getConfig, getStatus } from '../api/importerClient';
 import type { ConfigObject } from '../api/manifest';
 import type { RunEntry } from '../api/status';
 import { useAuth } from '../auth/AuthContext';
-import { Banner, Button, Screen, SectionHead } from '../components/ui';
+import { Banner, Card, ListRow, Screen } from '../components/ui';
 import { haptics } from '../lib/haptics';
 import { banksConfigured, latestRun } from '../lib/homeOverview';
 import { isOverviewTimeout, withOverviewTimeout } from '../lib/overviewTimeout';
-import { BankCountCard, ConnectionCard, HomeHero, LastImportCard } from './HomeCards';
+import { BanksRow, HomeMasthead, RunPanel } from './HomeCards';
 
 /** The tabs the Home quick actions can jump to. */
 export type HomeTarget = 'config' | 'banks' | 'status';
@@ -108,22 +108,17 @@ export function HomeScreen({ onNavigate }: Readonly<Props>): ReactElement {
 
   return (
     <Screen contentStyle={styles.content}>
-      <HomeHero />
-      <ConnectionCard baseUrl={connection?.baseUrl} />
-
-      <SectionHead style={styles.section}>Overview</SectionHead>
+      <HomeMasthead baseUrl={connection?.baseUrl} />
 
       {overviewError && !loading ? (
-        <View style={styles.overviewNote}>
-          <Banner
-            messages={[overviewError]}
-            tone="warning"
-            action={{ label: 'Try again', onPress: reload }}
-          />
-        </View>
+        <Banner
+          messages={[overviewError]}
+          tone="warning"
+          action={{ label: 'Try again', onPress: reload }}
+        />
       ) : null}
 
-      <LastImportCard
+      <RunPanel
         loading={loading}
         unavailable={unavailable}
         last={last}
@@ -131,7 +126,7 @@ export function HomeScreen({ onNavigate }: Readonly<Props>): ReactElement {
           onNavigate('status');
         }}
       />
-      <BankCountCard
+      <BanksRow
         loading={loading}
         unavailable={unavailable}
         bankCount={bankCount}
@@ -140,20 +135,23 @@ export function HomeScreen({ onNavigate }: Readonly<Props>): ReactElement {
         }}
       />
 
-      <Button
-        title="Disconnect"
-        icon="log-out-outline"
-        variant="secondary"
-        onPress={confirmDisconnect}
-        style={styles.disconnect}
-      />
+      <View style={styles.foot}>
+        <Card padded={false} style={styles.rowCard}>
+          <ListRow
+            danger
+            icon="log-out-outline"
+            title="Disconnect"
+            accessibilityHint="Removes the saved connection from this device."
+            onPress={confirmDisconnect}
+          />
+        </Card>
+      </View>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { gap: 12 },
-  section: { marginTop: 12, marginLeft: 4 },
-  overviewNote: { marginBottom: 4 },
-  disconnect: { marginTop: 16 },
+  content: { gap: 16 },
+  foot: { marginTop: 24 },
+  rowCard: { overflow: 'hidden' },
 });

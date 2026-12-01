@@ -24,10 +24,10 @@ describe('lastImportCardLabel', () => {
       lastImportCardLabel({
         loading: false,
         unavailable: false,
-        summary: '2/2 banks · 21 txns',
+        summary: '2 of 2 banks, 21 transactions',
         when: '5m ago',
       }),
-    ).toBe('Last import: 2/2 banks · 21 txns, 5m ago. Open import status.');
+    ).toBe('Last import: 2 of 2 banks, 21 transactions, 5m ago. Open import status.');
   });
 
   it('does not pretend there are no imports while loading', () => {

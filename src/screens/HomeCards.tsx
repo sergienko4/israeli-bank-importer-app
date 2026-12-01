@@ -1,6 +1,9 @@
 /**
- * Presentational cards for the Home dashboard. Kept out of `HomeScreen` so the
- * screen owns loading and retry, and each card owns what it displays and how it
+ * Presentational blocks for the Home dashboard.
+ *
+ * Home leads with the run, not a greeting: the transaction count is the figure,
+ * the bank outcome is a sentence, and the per-bank lines are the ledger. The
+ * screen owns loading and retry; each block owns what it displays and how it
  * announces that to assistive technology.
  */
 import { Ionicons } from '@expo/vector-icons';
@@ -8,57 +11,77 @@ import type { ReactElement } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { RunEntry } from '../api/status';
-import { Card, Entrance, Skeleton, StatusPill } from '../components/ui';
-import { bankCountCardLabel, lastImportCardLabel, runPillLabel } from '../lib/a11yLabels';
+import { Card, Entrance, ListRow, Skeleton, StatusPill } from '../components/ui';
+import { bankCountCardLabel, lastImportCardLabel } from '../lib/a11yLabels';
 import { haptics } from '../lib/haptics';
-import { relativeTime, runSummary, successRateLabel } from '../lib/homeOverview';
-import { runTone } from '../lib/runOutcome';
+import { relativeTime, runSummary } from '../lib/homeOverview';
 import { useTheme } from '../theme/ThemeContext';
 
-interface ConnectionCardProps {
+interface HomeMastheadProps {
+  /** The saved importer address. */
   baseUrl?: string;
 }
 
-interface LastImportCardProps {
+interface RunPanelProps {
   loading: boolean;
   unavailable: boolean;
   last: RunEntry | null;
   onOpen: () => void;
 }
 
-interface BankCountCardProps {
+interface BanksRowProps {
   loading: boolean;
   unavailable: boolean;
   bankCount: number;
   onOpen: () => void;
 }
 
+interface RunBodyProps {
+  run: RunEntry;
+}
+
+interface BankLineProps {
+  bank: RunEntry['banks'][number];
+}
+
 /**
- * Picks the visible copy for the banks card.
+ * Picks the visible line for the banks row.
  * @param unavailable - Whether the overview failed with nothing to show.
  * @param bankCount - The configured count.
  * @returns The line under the Banks title.
  */
 function bankCountText(unavailable: boolean, bankCount: number): string {
   if (unavailable) {
-    return 'Overview unavailable. Try again.';
+    return 'Count unavailable.';
   }
   if (bankCount === 0) {
-    return 'No banks yet — add your first.';
+    return 'No banks yet. Add your first.';
   }
-  return `${String(bankCount)} configured`;
+  return bankCount === 1 ? '1 bank configured' : `${String(bankCount)} banks configured`;
 }
 
 /**
- * Renders the Home greeting and brand mark.
- * @returns The hero element.
+ * States the run's outcome in words rather than as a percentage.
+ * @param run - The run to describe.
+ * @returns A sentence such as "2 of 2 banks imported".
  */
-export function HomeHero(): ReactElement {
+function bankOutcome(run: RunEntry): string {
+  if (run.totalBanks <= 0) {
+    return 'No banks attempted';
+  }
+  return `${String(run.successfulBanks)} of ${String(run.totalBanks)} banks imported`;
+}
+
+/**
+ * Renders the brand mark, the app name and the connection state.
+ * @param props - The saved importer address.
+ * @returns The masthead element.
+ */
+export function HomeMasthead({ baseUrl }: Readonly<HomeMastheadProps>): ReactElement {
   const theme = useTheme();
 
   return (
     <Entrance>
-      <Text style={[theme.typography.small, { color: theme.colors.textMuted }]}>Welcome back</Text>
       <View style={styles.brandRow}>
         <View
           style={[
@@ -68,124 +91,167 @@ export function HomeHero(): ReactElement {
         >
           <Ionicons name="wallet" size={20} color={theme.colors.onPrimary} accessible={false} />
         </View>
-        <Text style={[theme.typography.h1, { color: theme.colors.text }]}>Bank Importer</Text>
+        <Text
+          accessibilityRole="header"
+          style={[theme.typography.h1, styles.brandName, { color: theme.colors.text }]}
+        >
+          Bank Importer
+        </Text>
+        <StatusPill label="Connected" tone="success" />
       </View>
+      {baseUrl ? (
+        <Text
+          numberOfLines={1}
+          style={[theme.typography.small, styles.baseUrl, { color: theme.colors.textMuted }]}
+        >
+          {baseUrl}
+        </Text>
+      ) : null}
     </Entrance>
   );
 }
 
-/**
- * Renders the connected importer address.
- * @param props - The saved base URL.
- * @returns The connection card.
- */
-export function ConnectionCard({ baseUrl }: Readonly<ConnectionCardProps>): ReactElement {
+function BankLine({ bank }: Readonly<BankLineProps>): ReactElement {
   const theme = useTheme();
+  const failed = bank.status !== 'success';
 
   return (
-    <Entrance index={1}>
-      <Card style={styles.connection} elevation={2}>
-        <View style={styles.rowBetween}>
-          <Text style={[theme.typography.label, { color: theme.colors.textSubtle }]}>Importer</Text>
-          <StatusPill label="Connected" tone="success" />
-        </View>
-        <Text style={[theme.typography.bodyMedium, { color: theme.colors.text }]}>{baseUrl}</Text>
-      </Card>
-    </Entrance>
+    <View style={styles.bankLine}>
+      <Text numberOfLines={1} style={[theme.typography.body, { color: theme.colors.text }]}>
+        {bank.name}
+      </Text>
+      <Text
+        style={[
+          theme.typography.small,
+          styles.numeric,
+          { color: failed ? theme.colors.danger : theme.colors.textMuted },
+        ]}
+      >
+        {failed ? 'failed' : `${String(bank.txns)} txns`}
+      </Text>
+    </View>
   );
 }
 
-function LastImportBody({
+function RunBody({ run }: Readonly<RunBodyProps>): ReactElement {
+  const theme = useTheme();
+  const failures = run.banks.filter((bank) => bank.error);
+
+  return (
+    <>
+      <View style={styles.panelHead}>
+        <Text style={[theme.typography.label, { color: theme.colors.textMuted }]}>Last import</Text>
+        <Text style={[theme.typography.label, { color: theme.colors.textMuted }]}>
+          {relativeTime(run.timestamp)}
+        </Text>
+      </View>
+      <View style={styles.figureRow}>
+        <Text style={[theme.typography.figure, { color: theme.colors.text }]}>
+          {String(run.totalTransactions)}
+        </Text>
+        <Text
+          numberOfLines={1}
+          style={[theme.typography.body, styles.figureUnit, { color: theme.colors.textMuted }]}
+        >
+          transactions
+        </Text>
+      </View>
+      <Text style={[theme.typography.bodyMedium, { color: theme.colors.text }]}>
+        {bankOutcome(run)}
+      </Text>
+      <View style={styles.bankLines}>
+        {run.banks.map((bank, index) => (
+          <BankLine key={`${bank.name}-${String(index)}`} bank={bank} />
+        ))}
+      </View>
+      {failures.map((bank, index) => (
+        <Text
+          key={`err-${String(index)}`}
+          style={[theme.typography.small, { color: theme.colors.danger }]}
+        >
+          {bank.name}: {bank.error}
+        </Text>
+      ))}
+      <View style={styles.panelFoot}>
+        <Text style={[theme.typography.small, { color: theme.colors.primary }]}>See all runs</Text>
+        <Ionicons
+          name="chevron-forward"
+          size={16}
+          color={theme.colors.primary}
+          accessible={false}
+        />
+      </View>
+    </>
+  );
+}
+
+function RunPanelBody({
   loading,
   unavailable,
   last,
-}: Readonly<Omit<LastImportCardProps, 'onOpen'>>): ReactElement {
+}: Readonly<Omit<RunPanelProps, 'onOpen'>>): ReactElement {
   const theme = useTheme();
 
   if (loading) {
     return (
-      <View style={styles.loadingLines}>
+      <>
+        <Skeleton width="30%" height={12} />
+        <Skeleton width="45%" height={34} />
         <Skeleton width="60%" height={14} />
-        <Skeleton width="40%" height={12} />
-      </View>
+        <View style={styles.bankLines}>
+          <Skeleton width="100%" height={14} />
+          <Skeleton width="90%" height={14} />
+        </View>
+      </>
     );
   }
 
   if (unavailable) {
     return (
-      <Text style={[theme.typography.body, { color: theme.colors.textMuted }]}>
-        Overview unavailable. Try again.
-      </Text>
+      <>
+        <Text style={[theme.typography.label, { color: theme.colors.textMuted }]}>Last import</Text>
+        <Text style={[theme.typography.body, { color: theme.colors.textMuted }]}>
+          Not available right now.
+        </Text>
+      </>
     );
   }
 
   if (last) {
-    return (
-      <View style={styles.rowBetween}>
-        <View style={styles.lastText}>
-          <Text style={[theme.typography.bodyMedium, { color: theme.colors.text }]}>
-            {runSummary(last)}
-          </Text>
-          <Text style={[theme.typography.small, { color: theme.colors.textMuted }]}>
-            {relativeTime(last.timestamp)}
-          </Text>
-        </View>
-        <StatusPill
-          label={successRateLabel(last)}
-          tone={runTone(last.totalBanks, last.successfulBanks)}
-          accessibilityLabel={runPillLabel(last)}
-        />
-      </View>
-    );
+    return <RunBody run={last} />;
   }
 
   return (
-    <Text style={[theme.typography.body, { color: theme.colors.textMuted }]}>No imports yet.</Text>
+    <>
+      <Text style={[theme.typography.label, { color: theme.colors.textMuted }]}>Last import</Text>
+      <Text style={[theme.typography.bodyMedium, { color: theme.colors.text }]}>
+        No imports yet
+      </Text>
+      <Text style={[theme.typography.small, { color: theme.colors.textMuted }]}>
+        Runs appear here after the importer scrapes your banks.
+      </Text>
+    </>
   );
 }
 
 /**
- * Renders the last-import summary and opens the status tab.
+ * Renders the latest run as the screen's main object and opens the status tab.
  * @param props - Loading state, failure state, the run, and the open callback.
- * @returns The pressable last-import card.
+ * @returns The pressable run panel.
  */
-export function LastImportCard({
+export function RunPanel({
   loading,
   unavailable,
   last,
   onOpen,
-}: Readonly<LastImportCardProps>): ReactElement {
+}: Readonly<RunPanelProps>): ReactElement {
   const theme = useTheme();
   const summary = last ? runSummary(last) : null;
   const when = last ? relativeTime(last.timestamp) : null;
 
   return (
-    <Entrance index={2}>
-      <Card style={styles.card}>
-        <View style={styles.cardHead}>
-          <View style={styles.cardTitle}>
-            <View
-              style={[
-                styles.bubble,
-                { backgroundColor: theme.colors.primarySoft, borderRadius: theme.radius.md },
-              ]}
-            >
-              <Ionicons name="pulse" size={18} color={theme.colors.primary} accessible={false} />
-            </View>
-            <Text
-              accessibilityRole="header"
-              style={[theme.typography.h3, { color: theme.colors.text }]}
-            >
-              Last import
-            </Text>
-          </View>
-          <Ionicons
-            name="chevron-forward"
-            size={20}
-            color={theme.colors.textSubtle}
-            accessible={false}
-          />
-        </View>
+    <Entrance index={1}>
+      <Card padded={false} style={styles.panel}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={lastImportCardLabel({ loading, unavailable, summary, when })}
@@ -195,11 +261,15 @@ export function LastImportCard({
             haptics.light();
           }}
           style={({ pressed }) => [
-            styles.cardAction,
+            {
+              padding: theme.spacing.lg,
+              gap: theme.spacing.md,
+              borderRadius: theme.radius.lg,
+            },
             pressed ? { backgroundColor: theme.colors.surfaceAlt } : null,
           ]}
         >
-          <LastImportBody loading={loading} unavailable={unavailable} last={last} />
+          <RunPanelBody loading={loading} unavailable={unavailable} last={last} />
         </Pressable>
       </Card>
     </Entrance>
@@ -207,80 +277,49 @@ export function LastImportCard({
 }
 
 /**
- * Renders the configured-bank count and opens the banks tab.
+ * Renders one row for the configured banks and opens the banks tab.
  * @param props - Loading state, failure state, the count, and the open callback.
- * @returns The pressable bank-count card.
+ * @returns The banks row.
  */
-export function BankCountCard({
+export function BanksRow({
   loading,
   unavailable,
   bankCount,
   onOpen,
-}: Readonly<BankCountCardProps>): ReactElement {
-  const theme = useTheme();
+}: Readonly<BanksRowProps>): ReactElement {
   return (
-    <Entrance index={3}>
-      <Card style={styles.card}>
-        <View style={styles.cardHead}>
-          <View style={styles.cardTitle}>
-            <View
-              style={[
-                styles.bubble,
-                { backgroundColor: theme.colors.primarySoft, borderRadius: theme.radius.md },
-              ]}
-            >
-              <Ionicons name="business" size={18} color={theme.colors.primary} accessible={false} />
-            </View>
-            <Text
-              accessibilityRole="header"
-              style={[theme.typography.h3, { color: theme.colors.text }]}
-            >
-              Banks
-            </Text>
-          </View>
-          <Ionicons
-            name="chevron-forward"
-            size={20}
-            color={theme.colors.textSubtle}
-            accessible={false}
-          />
-        </View>
-        <Pressable
-          accessibilityRole="button"
+    <Entrance index={2}>
+      <Card padded={false} style={styles.rowCard}>
+        <ListRow
+          icon="business"
+          title="Banks"
+          subtitle={loading ? 'Loading' : bankCountText(unavailable, bankCount)}
           accessibilityLabel={bankCountCardLabel({ loading, count: bankCount, unavailable })}
           accessibilityHint="Shows configured banks and bank credential settings."
           onPress={onOpen}
-          onPressIn={() => {
-            haptics.light();
-          }}
-          style={({ pressed }) => [
-            styles.cardAction,
-            pressed ? { backgroundColor: theme.colors.surfaceAlt } : null,
-          ]}
-        >
-          {loading ? (
-            <Skeleton width="45%" height={14} style={styles.loadingLines} />
-          ) : (
-            <Text style={[theme.typography.body, { color: theme.colors.textMuted }]}>
-              {bankCountText(unavailable, bankCount)}
-            </Text>
-          )}
-        </Pressable>
+        />
       </Card>
     </Entrance>
   );
 }
 
 const styles = StyleSheet.create({
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 4 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandName: { flex: 1 },
+  baseUrl: { marginTop: 6 },
   logo: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  connection: { gap: 10 },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  card: { gap: 12 },
-  cardAction: { minHeight: 44, justifyContent: 'center', borderRadius: 8 },
-  cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  cardTitle: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  bubble: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
-  lastText: { flex: 1, gap: 2 },
-  loadingLines: { gap: 8 },
+  panel: { overflow: 'hidden' },
+  panelHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  figureRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  figureUnit: { flexShrink: 1 },
+  bankLines: { gap: 6 },
+  bankLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  numeric: { fontVariant: ['tabular-nums'] },
+  panelFoot: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
+  rowCard: { overflow: 'hidden' },
 });

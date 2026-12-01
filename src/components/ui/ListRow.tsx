@@ -31,6 +31,8 @@ interface ListRowProps {
   danger?: boolean;
   /** Accessible state for selectable rows. */
   accessibilityState?: AccessibilityState;
+  /** Accessible name; defaults to the title and subtitle. */
+  accessibilityLabel?: string;
   /** Accessible role for pressable rows. Defaults to `button`. */
   accessibilityRole?: AccessibilityRole;
   /** Additional hint announced by screen readers. */
@@ -157,13 +159,14 @@ export function ListRow({
   trailing,
   danger = false,
   accessibilityState,
+  accessibilityLabel,
   accessibilityRole = 'button',
   accessibilityHint,
 }: Readonly<ListRowProps>): ReactElement {
   const theme = useTheme();
   const press = usePressScale(0.98);
   const { tint } = rowTone(theme, danger);
-  const accessibleName = rowName(title, subtitle);
+  const accessibleName = accessibilityLabel ?? rowName(title, subtitle);
   const hasTrailing = hasContent(trailing);
 
   const content = (

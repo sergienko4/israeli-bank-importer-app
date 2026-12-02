@@ -18,6 +18,7 @@ import { loadOtpAutoRead, saveOtpAutoRead } from '../lib/otpAutoReadStore';
 import { resolveAutoRead, setAutoReadEnabled, settledSwitchState } from '../lib/otpAutoReadToggle';
 import { applyStashGate } from '../lib/otpStashGate';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 
 /**
  * What to tell the user for each way turning auto-read on can fail.
@@ -101,6 +102,7 @@ export function AutoReadCard(): ReactElement {
         <ListRow
           icon="chatbox-ellipses-outline"
           title="Read codes from messages"
+          subtitleLines={0}
           subtitle="Android will ask to let this app receive SMS. It never reads your existing messages. A code that arrives before the importer asks is kept for ten minutes, then dropped."
           accessibilityRole="switch"
           accessibilityState={{ checked: enabled }}
@@ -122,10 +124,17 @@ export function AutoReadCard(): ReactElement {
           }
         />
       </Card>
-      <Text style={[theme.typography.small, styles.hint, { color: theme.colors.textMuted }]}>
+      <Text
+        style={[
+          theme.typography.small,
+          styles.hint,
+          styles.caution,
+          { color: theme.colors.textMuted },
+        ]}
+      >
         This permission covers every incoming message, not only bank codes. The app reads one only
         while it is waiting for a code and discards it immediately. If that trade is not worth it to
-        you, leave this off — the consent prompt still works with one tap.
+        you, leave this off. The consent prompt still works with one tap.
       </Text>
       {error ? <Banner messages={[error]} /> : null}
     </View>
@@ -133,7 +142,8 @@ export function AutoReadCard(): ReactElement {
 }
 
 const styles = StyleSheet.create({
-  hint: { marginBottom: 12, marginLeft: 4 },
+  hint: { marginBottom: spacing.md, marginLeft: spacing.xs },
+  caution: { marginTop: spacing.md },
   menu: { overflow: 'hidden' },
-  section: { marginTop: 24 },
+  section: { marginTop: spacing.xl },
 });

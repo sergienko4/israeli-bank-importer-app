@@ -10,6 +10,7 @@ import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import type { FieldDef } from '../api/manifest';
 import type { Theme } from '../theme/ThemeContext';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { TextControl } from './FieldTextControl';
 
 export { parseNumberFieldText } from './FieldTextControl';
@@ -108,8 +109,9 @@ export function FieldInput({
 }: Readonly<Props>): ReactElement {
   const theme = useTheme();
   const accessibleLabel = field.required ? `${field.label}, required` : field.label;
+  const labelRole = field.kind === 'boolean' ? theme.typography.bodyMedium : theme.typography.label;
   const labelText = (
-    <Text style={[styles.label, { color: theme.colors.text }]}>
+    <Text style={[labelRole, styles.label, { color: theme.colors.text }]}>
       {field.label}
       {field.required ? <Text style={{ color: theme.colors.danger }}> *</Text> : null}
     </Text>
@@ -133,7 +135,9 @@ export function FieldInput({
         <View style={styles.boolText}>
           {labelText}
           {field.help ? (
-            <Text style={[styles.help, { color: theme.colors.textSubtle }]}>{field.help}</Text>
+            <Text style={[theme.typography.small, styles.help, { color: theme.colors.textMuted }]}>
+              {field.help}
+            </Text>
           ) : null}
         </View>
         <Pressable
@@ -187,39 +191,41 @@ export function FieldInput({
         />
       )}
       {field.help ? (
-        <Text style={[styles.help, { color: theme.colors.textSubtle }]}>{field.help}</Text>
+        <Text style={[theme.typography.small, styles.help, { color: theme.colors.textMuted }]}>
+          {field.help}
+        </Text>
       ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { marginBottom: 16 },
+  row: { marginBottom: spacing.lg },
   labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  label: { fontSize: 14, marginBottom: 6, fontWeight: '600' },
+  label: { marginBottom: spacing.xs },
   remove: {
     minHeight: 44,
     minWidth: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 6,
+    marginBottom: spacing.xs,
   },
-  help: { fontSize: 12, marginTop: 6 },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  help: { marginTop: spacing.xs },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chip: {
     borderWidth: 1,
     minHeight: 44,
     minWidth: 44,
-    paddingVertical: 8,
-    paddingHorizontal: 16,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.lg,
     justifyContent: 'center',
   },
   boolRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 16,
-    gap: 12,
+    marginBottom: spacing.lg,
+    gap: spacing.md,
     minHeight: 44,
   },
   boolText: { flex: 1 },

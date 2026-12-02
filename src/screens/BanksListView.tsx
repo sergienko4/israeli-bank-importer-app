@@ -3,7 +3,7 @@
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactElement } from 'react';
-import { Pressable, StyleSheet } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 
 import {
   AppHeader,
@@ -14,10 +14,11 @@ import {
   Entrance,
   ListRow,
   Screen,
-  SectionLabel,
+  SectionHead,
 } from '../components/ui';
 import { targetsLabel } from '../lib/bankDrafts';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { type BankConfig, targetsOf } from './BanksScreenModel';
 
 interface BanksListViewProps {
@@ -76,7 +77,7 @@ export function BanksListView({
         </Entrance>
       ) : (
         <>
-          <SectionLabel style={styles.sectionLabel}>YOUR BANKS</SectionLabel>
+          <SectionHead style={styles.sectionLabel}>Your banks</SectionHead>
           <Card padded={false} style={styles.menu}>
             {configuredIds.map((id, index) => (
               <Entrance key={id} index={index}>
@@ -114,18 +115,30 @@ export function BanksListView({
 
       {catalog.length > 0 ? (
         <>
-          <SectionLabel style={[styles.sectionLabel, styles.addLabel]}>ADD A BANK</SectionLabel>
+          <SectionHead style={[styles.sectionLabel, styles.addLabel]}>Add a bank</SectionHead>
           <Card padded={false} style={styles.menu}>
             {catalog.map((id, index) => (
               <Entrance key={id} index={index}>
                 <ListRow
-                  icon="add-circle-outline"
                   title={nameOf(id)}
+                  accessibilityLabel={`Add ${nameOf(id)}`}
+                  accessibilityHint="Adds this bank to your configuration."
+                  right={
+                    <Text
+                      style={[
+                        theme.typography.small,
+                        styles.addAction,
+                        { color: theme.colors.primary },
+                      ]}
+                    >
+                      Add
+                    </Text>
+                  }
                   onPress={() => {
                     onStartAdd(id);
                   }}
                 />
-                {index < catalog.length - 1 ? <Divider style={styles.indent} /> : null}
+                {index < catalog.length - 1 ? <Divider style={styles.catalogueIndent} /> : null}
               </Entrance>
             ))}
           </Card>
@@ -137,8 +150,11 @@ export function BanksListView({
 
 const styles = StyleSheet.create({
   menu: { overflow: 'hidden' },
-  indent: { marginLeft: 68 },
-  sectionLabel: { marginBottom: 8, marginLeft: 4 },
-  addLabel: { marginTop: 20 },
+  // gutter + icon column + gap, not a spacing step
+  indent: { marginLeft: 52 },
+  catalogueIndent: { marginLeft: spacing.lg },
+  sectionLabel: { marginBottom: spacing.sm, marginLeft: spacing.xs },
+  addLabel: { marginTop: spacing.xl },
+  addAction: { fontWeight: '500' },
   iconBtn: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
 });

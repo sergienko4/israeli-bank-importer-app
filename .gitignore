@@ -52,3 +52,9 @@ yarn-error.*
 # test coverage
 /coverage
 
+
+# Hallmark run artifacts (screenshots, records)
+/.hallmark/
+
+# Plan artifacts stay local (not committed)
+/plans/*

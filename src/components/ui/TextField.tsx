@@ -11,6 +11,8 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAnnounceOnChange } from '../../lib/useAnnounce';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
+import { FieldRing } from './FieldRing';
 
 interface TextFieldProps {
   /** Field label. */
@@ -83,7 +85,7 @@ function FieldLabel({ label }: Readonly<FieldLabelProps>): ReactElement | null {
   }
 
   return (
-    <Text style={[theme.typography.caption, styles.label, { color: theme.colors.textMuted }]}>
+    <Text style={[theme.typography.label, styles.label, { color: theme.colors.textMuted }]}>
       {label}
     </Text>
   );
@@ -137,17 +139,20 @@ function FieldSupportText({ error, help }: Readonly<FieldSupportTextProps>): Rea
   const theme = useTheme();
   if (error) {
     return (
-      <Text style={[theme.typography.small, { color: theme.colors.danger, marginTop: 6 }]}>
+      <View style={styles.supportRow}>
         {/* The mark carries the error where colour cannot: a red border alone
             says nothing to a screen reader or to anyone who cannot see red. */}
-        ⚠ {error}
-      </Text>
+        <Ionicons name="alert-circle" size={14} color={theme.colors.danger} accessible={false} />
+        <Text style={[theme.typography.small, styles.supportText, { color: theme.colors.danger }]}>
+          {error}
+        </Text>
+      </View>
     );
   }
 
   if (help) {
     return (
-      <Text style={[theme.typography.small, { color: theme.colors.textSubtle, marginTop: 6 }]}>
+      <Text style={[theme.typography.small, styles.help, { color: theme.colors.textSubtle }]}>
         {help}
       </Text>
     );
@@ -188,56 +193,70 @@ export function TextField({
   return (
     <View style={styles.root}>
       <FieldLabel label={label} />
-      <View
-        style={[
-          styles.field,
-          {
-            borderColor,
-            borderWidth: focused ? 2 : 1,
-            backgroundColor: theme.colors.surface,
-            borderRadius: theme.radius.md,
-            paddingHorizontal: theme.spacing.md,
-            paddingVertical: focused ? theme.spacing.md - 1 : theme.spacing.md,
-          },
-        ]}
-      >
-        <LeadingIcon icon={icon} />
-        <TextInput
-          ref={(input) => {
-            onInputReady?.(input);
-          }}
-          style={[styles.input, { color: theme.colors.text }]}
-          value={value}
-          onChangeText={onChangeText}
-          placeholder={placeholder}
-          placeholderTextColor={theme.colors.textSubtle}
-          secureTextEntry={secure && !revealed}
-          accessibilityLabel={label ?? placeholder}
-          accessibilityHint={help}
-          keyboardType={keyboardType}
-          autoCapitalize={autoCapitalize}
-          autoComplete={autoComplete}
-          textContentType={textContentType}
-          autoCorrect={false}
-          onFocus={() => {
-            setFocused(true);
-          }}
-          onBlur={() => {
-            setFocused(false);
-          }}
-        />
-        <SecureRevealButton secure={secure} revealed={revealed} onToggle={toggleRevealed} />
-      </View>
+      <FieldRing focused={focused}>
+        <View
+          style={[
+            styles.field,
+            {
+              borderColor,
+              backgroundColor: theme.colors.surface,
+              borderRadius: theme.radius.md,
+              paddingHorizontal: theme.spacing.md - 1,
+            },
+          ]}
+        >
+          <LeadingIcon icon={icon} />
+          <TextInput
+            ref={(input) => {
+              onInputReady?.(input);
+            }}
+            style={[styles.input, { color: theme.colors.text }]}
+            value={value}
+            onChangeText={onChangeText}
+            placeholder={placeholder}
+            placeholderTextColor={theme.colors.textSubtle}
+            secureTextEntry={secure && !revealed}
+            accessibilityLabel={label ?? placeholder}
+            accessibilityHint={help}
+            keyboardType={keyboardType}
+            autoCapitalize={autoCapitalize}
+            autoComplete={autoComplete}
+            textContentType={textContentType}
+            autoCorrect={false}
+            onFocus={() => {
+              setFocused(true);
+            }}
+            onBlur={() => {
+              setFocused(false);
+            }}
+          />
+          <SecureRevealButton secure={secure} revealed={revealed} onToggle={toggleRevealed} />
+        </View>
+      </FieldRing>
       <FieldSupportText error={error} help={help} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { marginBottom: 4 },
-  label: { marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.4 },
-  field: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  root: { marginBottom: spacing.xs },
+  label: { marginBottom: spacing.xs },
+  field: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderWidth: 2,
+    minHeight: 48,
+  },
   leading: { marginRight: 2 },
-  input: { flex: 1, fontSize: 16, padding: 0 },
+  input: { flex: 1, alignSelf: 'stretch', fontSize: 16, minHeight: 44, padding: 0 },
   reveal: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
+  supportRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  supportText: { flex: 1 },
+  help: { marginTop: spacing.xs },
 });

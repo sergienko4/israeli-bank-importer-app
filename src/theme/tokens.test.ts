@@ -40,8 +40,11 @@ const TEXT_PAIRS = [
   ['primary', 'surface'],
   ['primary', 'primarySoft'],
   ['success', 'successSoft'],
+  ['success', 'surface'],
   ['warning', 'warningSoft'],
+  ['warning', 'surface'],
   ['danger', 'dangerSoft'],
+  ['danger', 'surface'],
   ['danger', 'surfaceAlt'],
   ['onDanger', 'danger'],
 ] as const satisfies readonly (readonly [keyof ThemeColors, keyof ThemeColors])[];
@@ -57,6 +60,11 @@ describe.each([
   it('keeps input boundaries visible at 3:1', () => {
     expect(contrastRatio(colors.borderStrong, colors.surface)).toBeGreaterThanOrEqual(3);
     expect(contrastRatio(colors.borderStrong, colors.surfaceAlt)).toBeGreaterThanOrEqual(3);
+  });
+
+  it('keeps the focus band and the tab indicator visible at 3:1', () => {
+    expect(contrastRatio(colors.primary, colors.bg)).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(colors.primary, colors.surface)).toBeGreaterThanOrEqual(3);
   });
 });
 

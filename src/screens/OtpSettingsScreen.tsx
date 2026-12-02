@@ -28,6 +28,7 @@ import { isAutoReadBuild } from '../lib/otpAutoReadPermission';
 import { loadOtpAutoSubmit, saveOtpAutoSubmit } from '../lib/otpAutoSubmitStore';
 import { applyStashGate } from '../lib/otpStashGate';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { AutoReadCard } from './AutoReadCard';
 import { useOtpChannel } from './otpSettingsData';
 import { useChannelSave } from './otpSettingsSave';
@@ -48,7 +49,7 @@ const CHOICES: Choice[] = [
     channel: 'app',
     icon: 'phone-portrait-outline',
     title: 'This app',
-    subtitle: 'Get a push and enter the OTP code here — no Telegram needed.',
+    subtitle: 'Get a push and enter the OTP code here. No Telegram needed.',
   },
   {
     channel: 'telegram',
@@ -122,7 +123,8 @@ function AutoSubmitCard(): ReactElement {
         <ListRow
           icon="flash-outline"
           title="Submit codes automatically"
-          subtitle="You get three seconds to cancel. Only whole codes that arrive at once count — typing is never submitted for you."
+          subtitleLines={0}
+          subtitle="You get three seconds to cancel. Only whole codes that arrive at once count. Typing is never submitted for you."
           accessibilityRole="switch"
           accessibilityState={{ checked: enabled }}
           accessibilityHint="Sends a filled one-time code without pressing Submit."
@@ -143,7 +145,14 @@ function AutoSubmitCard(): ReactElement {
           }
         />
       </Card>
-      <Text style={[theme.typography.small, styles.hint, { color: theme.colors.textMuted }]}>
+      <Text
+        style={[
+          theme.typography.small,
+          styles.hint,
+          styles.caution,
+          { color: theme.colors.textMuted },
+        ]}
+      >
         Leave this off if you would rather check every code first. A scam text can look like a real
         one, and an auto-submitted wrong code still costs one of the bank&apos;s few attempts.
       </Text>
@@ -199,39 +208,41 @@ export function OtpSettingsScreen({ onBack }: Readonly<Props>): ReactElement {
       <Text style={[theme.typography.small, styles.hint, { color: theme.colors.textMuted }]}>
         Choose how the importer asks you for a bank&apos;s one-time code during login.
       </Text>
-      <Card padded={false} style={styles.menu}>
-        {CHOICES.map((choice) => {
-          const selected = choice.channel === channel;
-          return (
-            <ListRow
-              key={choice.channel}
-              icon={choice.icon}
-              title={choice.title}
-              subtitle={choice.subtitle}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: selected, selected, disabled: saving }}
-              accessibilityHint="Selects this OTP delivery method."
-              onPress={() => {
-                if (!saving) {
-                  void choose(choice.channel);
+      <View accessibilityRole="radiogroup" accessibilityLabel="OTP delivery method">
+        <Card padded={false} style={styles.menu}>
+          {CHOICES.map((choice) => {
+            const selected = choice.channel === channel;
+            return (
+              <ListRow
+                key={choice.channel}
+                icon={choice.icon}
+                title={choice.title}
+                subtitle={choice.subtitle}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected, selected, disabled: saving }}
+                accessibilityHint="Selects this OTP delivery method."
+                onPress={() => {
+                  if (!saving) {
+                    void choose(choice.channel);
+                  }
+                }}
+                right={
+                  selected ? (
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={20}
+                      color={theme.colors.primary}
+                      accessible={false}
+                    />
+                  ) : (
+                    <View style={[styles.dot, { borderColor: theme.colors.borderStrong }]} />
+                  )
                 }
-              }}
-              right={
-                selected ? (
-                  <Ionicons
-                    name="checkmark-circle"
-                    size={22}
-                    color={theme.colors.primary}
-                    accessible={false}
-                  />
-                ) : (
-                  <View style={[styles.dot, { borderColor: theme.colors.borderStrong }]} />
-                )
-              }
-            />
-          );
-        })}
-      </Card>
+              />
+            );
+          })}
+        </Card>
+      </View>
       {/* Only shown for the app channel: with Telegram the code never reaches
           this field, so an auto-submit switch here would do nothing. */}
       {channel === 'app' ? <AutoSubmitCard /> : null}
@@ -244,8 +255,9 @@ export function OtpSettingsScreen({ onBack }: Readonly<Props>): ReactElement {
 }
 
 const styles = StyleSheet.create({
-  hint: { marginBottom: 12, marginLeft: 4 },
-  section: { marginTop: 24 },
+  hint: { marginBottom: spacing.md, marginLeft: spacing.xs },
+  caution: { marginTop: spacing.md },
+  section: { marginTop: spacing.xl },
   menu: { overflow: 'hidden' },
   dot: {
     width: 20,

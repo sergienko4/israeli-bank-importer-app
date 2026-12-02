@@ -9,10 +9,13 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { ConfigObject, FieldDef, SectionDef } from '../api/manifest';
 import { getAtPath } from '../config/formState';
+import { sectionBasePath } from '../config/sections';
 import { isFieldVisible } from '../config/visibility';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { FieldInput } from './FieldInput';
 import { Button } from './ui';
+import { FieldRing } from './ui/FieldRing';
 
 /** Change handler: replaces the value at a config key path. */
 type ChangeAt = (path: string[], value: unknown) => void;
@@ -41,12 +44,17 @@ function ListField({
   const items = Array.isArray(value) ? (value as unknown[]) : [];
   if ((field.fields?.length ?? 0) > 0) {
     return (
-      <View style={[styles.group, { borderLeftColor: theme.colors.border }]}>
-        <Text accessibilityRole="header" style={[styles.groupLabel, { color: theme.colors.text }]}>
-          {field.label}
-        </Text>
-        <Text style={[styles.help, { color: theme.colors.textSubtle }]}>
-          {String(items.length)} item(s). Structured lists are edited in the web portal.
+      <View style={styles.group}>
+        <View style={[styles.groupHead, { borderBottomColor: theme.colors.border }]}>
+          <Text
+            accessibilityRole="header"
+            style={[theme.typography.h3, { color: theme.colors.text }]}
+          >
+            {field.label}
+          </Text>
+        </View>
+        <Text style={[theme.typography.small, styles.help, { color: theme.colors.textMuted }]}>
+          {`${String(items.length)} ${items.length === 1 ? 'item' : 'items'}. Structured lists are edited in the web portal.`}
         </Text>
       </View>
     );
@@ -56,41 +64,46 @@ function ListField({
     onChange(strings.map((existing, i) => (i === index ? text : existing)));
   };
   return (
-    <View style={[styles.group, { borderLeftColor: theme.colors.primarySoft }]}>
-      <Text accessibilityRole="header" style={[styles.groupLabel, { color: theme.colors.text }]}>
-        {field.label}
-      </Text>
+    <View style={styles.group}>
+      <View style={[styles.groupHead, { borderBottomColor: theme.colors.border }]}>
+        <Text
+          accessibilityRole="header"
+          style={[theme.typography.h3, { color: theme.colors.text }]}
+        >
+          {field.label}
+        </Text>
+      </View>
       {strings.map((entry, index) => (
         <View key={`${field.key}-${String(index)}`} style={styles.listRow}>
-          <TextInput
-            accessibilityLabel={`${field.label} item ${String(index + 1)}`}
-            style={[
-              styles.listInput,
-              {
-                borderColor:
-                  focusedIndex === index ? theme.colors.primary : theme.colors.borderStrong,
-                borderWidth: focusedIndex === index ? 2 : 1,
-                backgroundColor: theme.colors.surface,
-                color: theme.colors.text,
-                borderRadius: theme.radius.md,
-                padding: focusedIndex === index ? 11 : 12,
-              },
-            ]}
-            autoCapitalize="none"
-            editable={!disabled}
-            accessibilityState={{ disabled }}
-            placeholderTextColor={theme.colors.textSubtle}
-            value={entry}
-            onChangeText={(text) => {
-              setItem(index, text);
-            }}
-            onFocus={() => {
-              setFocusedIndex(index);
-            }}
-            onBlur={() => {
-              setFocusedIndex((current) => (current === index ? null : current));
-            }}
-          />
+          <FieldRing focused={focusedIndex === index} style={styles.fill}>
+            <TextInput
+              accessibilityLabel={`${field.label} item ${String(index + 1)}`}
+              style={[
+                styles.listInput,
+                {
+                  borderColor:
+                    focusedIndex === index ? theme.colors.primary : theme.colors.borderStrong,
+                  backgroundColor: theme.colors.surface,
+                  color: theme.colors.text,
+                  borderRadius: theme.radius.md,
+                },
+              ]}
+              autoCapitalize="none"
+              editable={!disabled}
+              accessibilityState={{ disabled }}
+              placeholderTextColor={theme.colors.textSubtle}
+              value={entry}
+              onChangeText={(text) => {
+                setItem(index, text);
+              }}
+              onFocus={() => {
+                setFocusedIndex(index);
+              }}
+              onBlur={() => {
+                setFocusedIndex((current) => (current === index ? null : current));
+              }}
+            />
+          </FieldRing>
           <Button
             title="Remove"
             variant="ghost"
@@ -155,16 +168,15 @@ function Fields({
         const path = [...basePath, field.key];
         if (field.kind === 'group') {
           return (
-            <View
-              key={field.key}
-              style={[styles.group, { borderLeftColor: theme.colors.primarySoft }]}
-            >
-              <Text
-                accessibilityRole="header"
-                style={[styles.groupLabel, { color: theme.colors.text }]}
-              >
-                {field.label}
-              </Text>
+            <View key={field.key} style={[styles.group, path.length > 1 ? styles.nested : null]}>
+              <View style={[styles.groupHead, { borderBottomColor: theme.colors.border }]}>
+                <Text
+                  accessibilityRole="header"
+                  style={[theme.typography.h3, { color: theme.colors.text }]}
+                >
+                  {field.label}
+                </Text>
+              </View>
               <Fields
                 fields={field.fields ?? []}
                 basePath={path}
@@ -232,7 +244,7 @@ export function SectionForm({
   const theme = useTheme();
   if (section.kind !== 'object') {
     return (
-      <Text style={[styles.help, { color: theme.colors.textSubtle }]}>
+      <Text style={[theme.typography.small, styles.help, { color: theme.colors.textMuted }]}>
         This section is managed in the web portal.
       </Text>
     );
@@ -240,7 +252,7 @@ export function SectionForm({
   return (
     <Fields
       fields={section.fields ?? []}
-      basePath={[section.key]}
+      basePath={sectionBasePath(section.key)}
       config={config}
       onChange={onChange}
       onValidityChange={onValidityChange}
@@ -250,18 +262,23 @@ export function SectionForm({
 }
 
 const styles = StyleSheet.create({
-  group: {
-    marginBottom: 16,
-    paddingLeft: 12,
-    borderLeftWidth: 3,
+  group: { marginBottom: spacing.xl },
+  nested: { paddingLeft: spacing.md },
+  groupHead: { borderBottomWidth: 1, paddingBottom: spacing.sm, marginBottom: spacing.md },
+  help: { marginTop: spacing.xs, marginBottom: spacing.sm },
+  listRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
   },
-  groupLabel: { fontSize: 15, fontWeight: '600', marginBottom: 10 },
-  help: { fontSize: 12, marginTop: 4, marginBottom: 8 },
-  listRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  fill: { flex: 1 },
   listInput: {
-    flex: 1,
+    alignSelf: 'stretch',
     minHeight: 44,
+    paddingHorizontal: spacing.sm,
+    borderWidth: 2,
     fontSize: 16,
   },
-  addBtn: { marginTop: 4 },
+  addBtn: { marginTop: spacing.xs },
 });

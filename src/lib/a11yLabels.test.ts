@@ -1,22 +1,4 @@
-import type { RunEntry } from '../api/status';
-import {
-  bankCountCardLabel,
-  bankRunRowLabel,
-  lastImportCardLabel,
-  runPillLabel,
-} from './a11yLabels';
-
-function run(overrides: Partial<RunEntry> = {}): RunEntry {
-  return {
-    timestamp: '2026-11-21T09:00:00.000Z',
-    successfulBanks: 2,
-    totalBanks: 2,
-    totalTransactions: 21,
-    successRate: 100,
-    banks: [],
-    ...overrides,
-  } as RunEntry;
-}
+import { bankCountCardLabel, bankRunRowLabel, lastImportCardLabel } from './a11yLabels';
 
 describe('lastImportCardLabel', () => {
   it('announces the summary and relative time', () => {
@@ -24,10 +6,10 @@ describe('lastImportCardLabel', () => {
       lastImportCardLabel({
         loading: false,
         unavailable: false,
-        summary: '2/2 banks · 21 txns',
+        summary: '2 of 2 banks, 21 transactions',
         when: '5m ago',
       }),
-    ).toBe('Last import: 2/2 banks · 21 txns, 5m ago. Open import status.');
+    ).toBe('Last import: 2 of 2 banks, 21 transactions, 5m ago. Open import status.');
   });
 
   it('does not pretend there are no imports while loading', () => {
@@ -105,20 +87,15 @@ describe('bankRunRowLabel', () => {
       'discount: import outcome unknown, 0 transactions.',
     );
   });
-});
 
-describe('runPillLabel', () => {
-  it('spells out the successful-bank ratio', () => {
-    expect(runPillLabel(run())).toBe('2 of 2 banks succeeded');
-  });
-
-  it('uses the singular for a one-bank run', () => {
-    expect(runPillLabel(run({ successfulBanks: 1, totalBanks: 1 }))).toBe('1 of 1 bank succeeded');
-  });
-
-  it('does not describe an empty run as a success', () => {
-    expect(runPillLabel(run({ successfulBanks: 0, totalBanks: 0, successRate: 100 }))).toBe(
-      'No banks were attempted',
-    );
+  it('carries the failure reason so the row explains itself', () => {
+    expect(
+      bankRunRowLabel({
+        name: 'hapoalim',
+        status: 'failure',
+        txns: 0,
+        error: 'The bank asked for a one-time code.',
+      }),
+    ).toBe('hapoalim: import failed, 0 transactions. The bank asked for a one-time code.');
   });
 });

@@ -13,10 +13,11 @@ import {
   Card,
   ListRow,
   Screen,
-  SectionLabel,
+  SectionHead,
   Sheet,
 } from '../components/ui';
 import { useGuardedBack, useInvalidFields } from '../lib/useInvalidFields';
+import { spacing } from '../theme/tokens';
 import { BanksTargetsEditor } from './BanksTargetsEditor';
 
 type BankConfig = Record<string, unknown>;
@@ -103,7 +104,7 @@ export function BanksEditorView({
         />
       }
     >
-      <SectionLabel style={styles.sectionLabel}>CREDENTIALS</SectionLabel>
+      <SectionHead style={styles.sectionLabel}>Credentials</SectionHead>
       <Card>
         {presentFields.map((field) => {
           const isRequired = requiredKeys.has(field.key);
@@ -168,6 +169,6 @@ export function BanksEditorView({
 }
 
 const styles = StyleSheet.create({
-  sectionLabel: { marginBottom: 8, marginLeft: 4 },
-  addField: { marginTop: 8 },
+  sectionLabel: { marginBottom: spacing.sm, marginLeft: spacing.xs },
+  addField: { marginTop: spacing.sm },
 });

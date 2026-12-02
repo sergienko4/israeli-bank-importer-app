@@ -1,7 +1,9 @@
 /**
- * Connect screen: a branded landing where the user enters their importer URL and
- * hands off to the portal to sign in. Errors surface in an inline banner.
- * Purely presentational over the auth context.
+ * Connect screen: the importer address and a hand-off to the portal.
+ *
+ * The screen is left-aligned like every other screen: the mark and the name
+ * sit at the top, the address is the one field, and signing in is the one
+ * action. Errors surface in the banner the scaffold pins under the body.
  */
 import { Ionicons } from '@expo/vector-icons';
 import { type ReactElement, useState } from 'react';
@@ -11,6 +13,7 @@ import { useAuth } from '../auth/AuthContext';
 import { Banner, Button, Card, Screen, TextField } from '../components/ui';
 import { haptics } from '../lib/haptics';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 
 /**
  * Renders the connect form and drives the sign-in action.
@@ -26,6 +29,14 @@ export function ConnectScreen(): ReactElement {
   // A sign-in failure the user just caused outranks the reason they were
   // returned here, which by then is the older news of the two.
   const message = error ?? endedReason;
+
+  const onChange = (text: string): void => {
+    setBaseUrl(text);
+    // The banner reports the last attempt, not the address now in the field.
+    if (error !== null) {
+      setError(null);
+    }
+  };
 
   const onConnect = async (): Promise<void> => {
     setBusy(true);
@@ -46,33 +57,35 @@ export function ConnectScreen(): ReactElement {
       contentStyle={styles.content}
       notice={message ? <Banner messages={[message]} tone="danger" /> : undefined}
     >
-      <View style={styles.brand}>
-        <View
-          style={[
-            styles.logo,
-            { backgroundColor: theme.colors.primary, borderRadius: theme.radius.xl },
-            theme.shadow(2),
-          ]}
-        >
-          <Ionicons name="wallet" size={32} color={theme.colors.onPrimary} accessible={false} />
+      <View style={styles.masthead}>
+        <View style={styles.brandRow}>
+          <View
+            style={[
+              styles.logo,
+              { backgroundColor: theme.colors.primary, borderRadius: theme.radius.md },
+            ]}
+          >
+            <Ionicons name="wallet" size={22} color={theme.colors.onPrimary} accessible={false} />
+          </View>
+          <Text
+            accessibilityRole="header"
+            style={[theme.typography.h1, styles.brandName, { color: theme.colors.text }]}
+          >
+            Bank Importer
+          </Text>
         </View>
-        <Text
-          accessibilityRole="header"
-          style={[theme.typography.display, { color: theme.colors.text }]}
-        >
-          Bank Importer
-        </Text>
-        <Text style={[theme.typography.body, styles.tagline, { color: theme.colors.textMuted }]}>
+        <Text style={[theme.typography.body, { color: theme.colors.textMuted }]}>
           Manage your self-hosted importer from anywhere on your private network.
         </Text>
       </View>
 
-      <Card style={styles.card} elevation={2}>
+      <Card style={styles.card}>
         <TextField
           label="Importer URL"
+          help="The address you open in a browser to reach your importer."
           icon="link-outline"
           value={baseUrl}
-          onChangeText={setBaseUrl}
+          onChangeText={onChange}
           placeholder="https://your-importer:8080"
           keyboardType="url"
           autoComplete="url"
@@ -112,12 +125,13 @@ export function ConnectScreen(): ReactElement {
 }
 
 const styles = StyleSheet.create({
-  content: { flexGrow: 1, justifyContent: 'center', gap: 24 },
-  brand: { alignItems: 'center', gap: 8 },
-  logo: { width: 68, height: 68, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  tagline: { textAlign: 'center', maxWidth: 300 },
-  card: { gap: 16 },
-  submit: { marginTop: 4 },
-  hint: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-  hintText: { textAlign: 'center' },
+  content: { flexGrow: 1, justifyContent: 'center', gap: spacing.xl },
+  masthead: { gap: spacing.sm },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  brandName: { flex: 1 },
+  logo: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  card: { gap: spacing.lg },
+  submit: { marginTop: spacing.xs },
+  hint: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  hintText: { flexShrink: 1 },
 });

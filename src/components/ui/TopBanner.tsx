@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAnnounceOnChange } from '../../lib/useAnnounce';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 import { Button } from './Button';
 
 /** Icon name accepted by {@link TopBanner}. */
@@ -81,12 +82,12 @@ export function TopBanner({
 }
 
 const styles = StyleSheet.create({
-  wrap: { position: 'absolute', left: 12, right: 12, zIndex: 10 },
+  wrap: { position: 'absolute', left: spacing.md, right: spacing.md, zIndex: 10 },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 12,
+    gap: spacing.md,
+    padding: spacing.md,
     borderWidth: 1,
   },
   icon: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },

@@ -43,7 +43,7 @@ function makeShadow(scheme: 'light' | 'dark'): (elevation: Elevation) => ViewSty
     }
     const depth = { 1: 2, 2: 6, 3: 12 }[elevation];
     return {
-      shadowColor: '#0F1F18',
+      shadowColor: lightColors.shadowInk,
       shadowOffset: { width: 0, height: depth / 2 },
       shadowOpacity: 0.08 + elevation * 0.02,
       shadowRadius: depth,

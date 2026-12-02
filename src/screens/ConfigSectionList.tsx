@@ -6,17 +6,11 @@ import type { ReactElement } from 'react';
 import { StyleSheet, Text } from 'react-native';
 
 import type { SectionDef } from '../api/manifest';
-import {
-  AppHeader,
-  Card,
-  Divider,
-  Entrance,
-  ListRow,
-  Screen,
-  SectionLabel,
-} from '../components/ui';
+import { AppHeader, Card, Divider, Entrance, ListRow, Screen, SectionHead } from '../components/ui';
 import { haptics } from '../lib/haptics';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
+import { sectionIcon } from './sectionIcons';
 
 interface ConfigSectionListProps {
   sections: SectionDef[];
@@ -46,8 +40,7 @@ export function ConfigSectionList({
           <Entrance key={section.key} index={index}>
             <ListRow
               title={section.label}
-              emoji={section.icon}
-              icon={section.icon ? undefined : 'cube-outline'}
+              icon={sectionIcon(section.key)}
               onPress={() => {
                 haptics.selection();
                 onSelect(section);
@@ -58,7 +51,7 @@ export function ConfigSectionList({
         ))}
       </Card>
 
-      <SectionLabel style={styles.sectionLabel}>DEVICE</SectionLabel>
+      <SectionHead style={styles.sectionLabel}>This device</SectionHead>
       <Card padded={false} style={styles.menu}>
         <ListRow
           icon="key-outline"
@@ -75,8 +68,9 @@ export function ConfigSectionList({
 }
 
 const styles = StyleSheet.create({
-  hint: { marginBottom: 12, marginLeft: 4 },
-  sectionLabel: { marginTop: 20, marginBottom: 8, marginLeft: 4 },
+  hint: { marginBottom: spacing.md, marginLeft: spacing.xs },
+  sectionLabel: { marginTop: spacing.xl, marginBottom: spacing.sm, marginLeft: spacing.xs },
   menu: { overflow: 'hidden' },
-  indent: { marginLeft: 68 },
+  // gutter + icon column + gap, not a spacing step
+  indent: { marginLeft: 52 },
 });

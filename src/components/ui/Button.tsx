@@ -13,6 +13,7 @@ import { haptics } from '../../lib/haptics';
 import { usePressScale } from '../../lib/usePressScale';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 /** Visual weight of the button. */
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -63,14 +64,21 @@ function variantColors(
   }
 }
 
+/**
+ * App-dense control heights, with the 44 pt target restored by hit-slop
+ * rather than by making every button tall.
+ */
 const SIZES: Record<
   ButtonSize,
   { padV: number; fontSize: number; iconSize: number; height: number }
 > = {
-  sm: { padV: 8, fontSize: 14, iconSize: 16, height: 38 },
-  md: { padV: 12, fontSize: 15, iconSize: 18, height: 48 },
-  lg: { padV: 15, fontSize: 16, iconSize: 20, height: 54 },
+  sm: { padV: 6, fontSize: 14, iconSize: 16, height: 34 },
+  md: { padV: 8, fontSize: 15, iconSize: 18, height: 40 },
+  lg: { padV: 12, fontSize: 16, iconSize: 20, height: 48 },
 };
+
+/** The minimum touch target, achieved with hit-slop on short controls. */
+const MIN_TARGET = 44;
 
 /**
  * Resolves the palette of an inactive button.
@@ -183,6 +191,7 @@ export function Button({
   );
   const blocked = disabled || loading;
   const press = usePressScale(0.96);
+  const verticalHit = Math.max(0, Math.ceil((MIN_TARGET - dims.height) / 2));
 
   const pressIn = (): void => {
     if (blocked) {
@@ -195,6 +204,7 @@ export function Button({
   return (
     <Animated.View
       style={[
+        styles.wrapper,
         { transform: [{ scale: press.scale }], alignSelf: fullWidth ? 'stretch' : 'flex-start' },
         style,
       ]}
@@ -204,13 +214,14 @@ export function Button({
         accessibilityLabel={title}
         accessibilityState={{ disabled: blocked, busy: loading }}
         disabled={blocked}
+        hitSlop={{ top: verticalHit, bottom: verticalHit }}
         onPress={onPress}
         onPressIn={pressIn}
         onPressOut={press.onPressOut}
         style={({ pressed }) => [
           styles.base,
           {
-            minHeight: Math.max(dims.height, 44),
+            minHeight: dims.height,
             minWidth: 44,
             paddingVertical: dims.padV,
             paddingHorizontal: theme.spacing.lg,
@@ -239,7 +250,10 @@ export function Button({
 }
 
 const styles = StyleSheet.create({
+  // The wrapper owns the 44 px target: hit-slop cannot extend past the parent
+  // view, so a 40 px button inside a 44 px wrapper is what makes it reachable.
+  wrapper: { minHeight: MIN_TARGET, justifyContent: 'center' },
   base: { borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  content: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  content: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   label: { fontWeight: '600' },
 });

@@ -79,11 +79,14 @@ function BottomCluster({ notice, footer, onLayout }: Readonly<BottomClusterProps
       {notice ? (
         <ScrollView
           style={{ maxHeight: NOTICE_MAX_HEIGHT }}
-          contentContainerStyle={{
-            paddingHorizontal: theme.spacing.lg,
-            paddingTop: theme.spacing.sm,
-            paddingBottom: footer ? theme.spacing.sm : insets.bottom || theme.spacing.md,
-          }}
+          contentContainerStyle={[
+            styles.column,
+            {
+              paddingHorizontal: theme.spacing.lg,
+              paddingTop: theme.spacing.sm,
+              paddingBottom: footer ? theme.spacing.sm : insets.bottom || theme.spacing.md,
+            },
+          ]}
           keyboardShouldPersistTaps="handled"
         >
           {notice}
@@ -93,14 +96,13 @@ function BottomCluster({ notice, footer, onLayout }: Readonly<BottomClusterProps
         <View
           style={{
             paddingBottom: insets.bottom || theme.spacing.md,
-            paddingHorizontal: theme.spacing.lg,
             paddingTop: theme.spacing.md,
             borderTopWidth: 1,
             borderTopColor: theme.colors.border,
             backgroundColor: theme.colors.surface,
           }}
         >
-          {footer}
+          <View style={[styles.column, { paddingHorizontal: theme.spacing.lg }]}>{footer}</View>
         </View>
       ) : null}
     </KeyboardStickyView>
@@ -141,7 +143,8 @@ export function Screen({
   });
 
   const contentContainerStyle = [
-    { padding: pad, paddingBottom: pad + theme.spacing.xl },
+    styles.column,
+    { paddingHorizontal: pad, paddingTop: pad, paddingBottom: pad + theme.spacing.xl },
     contentStyle,
   ];
 
@@ -165,7 +168,15 @@ export function Screen({
     // input, but leaving the branch unprotected means the first field added here
     // is invisible while being typed into — the exact bug this change fixes, and
     // one the `TextInput` lint guard cannot see because it is a layout choice.
-    <KeyboardAvoidingView behavior="padding" style={[styles.flex, { padding: pad }, contentStyle]}>
+    <KeyboardAvoidingView
+      behavior="padding"
+      style={[
+        styles.flex,
+        styles.column,
+        { paddingHorizontal: pad, paddingTop: pad },
+        contentStyle,
+      ]}
+    >
       {children}
     </KeyboardAvoidingView>
   );
@@ -183,4 +194,10 @@ export function Screen({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  /**
+   * One container recipe for every screen. On a phone the column fills the
+   * width; on a tablet it stops at a readable measure instead of stretching
+   * every row and field to the bezel.
+   */
+  column: { width: '100%', maxWidth: 560, alignSelf: 'center' },
 });

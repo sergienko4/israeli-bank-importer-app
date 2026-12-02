@@ -39,6 +39,7 @@ import { computeSheetMaxHeight, computeStickyFooterOffset } from '../../lib/keyb
 import { useReducedMotion } from '../../lib/useReducedMotion';
 import { durations, easing, motionDuration, spring } from '../../theme/motion';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 interface SheetProps {
   /** Whether the sheet is open. */
@@ -163,7 +164,7 @@ export function Sheet({
             },
           ]}
         >
-          <View style={[styles.handle, { backgroundColor: theme.colors.borderStrong }]} />
+          <View style={[styles.handle, { backgroundColor: theme.colors.textMuted }]} />
           {title ? (
             <Text
               accessibilityRole="header"
@@ -194,8 +195,8 @@ const styles = StyleSheet.create({
     bottom: 0,
   },
   sheet: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
   },
   body: { flexShrink: 1 },
   bodyContent: { flexGrow: 1 },
@@ -204,7 +205,7 @@ const styles = StyleSheet.create({
     height: 4,
     borderRadius: 2,
     alignSelf: 'center',
-    marginBottom: 12,
+    marginBottom: spacing.md,
   },
-  title: { marginBottom: 12 },
+  title: { marginBottom: spacing.md },
 });

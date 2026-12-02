@@ -31,12 +31,12 @@ export const easing: Record<'standard' | 'decelerate' | 'accelerate', EasingFunc
 
 /** Spring presets for `Animated.spring` (speed/bounciness form). */
 export const spring = {
-  /** Snappy depress on press-in. */
+  /** Snappy depress on press-in, no overshoot: UI state does not bounce. */
   press: { speed: 50, bounciness: 0 },
-  /** Lively settle back on release. */
-  settle: { speed: 40, bounciness: 6 },
+  /** Settle back on release without overshooting the rest state. */
+  settle: { speed: 40, bounciness: 0 },
   /** Softer physics for larger surfaces like the bottom sheet. */
-  sheet: { speed: 16, bounciness: 4 },
+  sheet: { speed: 16, bounciness: 0 },
 } as const;
 
 /** The scale a pressable settles to while held down. */

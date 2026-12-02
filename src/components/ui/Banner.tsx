@@ -9,12 +9,12 @@
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactElement } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useAnnounceOnChange } from '../../lib/useAnnounce';
-import { useMountPop } from '../../lib/useMountPop';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 /** Banner tone. */
 export type BannerTone = 'danger' | 'success' | 'warning' | 'info';
@@ -102,23 +102,19 @@ export function Banner({
   announcement,
 }: Readonly<BannerProps>): ReactElement | null {
   const theme = useTheme();
-  const pop = useMountPop();
   useAnnounceOnChange(bannerAnnouncement(messages, tone, announcement));
   if (messages.length === 0) {
     return null;
   }
 
   const style = resolveBannerToneStyle(theme, tone);
-  const translateY = pop.opacity.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] });
   return (
-    <Animated.View
+    <View
       style={[
         styles.root,
         {
           backgroundColor: style.bg,
           borderRadius: theme.radius.md,
-          opacity: pop.opacity,
-          transform: [{ translateY }],
         },
       ]}
     >
@@ -157,19 +153,19 @@ export function Banner({
           </Pressable>
         ) : null}
       </View>
-    </Animated.View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flexDirection: 'row', gap: 8, padding: 12 },
+  root: { flexDirection: 'row', gap: spacing.sm, padding: spacing.md },
   icon: { marginTop: 1 },
-  messages: { flex: 1, gap: 4 },
+  messages: { flex: 1, gap: spacing.xs },
   // hitSlop widens the press area but not the frame a screen reader reports, so
   // the target is sized here and hitSlop is left as tolerance around it.
   action: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44, minWidth: 44 },
   // The action keeps full contrast while pressed: a fade dropped every tone
   // below AA. The permanent underline is the affordance.
   // Underlined so the action is not signalled by colour alone.
-  actionLabel: { fontWeight: '700', textDecorationLine: 'underline' },
+  actionLabel: { fontWeight: '600', textDecorationLine: 'underline' },
 });

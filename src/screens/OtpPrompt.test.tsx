@@ -33,8 +33,13 @@ jest.mock('../components/ui', () => {
     View: ReactModule.ComponentType<Record<string, unknown>>;
   }>('react-native');
   return {
-    Sheet: ({ children }: { children: ReactModule.ReactNode }) =>
-      createElement(View, null, children),
+    Sheet: ({ title, children }: { title?: string; children: ReactModule.ReactNode }) =>
+      createElement(
+        View,
+        null,
+        title === undefined ? null : createElement(Text, null, title),
+        children,
+      ),
     Button: ({
       title,
       onPress,
@@ -74,21 +79,27 @@ const SESSION = { baseUrl: 'https://host:8080', token: 'tok' };
 /**
  * Builds one pending request.
  * @param id - Request id.
+ * @param bankId - Bank id the code is for.
  * @returns The pending request.
  */
-function request(id: string): { id: string; bankId: string; createdAt: number; deadline: number } {
-  return { id, bankId: 'hapoalim', createdAt: 1, deadline: Date.now() + 60_000 };
+function request(
+  id: string,
+  bankId = 'hapoalim',
+): { id: string; bankId: string; createdAt: number; deadline: number } {
+  return { id, bankId, createdAt: 1, deadline: Date.now() + 60_000 };
 }
 
 /**
  * Renders the prompt and returns its callbacks.
  * @param id - Initial request id.
  * @param pairing - The pairing that owns the request's session.
+ * @param bankId - Bank id the code is for.
  * @returns The callbacks and render controls.
  */
 async function setup(
   id = 'a',
   pairing = currentPairing(),
+  bankId = 'hapoalim',
 ): Promise<{
   onSubmitted: jest.Mock;
   onDismiss: jest.Mock;
@@ -99,7 +110,7 @@ async function setup(
   const view = await render(
     <ThemeProvider>
       <OtpPrompt
-        request={request(id)}
+        request={request(id, bankId)}
         pairing={pairing}
         visible
         onSubmitted={onSubmitted}

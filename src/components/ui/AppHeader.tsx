@@ -1,6 +1,10 @@
 /**
  * Screen header: an optional back button, a title with optional subtitle, and
- * an optional right-hand slot, separated from the body by a hairline.
+ * an optional right-hand slot.
+ *
+ * No rule runs under it: the body's own spacing separates them, and the row is
+ * capped to the same column as the body so a tablet does not stretch the title
+ * away from what it heads.
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactElement, ReactNode } from 'react';
@@ -8,6 +12,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 interface AppHeaderProps {
   /** Header title. */
@@ -56,70 +61,69 @@ export function AppHeader({
 }: Readonly<AppHeaderProps>): ReactElement {
   const theme = useTheme();
   return (
-    <View
-      style={[
-        styles.root,
-        {
-          paddingHorizontal: theme.spacing.lg,
-          paddingVertical: theme.spacing.md,
-          borderBottomColor: theme.colors.border,
-          backgroundColor: theme.colors.bg,
-        },
-      ]}
-    >
-      {onBack ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-          accessibilityState={{ disabled: backDisabled }}
-          disabled={backDisabled}
-          onPress={onBack}
-          hitSlop={8}
-          style={({ pressed }) => {
-            const colors = backColors(theme, backDisabled, pressed);
-            return [
-              styles.back,
-              {
-                backgroundColor: colors.bg,
-                borderRadius: theme.radius.sm,
-              },
-            ];
-          }}
-        >
-          {({ pressed }) => (
-            <Ionicons
-              name="chevron-back"
-              size={22}
-              color={backColors(theme, backDisabled, pressed).fg}
-              accessible={false}
-            />
-          )}
-        </Pressable>
-      ) : null}
-      <View style={styles.titles}>
-        <Text
-          accessibilityRole="header"
-          style={[theme.typography.h2, { color: theme.colors.text }]}
-          numberOfLines={1}
-        >
-          {title}
-        </Text>
-        {subtitle ? (
+    <View style={{ paddingVertical: theme.spacing.md, backgroundColor: theme.colors.bg }}>
+      <View style={[styles.column, { paddingHorizontal: theme.spacing.lg }]}>
+        {onBack ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            accessibilityState={{ disabled: backDisabled }}
+            disabled={backDisabled}
+            onPress={onBack}
+            hitSlop={8}
+            style={({ pressed }) => {
+              const colors = backColors(theme, backDisabled, pressed);
+              return [
+                styles.back,
+                {
+                  backgroundColor: colors.bg,
+                  borderRadius: theme.radius.sm,
+                },
+              ];
+            }}
+          >
+            {({ pressed }) => (
+              <Ionicons
+                name="chevron-back"
+                size={22}
+                color={backColors(theme, backDisabled, pressed).fg}
+                accessible={false}
+              />
+            )}
+          </Pressable>
+        ) : null}
+        <View style={styles.titles}>
           <Text
-            style={[theme.typography.small, { color: theme.colors.textMuted }]}
+            accessibilityRole="header"
+            style={[theme.typography.h2, { color: theme.colors.text }]}
             numberOfLines={1}
           >
-            {subtitle}
+            {title}
           </Text>
-        ) : null}
+          {subtitle ? (
+            <Text
+              style={[theme.typography.small, { color: theme.colors.textMuted }]}
+              numberOfLines={1}
+            >
+              {subtitle}
+            </Text>
+          ) : null}
+        </View>
+        {right ? <View>{right}</View> : null}
       </View>
-      {right ? <View>{right}</View> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1 },
+  column: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
+  },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   titles: { flex: 1 },
 });

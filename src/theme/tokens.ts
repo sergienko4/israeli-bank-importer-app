@@ -48,6 +48,8 @@ export interface ThemeColors {
   warningSoft: string;
   /** Scrim behind modals / sticky bars. */
   overlay: string;
+  /** Ink used for elevation shadows (light mode only). */
+  shadowInk: string;
 }
 
 /** Light theme palette. */
@@ -72,6 +74,7 @@ export const lightColors: ThemeColors = {
   warning: '#92400E',
   warningSoft: '#FEF3C7',
   overlay: 'rgba(15, 31, 24, 0.45)',
+  shadowInk: '#0F1F18',
 };
 
 /** Dark theme palette. */
@@ -96,6 +99,7 @@ export const darkColors: ThemeColors = {
   warning: '#FBBF24',
   warningSoft: '#3A2A0A',
   overlay: 'rgba(0, 0, 0, 0.6)',
+  shadowInk: '#000000',
 };
 
 /** 4px-based spacing scale. Use these, never raw pixel values. */
@@ -109,25 +113,37 @@ export const spacing = {
   xxxl: 48,
 } as const;
 
-/** Corner radii. */
+/** Corner radii. One radius per nesting level: card, then control, then chip. */
 export const radius = {
-  sm: 8,
-  md: 12,
-  lg: 16,
-  xl: 22,
+  sm: 6,
+  md: 10,
+  lg: 14,
+  xl: 20,
   pill: 999,
 } as const;
 
-/** Typographic scale (size + weight + line height per role). */
+/**
+ * Typographic scale (size + weight + line height per role).
+ *
+ * App-screen ratios stay between 1.14 and 1.2 so the steps read as one ladder,
+ * and only three weights carry the whole app. `figure` is the one role that
+ * sets tabular numerals, so counts line up in a column.
+ */
 export const typography = {
-  display: { fontSize: 30, fontWeight: '700', lineHeight: 36 },
-  h1: { fontSize: 24, fontWeight: '700', lineHeight: 30 },
-  h2: { fontSize: 19, fontWeight: '600', lineHeight: 25 },
-  h3: { fontSize: 16, fontWeight: '600', lineHeight: 22 },
-  body: { fontSize: 16, fontWeight: '400', lineHeight: 23 },
-  bodyMedium: { fontSize: 16, fontWeight: '500', lineHeight: 23 },
-  small: { fontSize: 13, fontWeight: '400', lineHeight: 18 },
-  caption: { fontSize: 12, fontWeight: '600', lineHeight: 16 },
+  display: { fontSize: 28, fontWeight: '600', lineHeight: 34 },
+  h1: { fontSize: 24, fontWeight: '600', lineHeight: 30 },
+  h2: { fontSize: 20, fontWeight: '600', lineHeight: 26 },
+  h3: { fontSize: 17, fontWeight: '600', lineHeight: 24 },
+  body: { fontSize: 16, fontWeight: '400', lineHeight: 24 },
+  bodyMedium: { fontSize: 16, fontWeight: '500', lineHeight: 24 },
+  small: { fontSize: 14, fontWeight: '400', lineHeight: 20 },
+  label: { fontSize: 12, fontWeight: '500', lineHeight: 16 },
+  figure: {
+    fontSize: 34,
+    fontWeight: '600',
+    lineHeight: 38,
+    fontVariant: ['tabular-nums'] as TextStyle['fontVariant'],
+  },
 } as const satisfies Record<string, TextStyle>;
 
 /** Spacing scale type. */

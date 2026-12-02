@@ -5,6 +5,7 @@
  */
 import type { ConfigObject } from '../api/manifest';
 import type { RunEntry } from '../api/status';
+import { transactionsLabel } from './runOutcome';
 
 /**
  * Counts the banks configured in a config object.
@@ -30,29 +31,15 @@ export function latestRun(runs: RunEntry[]): RunEntry | null {
  * Formats a run's bank and transaction counts for the dashboard.
  *
  * Used by both the visible body and the card's accessible name, so the two
- * cannot disagree about what the last import did.
+ * cannot disagree about what the last import did. The counts are joined with a
+ * comma rather than a separator glyph, which reads as a sentence.
  * @param run - The run to summarise.
- * @returns The compact summary line.
+ * @returns The summary line.
  */
 export function runSummary(run: RunEntry): string {
-  return `${String(run.successfulBanks)}/${String(run.totalBanks)} banks · ${String(
-    run.totalTransactions,
-  )} txns`;
-}
-
-/**
- * Formats a run's success rate for display.
- *
- * The importer already reports the rate out of 100, so this only rounds it.
- * Scaling it again turned a flawless import into "10000%".
- * @param run - The run to label.
- * @returns The rate as a percentage string.
- */
-export function successRateLabel(run: RunEntry): string {
-  if (run.totalBanks <= 0) {
-    return 'No banks';
-  }
-  return `${String(Math.round(run.successRate))}%`;
+  const bankNoun = run.totalBanks === 1 ? 'bank' : 'banks';
+  const banks = `${String(run.successfulBanks)} of ${String(run.totalBanks)} ${bankNoun}`;
+  return `${banks}, ${transactionsLabel(run.totalTransactions)}`;
 }
 
 /**

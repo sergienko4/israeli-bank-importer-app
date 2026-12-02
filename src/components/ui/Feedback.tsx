@@ -8,6 +8,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { useAnnounceOnChange } from '../../lib/useAnnounce';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 import { Button } from './Button';
 
 /**
@@ -25,7 +26,9 @@ export function Loader({ label }: Readonly<{ label?: string }>): ReactElement {
     >
       <ActivityIndicator size="large" color={theme.colors.primary} />
       {label ? (
-        <Text style={[theme.typography.small, { color: theme.colors.textMuted, marginTop: 12 }]}>
+        <Text
+          style={[theme.typography.small, { color: theme.colors.textMuted, marginTop: spacing.md }]}
+        >
           {label}
         </Text>
       ) : null}
@@ -50,14 +53,13 @@ export function ErrorView({ message, onRetry }: Readonly<ErrorViewProps>): React
   useAnnounceOnChange(message);
   return (
     <View style={styles.center}>
-      <View
-        style={[
-          styles.bubble,
-          { backgroundColor: theme.colors.dangerSoft, borderRadius: theme.radius.pill },
-        ]}
-      >
-        <Ionicons name="warning-outline" size={28} color={theme.colors.danger} accessible={false} />
-      </View>
+      <Ionicons
+        name="warning-outline"
+        size={34}
+        color={theme.colors.danger}
+        style={styles.icon}
+        accessible={false}
+      />
       <Text style={[theme.typography.body, styles.message, { color: theme.colors.text }]}>
         {message}
       </Text>
@@ -71,14 +73,8 @@ export function ErrorView({ message, onRetry }: Readonly<ErrorViewProps>): React
 }
 
 const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  bubble: {
-    width: 60,
-    height: 60,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
+  icon: { marginBottom: spacing.md },
   message: { textAlign: 'center', maxWidth: 300 },
-  action: { marginTop: 16 },
+  action: { marginTop: spacing.lg },
 });

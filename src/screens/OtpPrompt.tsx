@@ -27,6 +27,7 @@ import { AccessibilityInfo, StyleSheet, Text, View } from 'react-native';
 
 import type { PendingOtpRequest } from '../api/otp';
 import { Button, Sheet, TextField } from '../components/ui';
+import { bankDisplayName } from '../lib/bankName';
 import { haptics } from '../lib/haptics';
 import { shouldArmAutoSubmit } from '../lib/otpAutoSubmit';
 import { normalizeOtpCodeInput } from '../lib/otpCode';
@@ -41,6 +42,7 @@ import { useOtpCapture } from '../lib/useOtpCapture';
 import { usePromptLifecycle } from '../lib/useOtpPromptLifecycle';
 import { useOtpSubmission } from '../lib/useOtpSubmission';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 
 interface Props {
   /** The pending request to answer. */
@@ -239,7 +241,7 @@ export function OtpPrompt({
       onShow={() => {
         codeRef.current?.focus();
       }}
-      title={`Enter OTP for ${request.bankId}`}
+      title={`Enter the code for ${bankDisplayName(request.bankId)}`}
     >
       <OtpSheetContent
         code={code}
@@ -260,5 +262,5 @@ export function OtpPrompt({
 }
 
 const styles = StyleSheet.create({
-  hint: { marginBottom: 12 },
+  hint: { marginBottom: spacing.md },
 });

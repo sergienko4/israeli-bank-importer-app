@@ -9,6 +9,7 @@ import { Animated, StyleSheet, Text } from 'react-native';
 import { useMountPop } from '../../lib/useMountPop';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 /** Semantic tone of the pill. */
 export type PillTone = 'success' | 'danger' | 'warning' | 'neutral';
@@ -70,13 +71,12 @@ export function StatusPill({
         {
           backgroundColor: style.bg,
           borderRadius: theme.radius.pill,
-          opacity: pop.opacity,
           transform: [{ scale: pop.scale }],
         },
       ]}
     >
       <Ionicons name={icon ?? style.icon} size={13} color={style.fg} accessible={false} />
-      <Text style={[styles.label, { color: style.fg }]}>{label}</Text>
+      <Text style={[theme.typography.label, { color: style.fg }]}>{label}</Text>
     </Animated.View>
   );
 }
@@ -85,10 +85,9 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
     alignSelf: 'flex-start',
   },
-  label: { fontSize: 12, fontWeight: '600' },
 });

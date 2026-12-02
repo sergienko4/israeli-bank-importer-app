@@ -11,6 +11,7 @@ import { Animated, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from '../../lib/useReducedMotion';
 import { durations } from '../../theme/motion';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 import { Card } from './Card';
 import { Divider } from './Divider';
 
@@ -83,7 +84,7 @@ export function SkeletonRow(): ReactElement {
   const theme = useTheme();
   return (
     <View style={styles.row}>
-      <Skeleton width={40} height={40} radius={theme.radius.md} />
+      <Skeleton width={24} height={20} radius={theme.radius.sm} />
       <View style={styles.texts}>
         <Skeleton width="55%" height={14} />
         <Skeleton width="80%" height={12} />
@@ -120,9 +121,12 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 16,
+    gap: spacing.md,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.lg,
+    minHeight: 56,
   },
-  texts: { flex: 1, gap: 8 },
-  indent: { marginLeft: 68 },
+  texts: { flex: 1, gap: spacing.sm },
+  // gutter + icon column + gap, not a spacing step
+  indent: { marginLeft: 52 },
 });

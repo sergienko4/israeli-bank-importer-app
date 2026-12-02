@@ -1,14 +1,13 @@
 /**
- * Elevated surface container. Groups related content with the theme's radius,
- * hairline border, padding, and a subtle (light-mode) shadow. When given an
- * `onPress` it becomes a pressable card with the shared press micro-interaction.
+ * Surface container. Groups related content with the theme's radius, hairline
+ * border and padding; elevation is opt-in for the few surfaces that float over
+ * the page. When given an `onPress` it tints on press.
  */
 import type { ReactElement, ReactNode } from 'react';
 import type { AccessibilityRole, StyleProp, ViewStyle } from 'react-native';
-import { Animated, Pressable, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
 import { haptics } from '../../lib/haptics';
-import { usePressScale } from '../../lib/usePressScale';
 import type { Elevation } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
 
@@ -17,7 +16,7 @@ interface CardProps {
   children: ReactNode;
   /** Apply internal padding. Default true. */
   padded?: boolean;
-  /** Shadow level. Default 1. */
+  /** Shadow level. Default 0: cards separate with a hairline. */
   elevation?: Elevation;
   /** Makes the card pressable with a press micro-interaction. */
   onPress?: () => void;
@@ -39,7 +38,7 @@ interface CardProps {
 export function Card({
   children,
   padded = true,
-  elevation = 1,
+  elevation = 0,
   onPress,
   accessibilityLabel,
   accessibilityHint,
@@ -47,7 +46,6 @@ export function Card({
   style,
 }: Readonly<CardProps>): ReactElement {
   const theme = useTheme();
-  const press = usePressScale();
   const cardStyle: StyleProp<ViewStyle> = [
     {
       backgroundColor: theme.colors.surface,
@@ -68,21 +66,20 @@ export function Card({
 
   const pressIn = (): void => {
     haptics.light();
-    press.onPressIn();
   };
   return (
-    <Animated.View style={{ transform: [{ scale: press.scale }] }}>
-      <Pressable
-        accessibilityRole={accessibilityRole}
-        accessibilityLabel={accessibilityLabel}
-        accessibilityHint={accessibilityHint}
-        onPress={onPress}
-        onPressIn={pressIn}
-        onPressOut={press.onPressOut}
-        style={({ pressed }) => [cardStyle, { opacity: pressed ? 0.92 : 1 }]}
-      >
-        {children}
-      </Pressable>
-    </Animated.View>
+    <Pressable
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
+      onPress={onPress}
+      onPressIn={pressIn}
+      style={({ pressed }) => [
+        cardStyle,
+        pressed ? { backgroundColor: theme.colors.surfaceAlt } : null,
+      ]}
+    >
+      {children}
+    </Pressable>
   );
 }

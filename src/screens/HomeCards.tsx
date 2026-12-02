@@ -281,7 +281,8 @@ export function RunPanel({
   const theme = useTheme();
   const summary = last ? runSummary(last) : null;
   const when = last ? relativeTime(last.timestamp) : null;
-  const detail = runDetail(last);
+  // Only describe the run when the panel body actually shows it.
+  const detail = last !== null && !loading && !unavailable ? runDetail(last) : '';
   const label = lastImportCardLabel({ loading, unavailable, summary, when });
 
   return (

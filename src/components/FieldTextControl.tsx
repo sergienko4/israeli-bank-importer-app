@@ -223,5 +223,5 @@ export function TextControl({
 
 const styles = StyleSheet.create({
   fieldError: { marginTop: spacing.xs },
-  input: { minHeight: 40, padding: spacing.sm, borderWidth: 2, fontSize: 16 },
+  input: { minHeight: 44, padding: spacing.sm, borderWidth: 2, fontSize: 16 },
 });

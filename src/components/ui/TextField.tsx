@@ -246,10 +246,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
     borderWidth: 2,
-    minHeight: 40,
+    minHeight: 48,
   },
   leading: { marginRight: 2 },
-  input: { flex: 1, alignSelf: 'stretch', fontSize: 16, padding: 0 },
+  input: { flex: 1, alignSelf: 'stretch', fontSize: 16, minHeight: 44, padding: 0 },
   reveal: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
   supportRow: {
     flexDirection: 'row',

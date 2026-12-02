@@ -75,14 +75,6 @@ jobs:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/check.keystore
           ANDROID_KEY_ALIAS: sms-apk-check
           ANDROID_VERSION_CODE: '1'
-          # Gradle resolves plugins and Kotlin artifacts from public
-          # repositories at configuration time. A dedicated home avoids a
-          # pre-baked or poisoned cache; the retry below covers a transient
-          # repository failure.
-          GRADLE_USER_HOME: ${{ runner.temp }}/gradle-home
-          GRADLE_OPTS: >-
-            -Dorg.gradle.internal.repository.max.retries=5
-            -Dorg.gradle.internal.repository.initial.backoff=2000
         run: |
           ANDROID_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
           ANDROID_KEY_PASSWORD=$ANDROID_KEYSTORE_PASSWORD
@@ -92,22 +84,9 @@ jobs:
             -dname 'CN=SMS APK check' \
             -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEY_PASSWORD
           output="$RUNNER_TEMP/israeli-bank-importer.sms.apk"
-          # The script restores package.json and removes the generated project
-          # on every exit, so a retry starts from a clean tree. The plugin
-          # portal has been intermittently unreachable from the runners; a
-          # negative cache from the failed attempt is dropped as well.
-          for attempt in 1 2 3 4 5; do
-            if node scripts/build-sms-apk.mjs --self-reference --out "$output"; then
-              break
-            fi
-            if [ "$attempt" -eq 5 ]; then
-              echo "::error::The SMS APK build failed after 5 attempts."
-              exit 1
-            fi
-            echo "SMS APK build attempt $attempt failed; retrying in 60s."
-            sleep 60
-            rm -rf "$GRADLE_USER_HOME"
-          done
+          # The script restores package.json, removes the generated project and
+          # retries a transient repository failure with a clean Gradle home.
+          node scripts/build-sms-apk.mjs --self-reference --out "$output"
 
           versions=node_modules/react-native/gradle/libs.versions.toml
           build_tools=$(sed -n -E 's/^buildTools[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$versions")

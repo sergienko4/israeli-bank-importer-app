@@ -1627,6 +1627,23 @@ function checkBuildHygiene() {
     !/\benv\s*[:=]\s*process\.env\b/u.test(source),
     `${SMS_BUILD_SCRIPT} should never pass the complete parent environment to a child`,
   );
+  check(
+    rule,
+    source.includes("mkdtempSync(join(tmpdir(), 'sms-apk-gradle-'))"),
+    `${SMS_BUILD_SCRIPT} should create a unique Gradle user home for the build`,
+  );
+  check(
+    rule,
+    source.includes('for (let attempt = 1; ; attempt += 1)') &&
+      source.includes('GRADLE_RETRY_BUDGET_MS'),
+    `${SMS_BUILD_SCRIPT} should retry Gradle within a bounded budget`,
+  );
+  check(
+    rule,
+    (source.match(/rmSync\(GRADLE_USER_HOME_DIR, \{ recursive: true, force: true \}\);/gu) ?? [])
+      .length >= 2,
+    `${SMS_BUILD_SCRIPT} should clean its Gradle user home between attempts and on exit`,
+  );
 }
 
 /**

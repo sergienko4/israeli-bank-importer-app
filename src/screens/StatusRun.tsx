@@ -14,6 +14,7 @@ import {
   runOutcomeLabel,
   runToneColor,
   transactionsLabel,
+  transactionUnit,
   txnCountLabel,
 } from '../lib/runOutcome';
 import { useTheme } from '../theme/ThemeContext';
@@ -55,7 +56,7 @@ export function RunBlock({ entry }: Readonly<{ entry: RunEntry }>): ReactElement
             {String(entry.totalTransactions)}
           </Text>
           <Text style={[theme.typography.small, { color: theme.colors.textMuted }]}>
-            transactions
+            {transactionUnit(entry.totalTransactions)}
           </Text>
         </View>
         <View style={styles.outcome}>

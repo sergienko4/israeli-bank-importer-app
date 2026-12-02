@@ -75,7 +75,7 @@ function ListField({
       </View>
       {strings.map((entry, index) => (
         <View key={`${field.key}-${String(index)}`} style={styles.listRow}>
-          <FieldRing focused={focusedIndex === index}>
+          <FieldRing focused={focusedIndex === index} style={styles.fill}>
             <TextInput
               accessibilityLabel={`${field.label} item ${String(index + 1)}`}
               style={[
@@ -272,9 +272,10 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     marginBottom: spacing.sm,
   },
+  fill: { flex: 1 },
   listInput: {
-    flex: 1,
-    minHeight: 40,
+    alignSelf: 'stretch',
+    minHeight: 44,
     paddingHorizontal: spacing.sm,
     borderWidth: 2,
     fontSize: 16,

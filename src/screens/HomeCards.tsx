@@ -15,7 +15,13 @@ import { Card, Entrance, ListRow, Skeleton, StatusPill } from '../components/ui'
 import { bankCountCardLabel, bankRunRowLabel, lastImportCardLabel } from '../lib/a11yLabels';
 import { haptics } from '../lib/haptics';
 import { relativeTime, runSummary } from '../lib/homeOverview';
-import { bankStatusWord, runOutcomeLabel, runToneColor, txnCountLabel } from '../lib/runOutcome';
+import {
+  bankStatusWord,
+  runOutcomeLabel,
+  runToneColor,
+  transactionUnit,
+  txnCountLabel,
+} from '../lib/runOutcome';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing } from '../theme/tokens';
 
@@ -134,7 +140,10 @@ function BankLine({ bank }: Readonly<BankLineProps>): ReactElement {
 
   return (
     <View style={styles.bankLine}>
-      <Text numberOfLines={1} style={[theme.typography.body, { color: theme.colors.text }]}>
+      <Text
+        numberOfLines={1}
+        style={[theme.typography.body, styles.bankName, { color: theme.colors.text }]}
+      >
         {bank.name}
       </Text>
       <Text
@@ -170,7 +179,7 @@ function RunBody({ run }: Readonly<RunBodyProps>): ReactElement {
           numberOfLines={1}
           style={[theme.typography.body, styles.figureUnit, { color: theme.colors.textMuted }]}
         >
-          transactions
+          {transactionUnit(run.totalTransactions)}
         </Text>
       </View>
       <Text
@@ -345,6 +354,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: spacing.md,
   },
+  bankName: { flex: 1 },
   numeric: { fontVariant: ['tabular-nums'] },
   panelFoot: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.xs },
   rowCard: { overflow: 'hidden' },

@@ -149,12 +149,6 @@ async function flush(): Promise<void> {
 }
 
 describe('OtpPrompt request transitions', () => {
-  it('names the bank in the sheet title instead of printing its id', async () => {
-    await setup('title', currentPairing(), 'onezero');
-
-    expect(screen.getByText('Enter the code for OneZero')).toBeTruthy();
-  });
-
   beforeEach(() => {
     jest.useFakeTimers();
     mockSubmitOtp.mockReset().mockResolvedValue({ ok: true });
@@ -167,6 +161,12 @@ describe('OtpPrompt request transitions', () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  it('names the bank in the sheet title instead of printing its id', async () => {
+    await setup('title', currentPairing(), 'onezero');
+
+    expect(screen.getByText('Enter the code for OneZero')).toBeTruthy();
   });
 
   it('clears an accepted code before reporting success', async () => {

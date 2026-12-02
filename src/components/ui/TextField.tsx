@@ -250,7 +250,7 @@ const styles = StyleSheet.create({
   },
   leading: { marginRight: 2 },
   input: { flex: 1, alignSelf: 'stretch', fontSize: 16, padding: 0 },
-  reveal: { minHeight: 40, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
+  reveal: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
   supportRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

@@ -65,4 +65,15 @@ describe('runSummary', () => {
   it('formats the bank and transaction counts as a sentence', () => {
     expect(runSummary(run('2026-07-01T10:00:00Z'))).toBe('2 of 2 banks, 10 transactions');
   });
+
+  it('uses singular nouns for a run of one bank and one transaction', () => {
+    expect(
+      runSummary({
+        ...run('2026-07-01T10:00:00Z'),
+        totalBanks: 1,
+        successfulBanks: 1,
+        totalTransactions: 1,
+      }),
+    ).toBe('1 of 1 bank, 1 transaction');
+  });
 });

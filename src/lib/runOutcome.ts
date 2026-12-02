@@ -93,10 +93,19 @@ export function txnCountLabel(txns: number): string {
 }
 
 /**
+ * Names the unit beside a transaction figure.
+ * @param count - How many transactions.
+ * @returns "transaction" for one, "transactions" otherwise.
+ */
+export function transactionUnit(count: number): string {
+  return count === 1 ? 'transaction' : 'transactions';
+}
+
+/**
  * Formats a transaction count for speech.
  * @param count - How many transactions.
  * @returns "1 transaction" or "21 transactions".
  */
 export function transactionsLabel(count: number): string {
-  return `${String(count)} ${count === 1 ? 'transaction' : 'transactions'}`;
+  return `${String(count)} ${transactionUnit(count)}`;
 }

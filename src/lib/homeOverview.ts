@@ -5,6 +5,7 @@
  */
 import type { ConfigObject } from '../api/manifest';
 import type { RunEntry } from '../api/status';
+import { transactionsLabel } from './runOutcome';
 
 /**
  * Counts the banks configured in a config object.
@@ -36,9 +37,9 @@ export function latestRun(runs: RunEntry[]): RunEntry | null {
  * @returns The summary line.
  */
 export function runSummary(run: RunEntry): string {
-  return `${String(run.successfulBanks)} of ${String(run.totalBanks)} banks, ${String(
-    run.totalTransactions,
-  )} transactions`;
+  const bankNoun = run.totalBanks === 1 ? 'bank' : 'banks';
+  const banks = `${String(run.successfulBanks)} of ${String(run.totalBanks)} ${bankNoun}`;
+  return `${banks}, ${transactionsLabel(run.totalTransactions)}`;
 }
 
 /**

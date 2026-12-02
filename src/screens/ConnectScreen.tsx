@@ -69,7 +69,7 @@ export function ConnectScreen(): ReactElement {
           </View>
           <Text
             accessibilityRole="header"
-            style={[theme.typography.h1, { color: theme.colors.text }]}
+            style={[theme.typography.h1, styles.brandName, { color: theme.colors.text }]}
           >
             Bank Importer
           </Text>
@@ -128,6 +128,7 @@ const styles = StyleSheet.create({
   content: { flexGrow: 1, justifyContent: 'center', gap: spacing.xl },
   masthead: { gap: spacing.sm },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  brandName: { flex: 1 },
   logo: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   card: { gap: spacing.lg },
   submit: { marginTop: spacing.xs },

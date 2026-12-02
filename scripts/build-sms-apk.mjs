@@ -36,6 +36,11 @@
  * variable name, never on a command line, and are removed from the environment
  * prebuild and Gradle run in.
  *
+ * Gradle runs with a private `GRADLE_USER_HOME` and repository retry flags. A
+ * failed assembleRelease is retried up to five times with a clean cache and a
+ * ten-minute total retry budget, so a transient plugin-resolution failure does
+ * not need a workflow-level retry; a deterministic failure still surfaces.
+ *
  * Exit status: 0, with a JSON summary as the last line of stdout; 1 when the
  * build fails or an invariant does not hold, each one listed on stderr; 2 on a
  * usage error; 130 or 143 when stopped by SIGINT or SIGTERM. On any status but
@@ -48,12 +53,13 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { constants } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -79,6 +85,27 @@ const PACKAGE_JSON = join(ROOT, 'package.json');
 
 /** Where prebuild writes the native project. */
 const ANDROID_DIR = join(ROOT, 'android');
+
+/** A Gradle user home owned by this run, so a retry starts from a clean cache. */
+const GRADLE_USER_HOME_DIR = mkdtempSync(join(tmpdir(), 'sms-apk-gradle-'));
+
+/** Repository retry flags for transient plugin-resolution failures. */
+const GRADLE_OPTS = [
+  '-Dorg.gradle.internal.repository.max.retries=5',
+  '-Dorg.gradle.internal.repository.initial.backoff=2000',
+  process.env.GRADLE_OPTS,
+]
+  .filter((value) => value !== undefined && value !== '')
+  .join(' ');
+
+/** How many Gradle attempts the build makes before failing. */
+const GRADLE_ATTEMPTS = 5;
+
+/** How long to wait between Gradle attempts. */
+const GRADLE_RETRY_MS = 60_000;
+
+/** Total time the retries may add before the last failure is raised. */
+const GRADLE_RETRY_BUDGET_MS = 10 * 60_000;
 
 /** Gradle's output: the release variant, signed with the template's debug key. */
 const BUILT_APK = join(ANDROID_DIR, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
@@ -387,6 +414,76 @@ function runLong(label, command, args, { env, cwd }) {
       }
     });
   });
+}
+
+/**
+ * Waits between retries without hiding a stop signal.
+ *
+ * @param {number} ms - How long to wait.
+ * @returns {Promise<void>} Settles after the wait.
+ */
+async function pause(ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    checkpoint();
+    await new Promise((settle) => {
+      setTimeout(settle, Math.min(1000, deadline - Date.now()));
+    });
+  }
+  checkpoint();
+}
+
+/**
+ * Runs the release Gradle build, retrying transient repository failures.
+ *
+ * @param {NodeJS.ProcessEnv} env - The build environment.
+ * @param {string} runtime - The resolved update runtime.
+ * @param {string | undefined} abi - The ABIs to build, or undefined for all.
+ * @returns {Promise<void>} Settles when Gradle succeeds.
+ */
+async function buildRelease(env, runtime, abi) {
+  const gradleEnv = {
+    ...env,
+    EXPO_UPDATES_FINGERPRINT_OVERRIDE: runtime,
+    GRADLE_USER_HOME: GRADLE_USER_HOME_DIR,
+    GRADLE_OPTS,
+  };
+  const arch = abi === undefined ? [] : [`-PreactNativeArchitectures=${abi}`];
+  const started = Date.now();
+  let lastError = new Error('gradle assembleRelease failed');
+
+  for (let attempt = 1; attempt <= GRADLE_ATTEMPTS; attempt += 1) {
+    try {
+      await runLong(
+        'gradle assembleRelease',
+        join(ANDROID_DIR, 'gradlew'),
+        ['assembleRelease', '--no-daemon', '--console=plain', ...arch],
+        { env: gradleEnv, cwd: ANDROID_DIR },
+      );
+      return;
+    } catch (error) {
+      if (error instanceof InterruptedError) {
+        throw error;
+      }
+      lastError = error;
+      const remaining = GRADLE_RETRY_BUDGET_MS - (Date.now() - started);
+      if (attempt >= GRADLE_ATTEMPTS || remaining <= 0) {
+        throw error;
+      }
+      const wait = Math.min(GRADLE_RETRY_MS, remaining);
+      log(
+        `gradle assembleRelease attempt ${String(attempt)} failed; retrying in ${String(
+          Math.ceil(wait / 1000),
+        )} s.`,
+      );
+      await pause(wait);
+      rmSync(GRADLE_USER_HOME_DIR, { recursive: true, force: true });
+      if (Date.now() - started >= GRADLE_RETRY_BUDGET_MS) {
+        throw lastError;
+      }
+    }
+  }
+  throw lastError;
 }
 
 /**
@@ -1051,20 +1148,10 @@ async function main(options) {
         `runtime: ${runtime} before prebuild but ${afterPrebuild} after it, so updates would not match`,
       ]);
     }
-    await runLong(
-      'gradle assembleRelease',
-      join(ANDROID_DIR, 'gradlew'),
-      [
-        'assembleRelease',
-        '--no-daemon',
-        '--console=plain',
-        ...(options.abi === undefined ? [] : [`-PreactNativeArchitectures=${options.abi}`]),
-      ],
-      // Left alone, Gradle embeds a runtime it hashes mid-build, when Kotlin
-      // session files under node_modules are part of it. EAS Build hands
-      // Gradle the runtime it resolved instead, and so does this.
-      { env: { ...env, EXPO_UPDATES_FINGERPRINT_OVERRIDE: runtime }, cwd: ANDROID_DIR },
-    );
+    // Left alone, Gradle embeds a runtime it hashes mid-build, when Kotlin
+    // session files under node_modules are part of it. EAS Build hands Gradle
+    // the runtime it resolved instead, and so does this.
+    await buildRelease(env, runtime, options.abi);
 
     mkdirSync(dirname(options.out), { recursive: true });
     run(
@@ -1102,6 +1189,7 @@ async function main(options) {
     restore(PACKAGE_JSON, originalPackage);
     rmSync(BUILT_APK, { force: true });
     rmSync(ANDROID_DIR, { recursive: true, force: true });
+    rmSync(GRADLE_USER_HOME_DIR, { recursive: true, force: true });
   }
 }
 
@@ -1114,7 +1202,7 @@ async function main(options) {
 function report(error) {
   if (state.signal !== undefined) {
     log(
-      `Stopped by ${state.signal}; app.json and package.json are as they were, and any generated android/ was removed.`,
+      `Stopped by ${state.signal}; app.json and package.json are as they were, and any generated android/ and Gradle home were removed.`,
     );
     return 128 + constants.signals[state.signal];
   }

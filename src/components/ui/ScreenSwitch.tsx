@@ -7,7 +7,9 @@
  * passes a distance or velocity threshold — no gesture-handler dependency.
  *
  * Honors reduced motion: transitions snap into place and the swipe still works
- * but without the follow animation being required to feel responsive.
+ * but without the follow animation being required to feel responsive. Only the
+ * slide is animated; a fade from zero could leave the screen invisible if the
+ * native animation never ran.
  */
 import type { ReactElement, ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
@@ -49,7 +51,6 @@ export function ScreenSwitch({
   const reduced = useReducedMotion();
   const { width } = useWindowDimensions();
   const [translateX] = useState(() => new Animated.Value(0));
-  const [opacity] = useState(() => new Animated.Value(1));
   const firstRender = useRef(true);
 
   const onSwipeBackRef = useRef(onSwipeBack);
@@ -77,26 +78,17 @@ export function ScreenSwitch({
     const currentWidth = widthRef.current;
     const start = direction === 'forward' ? currentWidth : -currentWidth * 0.35;
     translateX.setValue(reducedNow ? 0 : start);
-    opacity.setValue(reducedNow ? 1 : 0);
-    const animation = Animated.parallel([
-      Animated.timing(translateX, {
-        toValue: 0,
-        duration: motionDuration(durations.base, reducedNow),
-        easing: easing.standard,
-        useNativeDriver: true,
-      }),
-      Animated.timing(opacity, {
-        toValue: 1,
-        duration: motionDuration(durations.base, reducedNow),
-        easing: easing.standard,
-        useNativeDriver: true,
-      }),
-    ]);
+    const animation = Animated.timing(translateX, {
+      toValue: 0,
+      duration: motionDuration(durations.base, reducedNow),
+      easing: easing.standard,
+      useNativeDriver: true,
+    });
     animation.start();
     return () => {
       animation.stop();
     };
-  }, [screenKey, direction, translateX, opacity]);
+  }, [screenKey, direction, translateX]);
 
   const [responder] = useState(() =>
     PanResponder.create({
@@ -143,7 +135,7 @@ export function ScreenSwitch({
 
   return (
     <Animated.View
-      style={[styles.fill, { opacity, transform: [{ translateX }] }]}
+      style={[styles.fill, { transform: [{ translateX }] }]}
       {...responder.panHandlers}
     >
       {children}

@@ -330,7 +330,7 @@ export default tseslint.config(
 
   // 5. Tests (relaxed)
   {
-    files: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'src/**/*.spec.ts'],
+    files: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'src/**/*.spec.ts', 'jest.setup.ts'],
     languageOptions: { globals: { ...globals.jest } },
     rules: {
       'no-console': 'off',

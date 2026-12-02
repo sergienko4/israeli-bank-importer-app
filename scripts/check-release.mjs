@@ -1634,15 +1634,55 @@ function checkBuildHygiene() {
   );
   check(
     rule,
-    /for \(let attempt = 1; attempt <= GRADLE_ATTEMPTS; attempt \+= 1\)/u.test(source) &&
-      source.includes('GRADLE_RETRY_BUDGET_MS'),
-    `${SMS_BUILD_SCRIPT} should retry Gradle within a bounded budget`,
+    /for \(let attempt = 1; attempt <= BUILD_ATTEMPTS; attempt \+= 1\)/u.test(source) &&
+      source.includes('BUILD_RETRY_BUDGET_MS'),
+    `${SMS_BUILD_SCRIPT} should retry build steps within a bounded budget`,
   );
   check(
     rule,
-    (source.match(/rmSync\(GRADLE_USER_HOME_DIR, \{ recursive: true, force: true \}\);/gu) ?? [])
-      .length >= 2,
-    `${SMS_BUILD_SCRIPT} should clean its Gradle user home between attempts and on exit`,
+    source.includes("retryStep('expo prebuild'") && source.includes('await prebuild(env);'),
+    `${SMS_BUILD_SCRIPT} should retry a transient prebuild failure from main`,
+  );
+  check(
+    rule,
+    source.includes('Math.min(BUILD_RETRY_MS, remaining)') &&
+      source.includes('if (Date.now() - started >= BUILD_RETRY_BUDGET_MS)'),
+    `${SMS_BUILD_SCRIPT} should cap the pause and recheck the budget`,
+  );
+  const topLevelStart = source.indexOf('let options;');
+  const catchStart = topLevelStart >= 0 ? source.indexOf('} catch (error) {', topLevelStart) : -1;
+  const catchBody = catchStart >= 0 ? source.slice(catchStart) : undefined;
+  const catchCleanup = catchBody?.indexOf('rmSync(GRADLE_USER_HOME_DIR') ?? -1;
+  const catchOutput = catchBody?.indexOf('rmSync(options.out') ?? -1;
+  check(
+    rule,
+    catchCleanup >= 0 && catchOutput > catchCleanup,
+    `${SMS_BUILD_SCRIPT} should clean its Gradle user home before the top-level output cleanup`,
+  );
+  check(
+    rule,
+    catchBody?.includes('Gradle home cleanup failed') === true &&
+      catchBody?.includes('output cleanup failed') === true,
+    `${SMS_BUILD_SCRIPT} should handle the two top-level cleanups independently`,
+  );
+  check(
+    rule,
+    finallyBody?.includes('rmSync(GRADLE_USER_HOME_DIR, { recursive: true, force: true });') ===
+      true,
+    `${SMS_BUILD_SCRIPT} should clean its Gradle user home in main's finally`,
+  );
+  const buildReleaseStart = source.indexOf('async function buildRelease(');
+  const buildReleaseEnd = source.indexOf('function parseOptions(', buildReleaseStart);
+  const buildReleaseBody =
+    buildReleaseStart >= 0 && buildReleaseEnd >= 0
+      ? source.slice(buildReleaseStart, buildReleaseEnd)
+      : undefined;
+  check(
+    rule,
+    buildReleaseBody?.includes(
+      'rmSync(GRADLE_USER_HOME_DIR, { recursive: true, force: true });',
+    ) === true,
+    `${SMS_BUILD_SCRIPT} should clean its Gradle user home between attempts`,
   );
 }
 

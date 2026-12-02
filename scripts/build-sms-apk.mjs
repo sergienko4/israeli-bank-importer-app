@@ -36,10 +36,12 @@
  * variable name, never on a command line, and are removed from the environment
  * prebuild and Gradle run in.
  *
- * Gradle runs with a private `GRADLE_USER_HOME` and repository retry flags. A
- * failed assembleRelease is retried up to five times with a clean cache and a
- * ten-minute total retry budget, so a transient plugin-resolution failure does
- * not need a workflow-level retry; a deterministic failure still surfaces.
+ * Gradle runs with a private `GRADLE_USER_HOME` and repository retry flags.
+ * Prebuild and assembleRelease are each retried up to five attempts within a
+ * ten-minute retry-admission budget: no new attempt starts after the budget,
+ * though an attempt already running may finish. The Gradle step also clears its
+ * private cache between attempts. A transient failure therefore does not need a
+ * workflow-level retry; a deterministic failure still surfaces.
  *
  * Exit status: 0, with a JSON summary as the last line of stdout; 1 when the
  * build fails or an invariant does not hold, each one listed on stderr; 2 on a
@@ -98,14 +100,14 @@ const GRADLE_OPTS = [
   .filter((value) => value !== undefined && value !== '')
   .join(' ');
 
-/** How many Gradle attempts the build makes before failing. */
-const GRADLE_ATTEMPTS = 5;
+/** How many attempts a build step makes before failing. */
+const BUILD_ATTEMPTS = 5;
 
-/** How long to wait between Gradle attempts. */
-const GRADLE_RETRY_MS = 60_000;
+/** How long to wait between build-step attempts. */
+const BUILD_RETRY_MS = 60_000;
 
-/** Total time the retries may add before the last failure is raised. */
-const GRADLE_RETRY_BUDGET_MS = 10 * 60_000;
+/** Latest elapsed time at which another build-step attempt may start. */
+const BUILD_RETRY_BUDGET_MS = 10 * 60_000;
 
 /** Gradle's output: the release variant, signed with the template's debug key. */
 const BUILT_APK = join(ANDROID_DIR, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
@@ -434,6 +436,74 @@ async function pause(ms) {
 }
 
 /**
+ * Runs a build step, retrying a transient failure.
+ *
+ * The budget limits when another attempt may start, not how long an attempt
+ * that already started may run.
+ * @param {string} label - What the step is, for the log.
+ * @param {() => Promise<void>} run - The step.
+ * @param {() => void} [afterFailure] - Cleanup between attempts.
+ * @returns {Promise<void>} Settles when the step succeeds.
+ */
+async function retryStep(label, run, afterFailure) {
+  const started = Date.now();
+  let lastError = new Error(`${label} failed`);
+
+  for (let attempt = 1; attempt <= BUILD_ATTEMPTS; attempt += 1) {
+    try {
+      await run();
+      return;
+    } catch (error) {
+      if (error instanceof InterruptedError) {
+        throw error;
+      }
+      lastError = error;
+      const remaining = BUILD_RETRY_BUDGET_MS - (Date.now() - started);
+      if (attempt >= BUILD_ATTEMPTS || remaining <= 0) {
+        throw error;
+      }
+      const wait = Math.min(BUILD_RETRY_MS, remaining);
+      log(
+        `${label} attempt ${String(attempt)} failed; retrying in ${String(
+          Math.ceil(wait / 1000),
+        )} s.`,
+      );
+      await pause(wait);
+      if (afterFailure !== undefined) {
+        afterFailure();
+      }
+      if (Date.now() - started >= BUILD_RETRY_BUDGET_MS) {
+        throw lastError;
+      }
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Runs expo prebuild, retrying a transient failure.
+ * @param {NodeJS.ProcessEnv} env - The build environment.
+ * @returns {Promise<void>} Settles when prebuild succeeds.
+ */
+async function prebuild(env) {
+  await retryStep('expo prebuild', async () => {
+    await runLong(
+      'expo prebuild',
+      process.execPath,
+      [
+        require.resolve('expo/bin/cli'),
+        'prebuild',
+        '--platform',
+        'android',
+        '--clean',
+        '--no-install',
+      ],
+      { env, cwd: ROOT },
+    );
+  });
+}
+
+/**
  * Runs the release Gradle build, retrying transient repository failures.
  *
  * @param {NodeJS.ProcessEnv} env - The build environment.
@@ -449,41 +519,20 @@ async function buildRelease(env, runtime, abi) {
     GRADLE_OPTS,
   };
   const arch = abi === undefined ? [] : [`-PreactNativeArchitectures=${abi}`];
-  const started = Date.now();
-  let lastError = new Error('gradle assembleRelease failed');
-
-  for (let attempt = 1; attempt <= GRADLE_ATTEMPTS; attempt += 1) {
-    try {
+  await retryStep(
+    'gradle assembleRelease',
+    async () => {
       await runLong(
         'gradle assembleRelease',
         join(ANDROID_DIR, 'gradlew'),
         ['assembleRelease', '--no-daemon', '--console=plain', ...arch],
         { env: gradleEnv, cwd: ANDROID_DIR },
       );
-      return;
-    } catch (error) {
-      if (error instanceof InterruptedError) {
-        throw error;
-      }
-      lastError = error;
-      const remaining = GRADLE_RETRY_BUDGET_MS - (Date.now() - started);
-      if (attempt >= GRADLE_ATTEMPTS || remaining <= 0) {
-        throw error;
-      }
-      const wait = Math.min(GRADLE_RETRY_MS, remaining);
-      log(
-        `gradle assembleRelease attempt ${String(attempt)} failed; retrying in ${String(
-          Math.ceil(wait / 1000),
-        )} s.`,
-      );
-      await pause(wait);
+    },
+    () => {
       rmSync(GRADLE_USER_HOME_DIR, { recursive: true, force: true });
-      if (Date.now() - started >= GRADLE_RETRY_BUDGET_MS) {
-        throw lastError;
-      }
-    }
-  }
-  throw lastError;
+    },
+  );
 }
 
 /**
@@ -1129,19 +1178,7 @@ async function main(options) {
     // a runner that publishes updates has no android/ folder.
     const runtime = resolveRuntime(env);
 
-    await runLong(
-      'expo prebuild',
-      process.execPath,
-      [
-        require.resolve('expo/bin/cli'),
-        'prebuild',
-        '--platform',
-        'android',
-        '--clean',
-        '--no-install',
-      ],
-      { env, cwd: ROOT },
-    );
+    await prebuild(env);
     const afterPrebuild = resolveRuntime(env);
     if (afterPrebuild !== runtime) {
       throw new InvariantError([
@@ -1250,8 +1287,19 @@ try {
   reportSuccess(summary);
 } catch (error) {
   const status = report(error);
-  if (status !== 2 && options !== undefined) {
-    rmSync(options.out, { force: true });
+  // Usage errors and pre-main failures never reach main's finally. Clean the
+  // Gradle home first, so a bad --out cannot skip it.
+  try {
+    rmSync(GRADLE_USER_HOME_DIR, { recursive: true, force: true });
+  } catch (error) {
+    log(`Gradle home cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    if (status !== 2 && options !== undefined) {
+      rmSync(options.out, { force: true });
+    }
+  } catch (error) {
+    log(`output cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   process.exitCode = status;
 }

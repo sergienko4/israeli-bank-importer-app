@@ -1,8 +1,8 @@
 /**
  * Renderer tests for the reduced-motion hook: it starts reduced and unknown
- * until the platform answers, follows the answer and the change event, and
- * removes its subscription. Opts out of the global test mock so the real hook
- * runs.
+ * until the platform answers or the 1 s read deadline, follows the answer and
+ * the change event, and removes its subscription. Opts out of the global test
+ * mock so the real hook runs.
  */
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { AccessibilityInfo } from 'react-native';
@@ -41,6 +41,7 @@ function mockPlatform(answer: boolean | Promise<boolean>): {
 
 describe('useReducedMotionState', () => {
   afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
@@ -50,6 +51,38 @@ describe('useReducedMotionState', () => {
     const { result } = await renderHook(() => useReducedMotionState());
 
     expect(result.current).toEqual({ reduced: true, known: false });
+  });
+
+  it('falls back to reduced at the read deadline', async () => {
+    jest.useFakeTimers();
+    mockPlatform(new Promise<boolean>(() => undefined));
+
+    const { result } = await renderHook(() => useReducedMotionState());
+    expect(result.current).toEqual({ reduced: true, known: false });
+
+    await act(async () => {
+      jest.advanceTimersByTime(999);
+    });
+    expect(result.current).toEqual({ reduced: true, known: false });
+
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(result.current).toEqual({ reduced: true, known: true });
+  });
+
+  it('clears the fallback timer on unmount', async () => {
+    mockPlatform(new Promise<boolean>(() => undefined));
+    const setTimeout = jest.spyOn(globalThis, 'setTimeout');
+    const clearTimeout = jest.spyOn(globalThis, 'clearTimeout');
+
+    const { unmount } = await renderHook(() => useReducedMotionState());
+    const fallbackIndex = setTimeout.mock.calls.findIndex(([, delay]) => delay === 1000);
+    expect(fallbackIndex).toBeGreaterThanOrEqual(0);
+    const fallbackHandle = setTimeout.mock.results[fallbackIndex]?.value;
+
+    await unmount();
+    expect(clearTimeout).toHaveBeenCalledWith(fallbackHandle);
   });
 
   it('follows a platform answer of no reduced motion', async () => {
@@ -111,6 +144,7 @@ describe('useReducedMotionState', () => {
 
 describe('useReducedMotion', () => {
   afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 

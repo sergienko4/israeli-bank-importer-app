@@ -133,7 +133,6 @@ const styles = StyleSheet.create({
   bar: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    paddingTop: 6,
   },
   tab: {
     flex: 1,

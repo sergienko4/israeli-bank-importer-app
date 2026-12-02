@@ -1,9 +1,9 @@
 /**
  * Renderer tests for the sheet's open animation: it waits for the platform's
- * motion answer, springs open when motion is allowed, and snaps open when
- * reduced motion is requested.
+ * motion answer, springs open when motion is allowed, snaps open when reduced
+ * motion is requested, and mounts after the 1 s read deadline.
  */
-import { render, screen, waitFor } from '@testing-library/react-native';
+import { act, render, screen, waitFor } from '@testing-library/react-native';
 import type * as ReactModule from 'react';
 import { AccessibilityInfo, Animated, Text } from 'react-native';
 
@@ -75,6 +75,7 @@ async function renderSheet(): Promise<ReturnType<typeof render>> {
 
 describe('Sheet', () => {
   afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
@@ -91,6 +92,29 @@ describe('Sheet', () => {
 
     expect(spring).not.toHaveBeenCalled();
     expect(screen.queryByText('Body')).toBeNull();
+  });
+
+  it('mounts and snaps when the platform read times out', async () => {
+    jest.useFakeTimers();
+    jest
+      .spyOn(AccessibilityInfo, 'isReduceMotionEnabled')
+      .mockReturnValue(new Promise(() => undefined));
+    jest.spyOn(AccessibilityInfo, 'addEventListener').mockReturnValue({
+      remove: jest.fn(),
+    } as unknown as ReturnType<typeof AccessibilityInfo.addEventListener>);
+    const spring = jest.spyOn(Animated, 'spring');
+    const setValue = jest.spyOn(Animated.Value.prototype, 'setValue');
+
+    await renderSheet();
+    expect(screen.queryByText('Body')).toBeNull();
+
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+
+    expect(screen.getByText('Body')).toBeTruthy();
+    expect(setValue).toHaveBeenCalledWith(1);
+    expect(spring).not.toHaveBeenCalled();
   });
 
   it('springs open from hidden once the platform allows motion', async () => {

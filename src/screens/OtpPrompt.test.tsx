@@ -93,11 +93,13 @@ function request(
  * Renders the prompt and returns its callbacks.
  * @param id - Initial request id.
  * @param pairing - The pairing that owns the request's session.
+ * @param bankId - Bank id the code is for.
  * @returns The callbacks and render controls.
  */
 async function setup(
   id = 'a',
   pairing = currentPairing(),
+  bankId = 'hapoalim',
 ): Promise<{
   onSubmitted: jest.Mock;
   onDismiss: jest.Mock;
@@ -108,7 +110,7 @@ async function setup(
   const view = await render(
     <ThemeProvider>
       <OtpPrompt
-        request={request(id)}
+        request={request(id, bankId)}
         pairing={pairing}
         visible
         onSubmitted={onSubmitted}
@@ -147,6 +149,12 @@ async function flush(): Promise<void> {
 }
 
 describe('OtpPrompt request transitions', () => {
+  it('names the bank in the sheet title instead of printing its id', async () => {
+    await setup('title', currentPairing(), 'onezero');
+
+    expect(screen.getByText('Enter the code for OneZero')).toBeTruthy();
+  });
+
   beforeEach(() => {
     jest.useFakeTimers();
     mockSubmitOtp.mockReset().mockResolvedValue({ ok: true });

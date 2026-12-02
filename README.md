@@ -6,11 +6,14 @@
 
 | Home | Import status | Bank one-time code |
 | --- | --- | --- |
-| ![Home screen showing connection state and the last import](docs/screenshots/home.png) | ![Import status listing recent runs with per-bank results](docs/screenshots/status.png) | ![Prompt asking for the one-time code a bank sent](docs/screenshots/otp.png) |
+| ![Home showing the last import as a run ledger, with its banks and transaction count](docs/screenshots/home.png) | ![Import status listing recent runs with per-bank results](docs/screenshots/status.png) | ![Prompt asking for the one-time code a bank sent](docs/screenshots/otp.png) |
 
 | Configuration | Banks | A failure that stays in view |
 | --- | --- | --- |
-| ![Configuration sections to edit](docs/screenshots/config.png) | ![Configured banks and the ones you can add](docs/screenshots/banks.png) | ![A failure pinned above the action bar with a retry](docs/screenshots/error-notice.png) |
+| ![Configuration sections to edit](docs/screenshots/config.png) | ![Configured banks and the ones you can add](docs/screenshots/banks.png) | ![Home when the importer cannot be reached, with a retry and the affected rows marked unavailable](docs/screenshots/error-notice.png) |
+
+Note: the captures come from a development build, so the floating button in the
+corner is the Expo developer menu rather than part of the app.
 
 A cross-platform **Expo / React Native** app (iOS + Android) that lets you edit
 your **self-hosted [Israeli Bank Importer](https://github.com/sergienko4/israeli-bank-scrapers-to-actual-budget)**

@@ -156,12 +156,21 @@ updates:
       # unicorn 72 peers on eslint >=10.4, which the entry above blocks.
       - dependency-name: eslint-plugin-unicorn
         update-types: ['version-update:semver-major']
-      # typescript-eslint 8.73.0's new no-unsafe-class-instance-assignment
-      # rule recurses infinitely on Button.tsx, so ESLint exits with a stack
-      # overflow and the lint gate cannot run. Only 8.73.1 alphas exist so far;
-      # drop this ignore once 8.73.1 is stable.
+      # typescript-eslint 8.73.0 added no-unsafe-class-instance-assignment,
+      # which overflows the stack on the Animated.View style arrays in
+      # Button.tsx and Entrance.tsx. No stable 8.73.1 or 8.74.1 exists, and a
+      # spike on 8.74.0 reproduced the crash in both files. Flattening Button's
+      # style moved the crash to Entrance, so the upgrade needs a broader change
+      # than a one-line adaptation. Minor and major stay held; a patch on the
+      # current 8.72 line still arrives, but a fix in 8.74.x needs the manual
+      # lift. package.json is pinned to `~8.72.2` for the same reason.
+      # Owner: the maintainer. Lift when a stable release fixes the rule:
+      # remove this ignore and the pin, run `npm run lint`, then upgrade or
+      # re-hold.
       - dependency-name: typescript-eslint
-        versions: ['>=8.73.0 <8.73.1']
+        update-types: ['version-update:semver-minor', 'version-update:semver-major']
+      - dependency-name: '@typescript-eslint/*'
+        update-types: ['version-update:semver-minor', 'version-update:semver-major']
       # jest-expo 54 resolves jest 29 internals. jest-runtime 30 against
       # jest-mock 29 fails every suite with "clearMocksOnScope is not a
       # function", so jest moves when jest-expo moves.
@@ -196,12 +205,16 @@ updates:
           - 'react'
           - 'react-dom'
           - 'react-native'
+      # typescript-eslint has its own group: one crashing release must not
+      # block the independently landable eslint-* bumps.
       eslint:
         patterns:
           - 'eslint'
           - 'eslint-*'
           - '@eslint/*'
-          - 'typescript-eslint*'
+      typescript-eslint:
+        patterns:
+          - 'typescript-eslint'
           - '@typescript-eslint/*'
       jest:
         patterns:

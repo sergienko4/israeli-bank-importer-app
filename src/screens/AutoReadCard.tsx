@@ -18,6 +18,7 @@ import { loadOtpAutoRead, saveOtpAutoRead } from '../lib/otpAutoReadStore';
 import { resolveAutoRead, setAutoReadEnabled, settledSwitchState } from '../lib/otpAutoReadToggle';
 import { applyStashGate } from '../lib/otpStashGate';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 
 /**
  * What to tell the user for each way turning auto-read on can fail.
@@ -141,8 +142,8 @@ export function AutoReadCard(): ReactElement {
 }
 
 const styles = StyleSheet.create({
-  hint: { marginBottom: 12, marginLeft: 4 },
-  caution: { marginTop: 12 },
+  hint: { marginBottom: spacing.md, marginLeft: spacing.xs },
+  caution: { marginTop: spacing.md },
   menu: { overflow: 'hidden' },
-  section: { marginTop: 24 },
+  section: { marginTop: spacing.xl },
 });

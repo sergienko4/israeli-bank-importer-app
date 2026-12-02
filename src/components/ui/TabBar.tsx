@@ -142,5 +142,5 @@ const styles = StyleSheet.create({
   },
   tabInner: { alignItems: 'center', gap: 3 },
   indicator: { width: 16, height: 2, marginBottom: 2 },
-  label: { fontSize: 11, letterSpacing: 0.2 },
+  label: { fontSize: 11 },
 });

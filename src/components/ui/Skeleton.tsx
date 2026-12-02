@@ -11,6 +11,7 @@ import { Animated, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from '../../lib/useReducedMotion';
 import { durations } from '../../theme/motion';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 import { Card } from './Card';
 import { Divider } from './Divider';
 
@@ -120,11 +121,12 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
+    gap: spacing.md,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.lg,
     minHeight: 56,
   },
-  texts: { flex: 1, gap: 8 },
+  texts: { flex: 1, gap: spacing.sm },
+  // gutter + icon column + gap, not a spacing step
   indent: { marginLeft: 52 },
 });

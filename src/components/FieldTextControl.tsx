@@ -12,6 +12,7 @@ import type { FieldDef } from '../api/manifest';
 import { useAnnounceOnChange } from '../lib/useAnnounce';
 import type { Theme } from '../theme/ThemeContext';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { FieldRing } from './ui/FieldRing';
 
 type ParsedNumberFieldText = { kind: 'valid'; value: number | undefined } | { kind: 'invalid' };
@@ -212,13 +213,15 @@ export function TextControl({
         />
       </FieldRing>
       {showError ? (
-        <Text style={[styles.fieldError, { color: theme.colors.danger }]}>{NUMBER_ERROR}</Text>
+        <Text style={[theme.typography.small, styles.fieldError, { color: theme.colors.danger }]}>
+          {NUMBER_ERROR}
+        </Text>
       ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  fieldError: { fontSize: 12, marginTop: 6 },
-  input: { minHeight: 40, padding: 8, borderWidth: 2, fontSize: 16 },
+  fieldError: { marginTop: spacing.xs },
+  input: { minHeight: 40, padding: spacing.sm, borderWidth: 2, fontSize: 16 },
 });

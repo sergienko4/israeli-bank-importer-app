@@ -36,7 +36,7 @@ export const spring = {
   /** Settle back on release without overshooting the rest state. */
   settle: { speed: 40, bounciness: 0 },
   /** Softer physics for larger surfaces like the bottom sheet. */
-  sheet: { speed: 16, bounciness: 2 },
+  sheet: { speed: 16, bounciness: 0 },
 } as const;
 
 /** The scale a pressable settles to while held down. */

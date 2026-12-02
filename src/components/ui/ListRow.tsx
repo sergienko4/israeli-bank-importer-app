@@ -11,6 +11,7 @@ import { haptics } from '../../lib/haptics';
 import { usePressScale } from '../../lib/usePressScale';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 interface ListRowProps {
   /** Primary text. */
@@ -236,9 +237,15 @@ export function ListRow({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56 },
   shell: { flexDirection: 'row', alignItems: 'center' },
-  pressable: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
+  pressable: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 56,
+  },
   icon: { width: 24, alignItems: 'center', justifyContent: 'center' },
   texts: { flex: 1 },
 });

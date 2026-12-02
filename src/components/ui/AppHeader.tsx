@@ -12,6 +12,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 interface AppHeaderProps {
   /** Header title. */
@@ -118,7 +119,7 @@ const styles = StyleSheet.create({
   column: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: spacing.md,
     width: '100%',
     maxWidth: 560,
     alignSelf: 'center',

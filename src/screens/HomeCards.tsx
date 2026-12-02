@@ -17,6 +17,7 @@ import { haptics } from '../lib/haptics';
 import { relativeTime, runSummary } from '../lib/homeOverview';
 import { bankStatusWord, runOutcomeLabel, runToneColor, txnCountLabel } from '../lib/runOutcome';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 
 interface HomeMastheadProps {
   /** The saved importer address. */
@@ -329,22 +330,22 @@ export function BanksRow({
 }
 
 const styles = StyleSheet.create({
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   brandName: { flex: 1 },
-  baseUrl: { marginTop: 6 },
+  baseUrl: { marginTop: spacing.sm },
   logo: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   panel: { overflow: 'hidden' },
   panelHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  figureRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  figureRow: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
   figureUnit: { flexShrink: 1 },
-  bankLines: { gap: 6 },
+  bankLines: { gap: spacing.sm },
   bankLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: spacing.md,
   },
   numeric: { fontVariant: ['tabular-nums'] },
-  panelFoot: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
+  panelFoot: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xs },
   rowCard: { overflow: 'hidden' },
 });

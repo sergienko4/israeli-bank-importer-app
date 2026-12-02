@@ -14,6 +14,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAnnounceOnChange } from '../../lib/useAnnounce';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 /** Banner tone. */
 export type BannerTone = 'danger' | 'success' | 'warning' | 'info';
@@ -157,9 +158,9 @@ export function Banner({
 }
 
 const styles = StyleSheet.create({
-  root: { flexDirection: 'row', gap: 8, padding: 12 },
+  root: { flexDirection: 'row', gap: spacing.sm, padding: spacing.md },
   icon: { marginTop: 1 },
-  messages: { flex: 1, gap: 4 },
+  messages: { flex: 1, gap: spacing.xs },
   // hitSlop widens the press area but not the frame a screen reader reports, so
   // the target is sized here and hitSlop is left as tolerance around it.
   action: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44, minWidth: 44 },

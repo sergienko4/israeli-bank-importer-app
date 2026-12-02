@@ -18,6 +18,7 @@ import {
 } from '../components/ui';
 import { targetsLabel } from '../lib/bankDrafts';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { type BankConfig, targetsOf } from './BanksScreenModel';
 
 interface BanksListViewProps {
@@ -149,10 +150,11 @@ export function BanksListView({
 
 const styles = StyleSheet.create({
   menu: { overflow: 'hidden' },
+  // gutter + icon column + gap, not a spacing step
   indent: { marginLeft: 52 },
-  catalogueIndent: { marginLeft: 16 },
-  sectionLabel: { marginBottom: 8, marginLeft: 4 },
-  addLabel: { marginTop: 20 },
+  catalogueIndent: { marginLeft: spacing.lg },
+  sectionLabel: { marginBottom: spacing.sm, marginLeft: spacing.xs },
+  addLabel: { marginTop: spacing.xl },
   addAction: { fontWeight: '500' },
   iconBtn: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
 });

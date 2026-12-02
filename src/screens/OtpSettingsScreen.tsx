@@ -28,6 +28,7 @@ import { isAutoReadBuild } from '../lib/otpAutoReadPermission';
 import { loadOtpAutoSubmit, saveOtpAutoSubmit } from '../lib/otpAutoSubmitStore';
 import { applyStashGate } from '../lib/otpStashGate';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { AutoReadCard } from './AutoReadCard';
 import { useOtpChannel } from './otpSettingsData';
 import { useChannelSave } from './otpSettingsSave';
@@ -254,9 +255,9 @@ export function OtpSettingsScreen({ onBack }: Readonly<Props>): ReactElement {
 }
 
 const styles = StyleSheet.create({
-  hint: { marginBottom: 12, marginLeft: 4 },
-  caution: { marginTop: 12 },
-  section: { marginTop: 24 },
+  hint: { marginBottom: spacing.md, marginLeft: spacing.xs },
+  caution: { marginTop: spacing.md },
+  section: { marginTop: spacing.xl },
   menu: { overflow: 'hidden' },
   dot: {
     width: 20,

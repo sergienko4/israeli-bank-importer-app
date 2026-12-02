@@ -13,6 +13,7 @@ import { haptics } from '../../lib/haptics';
 import { usePressScale } from '../../lib/usePressScale';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 /** Visual weight of the button. */
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -253,6 +254,6 @@ const styles = StyleSheet.create({
   // view, so a 40 px button inside a 44 px wrapper is what makes it reachable.
   wrapper: { minHeight: MIN_TARGET, justifyContent: 'center' },
   base: { borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  content: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  content: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   label: { fontWeight: '600' },
 });

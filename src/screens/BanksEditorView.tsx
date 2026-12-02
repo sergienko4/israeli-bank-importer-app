@@ -17,6 +17,7 @@ import {
   Sheet,
 } from '../components/ui';
 import { useGuardedBack, useInvalidFields } from '../lib/useInvalidFields';
+import { spacing } from '../theme/tokens';
 import { BanksTargetsEditor } from './BanksTargetsEditor';
 
 type BankConfig = Record<string, unknown>;
@@ -168,6 +169,6 @@ export function BanksEditorView({
 }
 
 const styles = StyleSheet.create({
-  sectionLabel: { marginBottom: 8, marginLeft: 4 },
-  addField: { marginTop: 8 },
+  sectionLabel: { marginBottom: spacing.sm, marginLeft: spacing.xs },
+  addField: { marginTop: spacing.sm },
 });

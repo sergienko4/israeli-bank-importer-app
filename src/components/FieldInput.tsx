@@ -10,6 +10,7 @@ import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import type { FieldDef } from '../api/manifest';
 import type { Theme } from '../theme/ThemeContext';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { TextControl } from './FieldTextControl';
 
 export { parseNumberFieldText } from './FieldTextControl';
@@ -199,32 +200,32 @@ export function FieldInput({
 }
 
 const styles = StyleSheet.create({
-  row: { marginBottom: 16 },
+  row: { marginBottom: spacing.lg },
   labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  label: { marginBottom: 6 },
+  label: { marginBottom: spacing.xs },
   remove: {
     minHeight: 44,
     minWidth: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 6,
+    marginBottom: spacing.xs,
   },
-  help: { marginTop: 6 },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  help: { marginTop: spacing.xs },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chip: {
     borderWidth: 1,
     minHeight: 44,
     minWidth: 44,
-    paddingVertical: 8,
-    paddingHorizontal: 16,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.lg,
     justifyContent: 'center',
   },
   boolRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 16,
-    gap: 12,
+    marginBottom: spacing.lg,
+    gap: spacing.md,
     minHeight: 44,
   },
   boolText: { flex: 1 },

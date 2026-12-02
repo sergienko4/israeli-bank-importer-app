@@ -13,6 +13,7 @@ import { useAuth } from '../auth/AuthContext';
 import { Banner, Button, Card, Screen, TextField } from '../components/ui';
 import { haptics } from '../lib/haptics';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 
 /**
  * Renders the connect form and drives the sign-in action.
@@ -124,12 +125,12 @@ export function ConnectScreen(): ReactElement {
 }
 
 const styles = StyleSheet.create({
-  content: { flexGrow: 1, justifyContent: 'center', gap: 24 },
-  masthead: { gap: 8 },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  content: { flexGrow: 1, justifyContent: 'center', gap: spacing.xl },
+  masthead: { gap: spacing.sm },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   logo: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  card: { gap: 16 },
-  submit: { marginTop: 4 },
-  hint: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  card: { gap: spacing.lg },
+  submit: { marginTop: spacing.xs },
+  hint: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   hintText: { flexShrink: 1 },
 });

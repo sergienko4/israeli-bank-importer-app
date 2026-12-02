@@ -16,6 +16,7 @@ import { Banner, Card, ListRow, Screen } from '../components/ui';
 import { haptics } from '../lib/haptics';
 import { banksConfigured, latestRun } from '../lib/homeOverview';
 import { isOverviewTimeout, withOverviewTimeout } from '../lib/overviewTimeout';
+import { spacing } from '../theme/tokens';
 import { BanksRow, HomeMasthead, RunPanel } from './HomeCards';
 
 /** The tabs the Home quick actions can jump to. */
@@ -151,7 +152,7 @@ export function HomeScreen({ onNavigate }: Readonly<Props>): ReactElement {
 }
 
 const styles = StyleSheet.create({
-  content: { gap: 16 },
-  foot: { marginTop: 24 },
+  content: { gap: spacing.lg },
+  foot: { marginTop: spacing.xl },
   rowCard: { overflow: 'hidden' },
 });

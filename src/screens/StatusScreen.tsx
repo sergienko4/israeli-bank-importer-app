@@ -22,6 +22,7 @@ import {
 } from '../components/ui';
 import { failureMessage, reportedOrFallback } from '../lib/errorMessages';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { useStatusData } from './statusData';
 import { RunBlock } from './StatusRun';
 
@@ -218,7 +219,7 @@ export function StatusScreen({ onBack }: Readonly<Props>): ReactElement {
 }
 
 const styles = StyleSheet.create({
-  list: { gap: 12 },
+  list: { gap: spacing.md },
   ledger: { overflow: 'hidden' },
   refresh: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
 });

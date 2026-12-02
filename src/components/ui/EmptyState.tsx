@@ -7,6 +7,7 @@ import type { ReactElement } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 import { Button } from './Button';
 
 interface EmptyStateProps {
@@ -63,11 +64,11 @@ const styles = StyleSheet.create({
   root: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 40,
-    gap: 8,
-    marginBottom: 8,
+    paddingVertical: spacing.xxl,
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
   },
   title: { textAlign: 'center' },
   message: { textAlign: 'center', maxWidth: 280 },
-  action: { marginTop: 12 },
+  action: { marginTop: spacing.md },
 });

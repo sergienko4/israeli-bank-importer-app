@@ -42,6 +42,7 @@ import { useOtpCapture } from '../lib/useOtpCapture';
 import { usePromptLifecycle } from '../lib/useOtpPromptLifecycle';
 import { useOtpSubmission } from '../lib/useOtpSubmission';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 
 interface Props {
   /** The pending request to answer. */
@@ -261,5 +262,5 @@ export function OtpPrompt({
 }
 
 const styles = StyleSheet.create({
-  hint: { marginBottom: 12 },
+  hint: { marginBottom: spacing.md },
 });

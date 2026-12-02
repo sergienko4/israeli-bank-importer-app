@@ -12,6 +12,7 @@ import { getAtPath } from '../config/formState';
 import { sectionBasePath } from '../config/sections';
 import { isFieldVisible } from '../config/visibility';
 import { useTheme } from '../theme/ThemeContext';
+import { spacing } from '../theme/tokens';
 import { FieldInput } from './FieldInput';
 import { Button } from './ui';
 import { FieldRing } from './ui/FieldRing';
@@ -261,17 +262,22 @@ export function SectionForm({
 }
 
 const styles = StyleSheet.create({
-  group: { marginBottom: 24 },
-  nested: { paddingLeft: 12 },
-  groupHead: { borderBottomWidth: 1, paddingBottom: 8, marginBottom: 12 },
-  help: { marginTop: 4, marginBottom: 8 },
-  listRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  group: { marginBottom: spacing.xl },
+  nested: { paddingLeft: spacing.md },
+  groupHead: { borderBottomWidth: 1, paddingBottom: spacing.sm, marginBottom: spacing.md },
+  help: { marginTop: spacing.xs, marginBottom: spacing.sm },
+  listRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
+  },
   listInput: {
     flex: 1,
     minHeight: 40,
-    paddingHorizontal: 8,
+    paddingHorizontal: spacing.sm,
     borderWidth: 2,
     fontSize: 16,
   },
-  addBtn: { marginTop: 4 },
+  addBtn: { marginTop: spacing.xs },
 });

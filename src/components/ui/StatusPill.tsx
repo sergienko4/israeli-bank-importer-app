@@ -9,6 +9,7 @@ import { Animated, StyleSheet, Text } from 'react-native';
 import { useMountPop } from '../../lib/useMountPop';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 
 /** Semantic tone of the pill. */
 export type PillTone = 'success' | 'danger' | 'warning' | 'neutral';
@@ -84,9 +85,9 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
     alignSelf: 'flex-start',
   },
 });

@@ -11,6 +11,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAnnounceOnChange } from '../../lib/useAnnounce';
 import type { Theme } from '../../theme/ThemeContext';
 import { useTheme } from '../../theme/ThemeContext';
+import { spacing } from '../../theme/tokens';
 import { FieldRing } from './FieldRing';
 
 interface TextFieldProps {
@@ -238,13 +239,24 @@ export function TextField({
 }
 
 const styles = StyleSheet.create({
-  root: { marginBottom: 4 },
-  label: { marginBottom: 6 },
-  field: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 2, minHeight: 40 },
+  root: { marginBottom: spacing.xs },
+  label: { marginBottom: spacing.xs },
+  field: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderWidth: 2,
+    minHeight: 40,
+  },
   leading: { marginRight: 2 },
   input: { flex: 1, alignSelf: 'stretch', fontSize: 16, padding: 0 },
   reveal: { minHeight: 40, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
-  supportRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6 },
+  supportRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
   supportText: { flex: 1 },
-  help: { marginTop: 6 },
+  help: { marginTop: spacing.xs },
 });

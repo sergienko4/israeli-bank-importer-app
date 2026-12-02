@@ -316,10 +316,18 @@ with **Prettier** for formatting. **Husky** Git hooks run automatically after
 - **commit-msg** — [commitlint](https://commitlint.js.org/) enforces
   [Conventional Commits](https://www.conventionalcommits.org/).
 - **pre-push** — `npm run lint:actions` + `npm run lint:lockfile` +
+  `npm run lint` + `npm run lint:md` + `npm run format:check` +
   `npm run typecheck` + `npm run test:coverage`.
 
-Reproduce the CI gates locally with `npm run lint`, `npm run format:check`,
-`npm run typecheck`, and `npm run test:coverage`.
+Reproduce the CI gates locally with `npm run lint:actions`,
+`npm run lint:lockfile`, `npm run lint`, `npm run lint:md`,
+`npm run format:check`, `npm run typecheck`, and `npm run test:coverage`, or run
+the whole hook with `sh .husky/pre-push`.
+
+Tests must not depend on animation timing: `jest.setup.ts` forces reduced
+motion, and only measured files override the 5 s budget. See
+[`AGENTS.md`](AGENTS.md#tests-and-motion) for that rule and the
+[Dependabot group and hold policy](AGENTS.md#dependency-updates).
 
 Pure logic (OTP codes, config key paths, `showWhen` visibility, per-bank schema
 scoping) is additionally covered by [fast-check](https://fast-check.dev/)
@@ -339,18 +347,11 @@ git checkout -- package.json
 
 ### Working behind a corporate npm mirror
 
-This repo intentionally ships **no `.npmrc`**, so your own `registry=` setting in
-`~/.npmrc` keeps working. `package-lock.json` always resolves against the public
-`https://registry.npmjs.org/` (enforced by `npm run lint:lockfile`), and CI pins
-that same registry in `.github/actions/setup-node`.
-
-Some mirrors lag upstream and will 404 on freshly published versions. When that
-happens, install straight from the lockfile's own hosts instead of letting npm
-rewrite them to the mirror:
-
-```bash
-npm ci --replace-registry-host=never
-```
+The committed `.npmrc` pins `https://registry.npmjs.org/`; do not remove it.
+`package-lock.json` resolves there too (enforced by `npm run lint:lockfile`),
+and CI pins the same registry in `.github/actions/setup-node`. A corporate
+mirror that lags upstream will report the newest versions as unpublished and
+block `npx expo install --fix`, so install from the public registry.
 
 ## Install on Android (APK)
 

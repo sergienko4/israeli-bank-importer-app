@@ -7,9 +7,9 @@ import { AccessibilityInfo, Animated } from 'react-native';
 
 import { useMountPop } from './useMountPop';
 
-// The cold module graph measured 1.15 s warm for the first test; the wider
-// budget covers the same cold-start class as the other renderer tests.
-jest.setTimeout(15_000);
+// A cold, coverage-instrumented single-file run measured 9.36 s for the first
+// test; the wider budget covers a slower runner.
+jest.setTimeout(30_000);
 
 jest.unmock('./useReducedMotion');
 

@@ -81,6 +81,7 @@ export function ConnectScreen(): ReactElement {
       <Card style={styles.card}>
         <TextField
           label="Importer URL"
+          help="The address you open in a browser to reach your importer."
           icon="link-outline"
           value={baseUrl}
           onChangeText={onChange}

@@ -300,7 +300,8 @@ Useful scripts:
 | `npm run lint:lockfile` | Verify every lockfile resolution points at the public npm registry |
 | `npm run format` | Format the repo with Prettier |
 | `npm run format:check` | Verify Prettier formatting |
-| `npm test` | Jest unit tests |
+| `npm test` | Jest unit tests (fast, no coverage) |
+| `npm run test:coverage` | Jest unit tests with coverage; the command CI and the pre-push hook run |
 | `npm run export` | Bundle the app for iOS + Android (`expo export`) |
 | `npm start` | Expo dev server |
 
@@ -315,10 +316,10 @@ with **Prettier** for formatting. **Husky** Git hooks run automatically after
 - **commit-msg** — [commitlint](https://commitlint.js.org/) enforces
   [Conventional Commits](https://www.conventionalcommits.org/).
 - **pre-push** — `npm run lint:actions` + `npm run lint:lockfile` +
-  `npm run typecheck` + `npm test`.
+  `npm run typecheck` + `npm run test:coverage`.
 
 Reproduce the CI gates locally with `npm run lint`, `npm run format:check`,
-`npm run typecheck`, and `npm test`.
+`npm run typecheck`, and `npm run test:coverage`.
 
 Pure logic (OTP codes, config key paths, `showWhen` visibility, per-bank schema
 scoping) is additionally covered by [fast-check](https://fast-check.dev/)

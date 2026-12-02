@@ -34,11 +34,12 @@ hooks are enforced. Before committing, keep these green:
 - `npm run lint` - strict ESLint, `--max-warnings=0`, **no** `eslint-disable`/`any`/non-null `!`.
 - `npm run format:check` - Prettier.
 - `npm run lint:md` - markdownlint; CI's build job runs this same script.
-- `npm run typecheck` and `npm test`.
+- `npm run typecheck` and `npm run test:coverage`.
 
 Hooks run automatically: **pre-commit** (`lint-staged`), **commit-msg**
 (commitlint / Conventional Commits), **pre-push** (`lint:actions`,
-`lint:lockfile`, `lint`, `lint:md`, `format:check`, `typecheck`, `test`).
+`lint:lockfile`, `lint`, `lint:md`, `format:check`, `typecheck`,
+`test:coverage`).
 Requires **Node.js 22+**. Every exported symbol needs a JSDoc block.
 
 `lint-staged` has no glob for `.maestro/**`, so the pre-commit hook will not

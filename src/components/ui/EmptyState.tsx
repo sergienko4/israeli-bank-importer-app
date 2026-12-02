@@ -4,9 +4,8 @@
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactElement } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
-import { useMountPop } from '../../lib/useMountPop';
 import { useTheme } from '../../theme/ThemeContext';
 import { Button } from './Button';
 
@@ -36,21 +35,10 @@ export function EmptyState({
   onAction,
 }: Readonly<EmptyStateProps>): ReactElement {
   const theme = useTheme();
-  const pop = useMountPop(0.8);
   return (
     <View style={styles.root} accessibilityRole="summary">
-      <Animated.View
-        style={[
-          styles.bubble,
-          {
-            backgroundColor: theme.colors.primarySoft,
-            borderRadius: theme.radius.pill,
-            transform: [{ scale: pop.scale }],
-          },
-        ]}
-      >
-        <Ionicons name={icon} size={30} color={theme.colors.primary} accessible={false} />
-      </Animated.View>
+      <Ionicons name={icon} size={34} color={theme.colors.textMuted} accessible={false} />
+
       <Text
         accessibilityRole="header"
         style={[theme.typography.h3, styles.title, { color: theme.colors.text }]}
@@ -72,13 +60,12 @@ export function EmptyState({
 }
 
 const styles = StyleSheet.create({
-  root: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40, gap: 8 },
-  bubble: {
-    width: 64,
-    height: 64,
+  root: {
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 4,
+    paddingVertical: 40,
+    gap: 8,
+    marginBottom: 8,
   },
   title: { textAlign: 'center' },
   message: { textAlign: 'center', maxWidth: 280 },

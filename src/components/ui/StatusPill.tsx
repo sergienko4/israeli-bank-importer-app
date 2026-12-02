@@ -75,7 +75,7 @@ export function StatusPill({
       ]}
     >
       <Ionicons name={icon ?? style.icon} size={13} color={style.fg} accessible={false} />
-      <Text style={[styles.label, { color: style.fg }]}>{label}</Text>
+      <Text style={[theme.typography.label, { color: style.fg }]}>{label}</Text>
     </Animated.View>
   );
 }
@@ -89,5 +89,4 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     alignSelf: 'flex-start',
   },
-  label: { fontSize: 12, fontWeight: '600' },
 });

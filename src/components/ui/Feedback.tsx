@@ -50,14 +50,13 @@ export function ErrorView({ message, onRetry }: Readonly<ErrorViewProps>): React
   useAnnounceOnChange(message);
   return (
     <View style={styles.center}>
-      <View
-        style={[
-          styles.bubble,
-          { backgroundColor: theme.colors.dangerSoft, borderRadius: theme.radius.pill },
-        ]}
-      >
-        <Ionicons name="warning-outline" size={28} color={theme.colors.danger} accessible={false} />
-      </View>
+      <Ionicons
+        name="warning-outline"
+        size={34}
+        color={theme.colors.danger}
+        style={styles.icon}
+        accessible={false}
+      />
       <Text style={[theme.typography.body, styles.message, { color: theme.colors.text }]}>
         {message}
       </Text>
@@ -72,13 +71,7 @@ export function ErrorView({ message, onRetry }: Readonly<ErrorViewProps>): React
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  bubble: {
-    width: 60,
-    height: 60,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
+  icon: { marginBottom: 12 },
   message: { textAlign: 'center', maxWidth: 300 },
   action: { marginTop: 16 },
 });

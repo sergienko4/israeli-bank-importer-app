@@ -79,11 +79,14 @@ function BottomCluster({ notice, footer, onLayout }: Readonly<BottomClusterProps
       {notice ? (
         <ScrollView
           style={{ maxHeight: NOTICE_MAX_HEIGHT }}
-          contentContainerStyle={{
-            paddingHorizontal: theme.spacing.lg,
-            paddingTop: theme.spacing.sm,
-            paddingBottom: footer ? theme.spacing.sm : insets.bottom || theme.spacing.md,
-          }}
+          contentContainerStyle={[
+            styles.column,
+            {
+              paddingHorizontal: theme.spacing.lg,
+              paddingTop: theme.spacing.sm,
+              paddingBottom: footer ? theme.spacing.sm : insets.bottom || theme.spacing.md,
+            },
+          ]}
           keyboardShouldPersistTaps="handled"
         >
           {notice}
@@ -100,7 +103,7 @@ function BottomCluster({ notice, footer, onLayout }: Readonly<BottomClusterProps
             backgroundColor: theme.colors.surface,
           }}
         >
-          {footer}
+          <View style={styles.column}>{footer}</View>
         </View>
       ) : null}
     </KeyboardStickyView>

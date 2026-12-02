@@ -14,7 +14,7 @@ import { usePressScale } from '../../lib/usePressScale';
 import { useTheme } from '../../theme/ThemeContext';
 
 /** Minimum touch target per platform accessibility guidance. */
-const MIN_TARGET = 48;
+const MIN_TARGET = 56;
 
 /** A single tab destination. */
 export interface TabItem<T extends string> {
@@ -56,7 +56,7 @@ function TabButton<T extends string>({
 }: Readonly<TabButtonProps<T>>): ReactElement {
   const theme = useTheme();
   const press = usePressScale(0.9);
-  const color = active ? theme.colors.primary : theme.colors.textSubtle;
+  const color = active ? theme.colors.primary : theme.colors.textMuted;
   const iconName = active ? (tab.activeIcon ?? tab.icon) : tab.icon;
 
   return (
@@ -85,7 +85,7 @@ function TabButton<T extends string>({
             },
           ]}
         />
-        <Ionicons name={iconName} size={24} color={color} accessible={false} />
+        <Ionicons name={iconName} size={22} color={color} accessible={false} />
         <Text
           numberOfLines={1}
           style={[styles.label, { color, fontWeight: active ? '600' : '500' }]}
@@ -133,7 +133,7 @@ const styles = StyleSheet.create({
   bar: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    paddingTop: 8,
+    paddingTop: 6,
   },
   tab: {
     flex: 1,
@@ -142,6 +142,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   tabInner: { alignItems: 'center', gap: 3 },
-  indicator: { width: 18, height: 3, marginBottom: 1 },
+  indicator: { width: 16, height: 2, marginBottom: 2 },
   label: { fontSize: 11, letterSpacing: 0.2 },
 });

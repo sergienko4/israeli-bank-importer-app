@@ -45,6 +45,39 @@ Requires **Node.js 22+**. Every exported symbol needs a JSDoc block.
 `lint-staged` has no glob for `.maestro/**`, so the pre-commit hook will not
 format those files; `format:check` in the pre-push hook is what catches them.
 
+### Tests and motion
+
+Tests must not depend on animation timing. `jest.setup.ts` forces
+`useReducedMotion` and `useReducedMotionState` to the reduced answer for every
+suite; a test that needs the real hook opts out with `jest.unmock` and mocks
+`AccessibilityInfo` itself. One-shot animations (`Entrance`, `useMountPop`,
+`Sheet`) wait for `known: true`, so a mock must return both `reduced` and
+`known`. A test that mounts an animated primitive should assert the resulting
+state, not wait for the animation.
+
+The suite default is 5 s. Only files with a measured cold cost override it:
+`OtpPrompt.sheet`, `Sheet` and `useMountPop` 30 s; `ConnectScreen` and
+`Entrance` 15 s. Measure with `npx jest --clearCache` followed by
+`npm run test:coverage`, and put the numbers and the reason next to the
+override. Prefer making the test deterministic over raising the budget.
+
+## Dependency updates
+
+- One independently landable concern per Dependabot group. A rule-changing
+  package must not share a group with packages that can land alone.
+- `typescript-eslint` and `@typescript-eslint/*` are isolated and held at
+  `~8.72.2`: the 8.73/8.74 releases overflow the stack in
+  `no-unsafe-class-instance-assignment` on the `Animated.View` style arrays in
+  `Button.tsx` and `Entrance.tsx`. The scoped packages are transitive and move
+  with their parents; the root `typescript-eslint` pin controls the lint stack.
+  The hold is minor+major; a patch on the current line still arrives.
+  Owner: the maintainer. Lift when a stable release fixes the rule: remove the
+  ignore and the pin, run `npm run lint`, then upgrade or re-hold.
+- A new hold names its blocker, its scope, its owner and its lift condition.
+- Prefer `@dependabot rebase` to keep auto-merge on. The "Update branch" button
+  merges `main` and normally switches auto-merge off, so use it only when a
+  human will merge. Never push a human commit: `dependabot-gate` rejects it.
+
 ## CI ownership
 
 Every job runs in GitHub Actions. Each job has exactly one owner — do not add a

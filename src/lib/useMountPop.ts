@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react';
 import { Animated } from 'react-native';
 
 import { spring } from '../theme/motion';
-import { useReducedMotion } from './useReducedMotion';
+import { useReducedMotionState } from './useReducedMotion';
 
 /** Animated scale to drive a mount-pop entrance. */
 export interface MountPop {
@@ -19,16 +19,22 @@ export interface MountPop {
 }
 
 /**
- * Provides a scale value that settles to 1 once on mount. Under reduced motion
- * it starts (and stays) at the resting value.
+ * Provides a scale value that settles to 1 once on mount. Starts at `from` and
+ * springs once the platform says motion is allowed; settles instantly when
+ * reduced motion is requested.
  * @param from - The starting scale. Defaults to 0.9.
  * @returns The animated scale.
  */
 export function useMountPop(from = 0.9): MountPop {
-  const isReduced = useReducedMotion();
-  const [scale] = useState(() => new Animated.Value(isReduced ? 1 : from));
+  const { reduced: isReduced, known: isKnown } = useReducedMotionState();
+  const [scale] = useState(() => new Animated.Value(from));
 
   useEffect(() => {
+    // Wait for the platform answer: snapping to the resting value while the
+    // answer is unknown would leave a motion-allowed device without its pop.
+    if (!isKnown) {
+      return undefined;
+    }
     if (isReduced) {
       scale.setValue(1);
       return undefined;
@@ -42,7 +48,7 @@ export function useMountPop(from = 0.9): MountPop {
     return () => {
       animation.stop();
     };
-  }, [scale, isReduced]);
+  }, [scale, isReduced, isKnown]);
 
   return { scale };
 }

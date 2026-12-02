@@ -36,7 +36,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { haptics } from '../../lib/haptics';
 import { computeSheetMaxHeight, computeStickyFooterOffset } from '../../lib/keyboardInset';
-import { useReducedMotion } from '../../lib/useReducedMotion';
+import { useReducedMotionState } from '../../lib/useReducedMotion';
 import { durations, easing, motionDuration, spring } from '../../theme/motion';
 import { useTheme } from '../../theme/ThemeContext';
 import { spacing } from '../../theme/tokens';
@@ -58,6 +58,106 @@ interface SheetProps {
 const SHEET_MAX_HEIGHT_RATIO = 0.8;
 
 /**
+ * Opens the sheet, snapping when reduced motion is requested.
+ * @param progress - The animation progress.
+ * @param reducedMotion - Whether animations should collapse.
+ */
+function openSheet(progress: Animated.Value, reducedMotion: boolean): void {
+  if (reducedMotion) {
+    progress.setValue(1);
+    return;
+  }
+  Animated.spring(progress, { toValue: 1, useNativeDriver: true, ...spring.sheet }).start();
+}
+
+/**
+ * Closes the sheet, snapping when reduced motion is requested.
+ * @param progress - The animation progress.
+ * @param reducedMotion - Whether animations should collapse.
+ * @param onClosed - Called once the sheet can unmount.
+ */
+function closeSheet(progress: Animated.Value, reducedMotion: boolean, onClosed: () => void): void {
+  // Dismiss before animating out: leaving the IME up means it lingers over
+  // whatever screen is revealed behind the closing sheet.
+  Keyboard.dismiss();
+  if (reducedMotion) {
+    progress.setValue(0);
+    onClosed();
+    return;
+  }
+  Animated.timing(progress, {
+    toValue: 0,
+    duration: motionDuration(durations.base, reducedMotion),
+    easing: easing.accelerate,
+    useNativeDriver: true,
+  }).start(({ finished }) => {
+    if (finished) {
+      onClosed();
+    }
+  });
+}
+
+/** Inputs for {@link useSheetTransition}. */
+interface SheetTransitionOptions {
+  /** Whether the sheet should be open. */
+  visible: boolean;
+  /** Whether animations should collapse. */
+  reducedMotion: boolean;
+  /** Whether the platform answer is known. */
+  motionKnown: boolean;
+  /** The animation progress. */
+  progress: Animated.Value;
+}
+
+/**
+ * Drives the sheet's open and close transitions.
+ * @param options - The transition inputs.
+ * @returns Whether the sheet should stay mounted.
+ */
+function useSheetTransition({
+  visible,
+  reducedMotion,
+  motionKnown,
+  progress,
+}: SheetTransitionOptions): boolean {
+  const [mounted, setMounted] = useState(visible && motionKnown);
+  const previousVisible = useRef(false);
+  const pendingOpen = useRef(false);
+
+  useEffect(() => {
+    const wasVisible = previousVisible.current;
+    previousVisible.current = visible;
+
+    if (visible && !wasVisible) {
+      haptics.light();
+      pendingOpen.current = true;
+    }
+
+    // Wait for the platform answer before mounting or animating: the
+    // conservative reduced default would otherwise snap every fresh sheet open,
+    // and a hidden modal could take a tap or focus its content.
+    if (pendingOpen.current && visible) {
+      if (!motionKnown) {
+        return;
+      }
+      pendingOpen.current = false;
+      setMounted(true);
+      openSheet(progress, reducedMotion);
+      return;
+    }
+
+    if (!visible && wasVisible) {
+      pendingOpen.current = false;
+      closeSheet(progress, reducedMotion, () => {
+        setMounted(false);
+      });
+    }
+  }, [visible, progress, reducedMotion, motionKnown]);
+
+  return mounted;
+}
+
+/**
  * Renders an animated bottom sheet.
  * @param props - Sheet configuration.
  * @returns The sheet element, or null while fully closed.
@@ -70,50 +170,12 @@ export function Sheet({
   children,
 }: Readonly<SheetProps>): ReactElement | null {
   const theme = useTheme();
-  const reducedMotion = useReducedMotion();
+  const { reduced: reducedMotion, known: motionKnown } = useReducedMotionState();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const keyboardHeight = useKeyboardState((state) => state.height);
-  const [mounted, setMounted] = useState(visible);
   const [progress] = useState(() => new Animated.Value(0));
-  const previousVisible = useRef(false);
-
-  useEffect(() => {
-    const wasVisible = previousVisible.current;
-    previousVisible.current = visible;
-
-    if (visible && !wasVisible) {
-      setMounted(true);
-      haptics.light();
-      if (reducedMotion) {
-        progress.setValue(1);
-        return;
-      }
-      Animated.spring(progress, { toValue: 1, useNativeDriver: true, ...spring.sheet }).start();
-      return;
-    }
-
-    if (!visible && wasVisible) {
-      // Dismiss before animating out: leaving the IME up means it lingers over
-      // whatever screen is revealed behind the closing sheet.
-      Keyboard.dismiss();
-      if (reducedMotion) {
-        progress.setValue(0);
-        setMounted(false);
-        return;
-      }
-      Animated.timing(progress, {
-        toValue: 0,
-        duration: motionDuration(durations.base, reducedMotion),
-        easing: easing.accelerate,
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (finished) {
-          setMounted(false);
-        }
-      });
-    }
-  }, [visible, progress, reducedMotion]);
+  const mounted = useSheetTransition({ visible, reducedMotion, motionKnown, progress });
 
   if (!mounted) {
     return null;

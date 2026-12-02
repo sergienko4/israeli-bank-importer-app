@@ -1,6 +1,7 @@
 /** Jest configuration using the Expo preset (handles RN + Expo module transforms). */
 module.exports = {
   preset: 'jest-expo',
+  setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
   testMatch: ['**/src/**/*.test.ts', '**/src/**/*.test.tsx'],
   collectCoverageFrom: [
     'src/**/*.{ts,tsx}',

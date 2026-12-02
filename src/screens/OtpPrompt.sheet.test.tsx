@@ -13,6 +13,13 @@ import { useOtpCapture } from '../lib/useOtpCapture';
 import { ThemeProvider } from '../theme/ThemeContext';
 import { OtpPrompt } from './OtpPrompt';
 
+// The real Sheet mounts a Modal; even with the spring collapsed by reduced
+// motion, its cold module graph dominates the cost. Cold, coverage-instrumented
+// full-suite runs measured 7.98-8.73 s locally, and the pre-fix CI failure was
+// 5.56 s. This file keeps a wider budget than the 5 s default instead of
+// splitting the test that the title finding requires.
+jest.setTimeout(30_000);
+
 jest.mock('../api/importerClient', () => ({ submitOtp: jest.fn() }));
 jest.mock('../auth/AuthContext', () => ({ useAuth: jest.fn() }));
 jest.mock('../lib/otpAutoSubmitStore', () => ({ loadOtpAutoSubmit: jest.fn() }));

@@ -11,6 +11,11 @@ import { useAuth } from '../auth/AuthContext';
 import { ThemeProvider } from '../theme/ThemeContext';
 import { ConnectScreen } from './ConnectScreen';
 
+// Cold, coverage-instrumented full-suite runs measured 5.70-6.15 s for this
+// test, above Jest's 5 s default. The wider budget covers the machine-bound
+// cold cost while the rest of the suite keeps the default.
+jest.setTimeout(15_000);
+
 jest.mock('../auth/AuthContext', () => ({ useAuth: jest.fn() }));
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),

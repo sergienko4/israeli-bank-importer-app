@@ -96,14 +96,13 @@ function BottomCluster({ notice, footer, onLayout }: Readonly<BottomClusterProps
         <View
           style={{
             paddingBottom: insets.bottom || theme.spacing.md,
-            paddingHorizontal: theme.spacing.lg,
             paddingTop: theme.spacing.md,
             borderTopWidth: 1,
             borderTopColor: theme.colors.border,
             backgroundColor: theme.colors.surface,
           }}
         >
-          <View style={styles.column}>{footer}</View>
+          <View style={[styles.column, { paddingHorizontal: theme.spacing.lg }]}>{footer}</View>
         </View>
       ) : null}
     </KeyboardStickyView>
@@ -145,7 +144,7 @@ export function Screen({
 
   const contentContainerStyle = [
     styles.column,
-    { padding: pad, paddingBottom: pad + theme.spacing.xl },
+    { paddingHorizontal: pad, paddingTop: pad, paddingBottom: pad + theme.spacing.xl },
     contentStyle,
   ];
 
@@ -171,7 +170,12 @@ export function Screen({
     // one the `TextInput` lint guard cannot see because it is a layout choice.
     <KeyboardAvoidingView
       behavior="padding"
-      style={[styles.flex, styles.column, { padding: pad }, contentStyle]}
+      style={[
+        styles.flex,
+        styles.column,
+        { paddingHorizontal: pad, paddingTop: pad },
+        contentStyle,
+      ]}
     >
       {children}
     </KeyboardAvoidingView>

@@ -116,7 +116,7 @@ export function TabBar<T extends string>({
       style={[
         styles.bar,
         {
-          paddingBottom: insets.bottom || theme.spacing.sm,
+          paddingBottom: insets.bottom,
           backgroundColor: theme.colors.surface,
           borderTopColor: theme.colors.border,
         },

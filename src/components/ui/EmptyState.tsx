@@ -1,6 +1,6 @@
 /**
- * Friendly empty state: a centered icon bubble, a title, an optional message,
- * and an optional call-to-action button. Used instead of blank screens.
+ * Friendly empty state: a centered icon, a title, an optional message, and an
+ * optional call-to-action button. Used instead of blank screens.
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactElement } from 'react';

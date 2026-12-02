@@ -60,17 +60,8 @@ export function AppHeader({
 }: Readonly<AppHeaderProps>): ReactElement {
   const theme = useTheme();
   return (
-    <View
-      style={[
-        styles.shell,
-        {
-          paddingHorizontal: theme.spacing.lg,
-          paddingVertical: theme.spacing.md,
-          backgroundColor: theme.colors.bg,
-        },
-      ]}
-    >
-      <View style={styles.column}>
+    <View style={{ paddingVertical: theme.spacing.md, backgroundColor: theme.colors.bg }}>
+      <View style={[styles.column, { paddingHorizontal: theme.spacing.lg }]}>
         {onBack ? (
           <Pressable
             accessibilityRole="button"
@@ -124,7 +115,6 @@ export function AppHeader({
 }
 
 const styles = StyleSheet.create({
-  shell: {},
   column: {
     flexDirection: 'row',
     alignItems: 'center',

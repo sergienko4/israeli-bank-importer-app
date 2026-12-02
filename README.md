@@ -10,10 +10,11 @@
 
 | Configuration | Banks | A failure that stays in view |
 | --- | --- | --- |
-| ![Configuration sections to edit](docs/screenshots/config.png) | ![Configured banks and the ones you can add](docs/screenshots/banks.png) | ![Home when the importer cannot be reached, with a retry and the affected rows marked unavailable](docs/screenshots/error-notice.png) |
+| ![Configuration sections to edit](docs/screenshots/config.png) | ![Configured banks and the ones you can add](docs/screenshots/banks.png) | ![Home when the overview cannot be loaded, with a retry and the affected rows marked unavailable](docs/screenshots/error-notice.png) |
 
 Note: the captures come from a development build, so the floating button in the
-corner is the Expo developer menu rather than part of the app.
+top-right corner is the Expo developer menu. It is not part of the app and it
+overlaps the header in these images.
 
 A cross-platform **Expo / React Native** app (iOS + Android) that lets you edit
 your **self-hosted [Israeli Bank Importer](https://github.com/sergienko4/israeli-bank-scrapers-to-actual-budget)**
@@ -67,6 +68,8 @@ leave your machine and never touch a third-party cloud.
    whatever it asks for — Google, a password, or both.
 3. The browser hands control back to the app, which receives a token pair.
 
+![Connect screen: the importer address and one sign-in action](docs/screenshots/connect.png)
+
 The app never sees your portal password, and it does not store one. What it
 keeps is a refresh token in the device secure store (iOS Keychain / Android
 Keystore). That token only works against this one importer, it is replaced every
@@ -104,7 +107,7 @@ of submitting a wrong code is a bank-side attempt, and those run out.
   with that permission when it comes from a browser or files app. Each release
   carries it as a second APK, installed over ADB — see below.
 
-![OTP settings: choose the app or Telegram, and turn on automatic submission](docs/screenshots/otp-settings.png)
+![OTP settings: choose the app or Telegram, and where automatic submission can be turned on](docs/screenshots/otp-settings.png)
 
 ### Zero-touch capture
 

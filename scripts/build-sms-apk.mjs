@@ -450,8 +450,9 @@ async function buildRelease(env, runtime, abi) {
   };
   const arch = abi === undefined ? [] : [`-PreactNativeArchitectures=${abi}`];
   const started = Date.now();
+  let lastError = new Error('gradle assembleRelease failed');
 
-  for (let attempt = 1; ; attempt += 1) {
+  for (let attempt = 1; attempt <= GRADLE_ATTEMPTS; attempt += 1) {
     try {
       await runLong(
         'gradle assembleRelease',
@@ -461,22 +462,28 @@ async function buildRelease(env, runtime, abi) {
       );
       return;
     } catch (error) {
-      if (
-        error instanceof InterruptedError ||
-        attempt >= GRADLE_ATTEMPTS ||
-        Date.now() - started >= GRADLE_RETRY_BUDGET_MS
-      ) {
+      if (error instanceof InterruptedError) {
         throw error;
       }
+      lastError = error;
+      const remaining = GRADLE_RETRY_BUDGET_MS - (Date.now() - started);
+      if (attempt >= GRADLE_ATTEMPTS || remaining <= 0) {
+        throw error;
+      }
+      const wait = Math.min(GRADLE_RETRY_MS, remaining);
       log(
         `gradle assembleRelease attempt ${String(attempt)} failed; retrying in ${String(
-          GRADLE_RETRY_MS / 1000,
+          Math.ceil(wait / 1000),
         )} s.`,
       );
-      await pause(GRADLE_RETRY_MS);
+      await pause(wait);
       rmSync(GRADLE_USER_HOME_DIR, { recursive: true, force: true });
+      if (Date.now() - started >= GRADLE_RETRY_BUDGET_MS) {
+        throw lastError;
+      }
     }
   }
+  throw lastError;
 }
 
 /**

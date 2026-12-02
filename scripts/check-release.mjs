@@ -1634,7 +1634,7 @@ function checkBuildHygiene() {
   );
   check(
     rule,
-    source.includes('for (let attempt = 1; ; attempt += 1)') &&
+    /for \(let attempt = 1; attempt <= GRADLE_ATTEMPTS; attempt \+= 1\)/u.test(source) &&
       source.includes('GRADLE_RETRY_BUDGET_MS'),
     `${SMS_BUILD_SCRIPT} should retry Gradle within a bounded budget`,
   );

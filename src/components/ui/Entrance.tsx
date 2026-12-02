@@ -13,7 +13,7 @@ import { useEffect, useState } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { Animated } from 'react-native';
 
-import { useReducedMotion } from '../../lib/useReducedMotion';
+import { useReducedMotionState } from '../../lib/useReducedMotion';
 import { durations, easing, motionDuration, staggerDelay } from '../../theme/motion';
 
 interface EntranceProps {
@@ -41,10 +41,16 @@ export function Entrance({
   distance = 14,
   style,
 }: Readonly<EntranceProps>): ReactElement {
-  const reducedMotion = useReducedMotion();
+  const { reduced: reducedMotion, known: motionKnown } = useReducedMotionState();
   const [progress] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
+    // Wait for the platform answer: seeding from the unknown reduced default
+    // would settle at the resting position, so a motion-allowed device would
+    // never see the entrance.
+    if (!motionKnown) {
+      return undefined;
+    }
     if (reducedMotion) {
       progress.setValue(1);
       return undefined;
@@ -61,7 +67,7 @@ export function Entrance({
     return () => {
       animation.stop();
     };
-  }, [progress, index, reducedMotion]);
+  }, [progress, index, reducedMotion, motionKnown]);
 
   const translate = progress.interpolate({ inputRange: [0, 1], outputRange: [distance, 0] });
   // Opacity is deliberately not animated: a native-driven fade that fails to

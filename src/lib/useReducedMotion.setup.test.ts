@@ -1,13 +1,13 @@
 /**
  * Guards the global reduced-motion mock in `jest.setup.ts`: renderer suites
  * must see the reduced answer even when the platform reports otherwise. Without
- * this, a broken mock path would pass silently because the hook's conservative
- * first answer is also reduced.
+ * this, a broken mock path would leave suites rendering with the real platform
+ * answer.
  */
 import { act, renderHook } from '@testing-library/react-native';
 import { AccessibilityInfo } from 'react-native';
 
-import { useReducedMotion } from './useReducedMotion';
+import { useReducedMotion, useReducedMotionState } from './useReducedMotion';
 
 describe('global reduced-motion mock', () => {
   afterEach(() => {
@@ -26,5 +26,11 @@ describe('global reduced-motion mock', () => {
     });
 
     expect(result.current).toBe(true);
+  });
+
+  it('forces the reduced state for renderer suites', async () => {
+    const { result } = await renderHook(() => useReducedMotionState());
+
+    expect(result.current).toEqual({ reduced: true, known: true });
   });
 });

@@ -346,6 +346,6 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   numeric: { fontVariant: ['tabular-nums'] },
-  panelFoot: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xs },
+  panelFoot: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.xs },
   rowCard: { overflow: 'hidden' },
 });

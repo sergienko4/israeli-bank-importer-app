@@ -82,7 +82,7 @@ export function TopBanner({
 }
 
 const styles = StyleSheet.create({
-  wrap: { position: 'absolute', left: 12, right: 12, zIndex: 10 },
+  wrap: { position: 'absolute', left: spacing.md, right: spacing.md, zIndex: 10 },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -165,6 +165,96 @@ describe('push registration lifecycle', () => {
     expect(mockedUnregister).toHaveBeenCalledTimes(1);
   });
 
+  it('registers the new pairing only after a pending disconnect release settles', async () => {
+    let settle: (value: { ok: boolean }) => void = () => undefined;
+    mockedUnregister.mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    const order: string[] = [];
+    mockedRegister.mockImplementation(() => {
+      order.push('register');
+      return Promise.resolve({ ok: true });
+    });
+
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('connected');
+    await fireEvent.press(screen.getByText('disconnect'));
+    await screen.findByText('disconnected');
+    await fireEvent.press(screen.getByText('connect'));
+    await waitFor(() => {
+      expect(mockedSignIn).toHaveBeenCalledTimes(1);
+    });
+
+    expect(order).toEqual([]);
+    settle({ ok: true });
+    await waitFor(() => {
+      expect(mockedRegister).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('leaves the final pairing unregistered through Disconnect, Connect, Disconnect', async () => {
+    let settleA: (value: { ok: boolean }) => void = () => undefined;
+    const aRelease = new Promise<{ ok: boolean }>((resolve) => {
+      settleA = resolve;
+    });
+    const order: string[] = [];
+    mockedUnregister.mockImplementation((session) => {
+      order.push(`release:${session.baseUrl}`);
+      return session.baseUrl === 'https://old.example' ? aRelease : Promise.resolve({ ok: true });
+    });
+    mockedRegister.mockImplementation((session) => {
+      order.push(`register:${session.baseUrl}`);
+      return Promise.resolve({ ok: true });
+    });
+
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('connected');
+    await fireEvent.press(screen.getByText('disconnect'));
+    await screen.findByText('disconnected');
+    await fireEvent.press(screen.getByText('connect'));
+    await screen.findByText('connected');
+    await fireEvent.press(screen.getByText('disconnect'));
+    await screen.findByText('disconnected');
+
+    expect(order).toEqual(['release:https://old.example']);
+    settleA({ ok: true });
+    await waitFor(() => {
+      expect(order).toEqual([
+        'release:https://old.example',
+        'register:https://new.example',
+        'release:https://new.example',
+      ]);
+    });
+  });
+
+  it('does not release when the drop belongs to a newer sign-in', async () => {
+    mockedDrop.mockResolvedValue(false);
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('connected');
+
+    await fireEvent.press(screen.getByText('disconnect'));
+
+    await waitFor(() => {
+      expect(mockedDrop).toHaveBeenCalledTimes(1);
+    });
+    expect(mockedUnregister).not.toHaveBeenCalled();
+    expect(screen.getByTestId('status')).toHaveTextContent('connected');
+  });
+
   it('leaves the old registration alone when the new sign-in fails', async () => {
     await render(
       <AuthProvider>

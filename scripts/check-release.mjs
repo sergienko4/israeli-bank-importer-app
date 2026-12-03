@@ -878,11 +878,6 @@ function checkoutsOf(job) {
 }
 
 /**
- * Asserts rule 3: a release tag builds only its verified commit.
- *
- * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
- */
-/**
  * Asserts the release-namespace and publishing-environment boundaries.
  *
  * Previews live under `preview/`, cleanup may only delete there, and the OTA
@@ -908,19 +903,118 @@ function checkReleaseNamespace(workflows) {
   const ota = workflows.get('release-ota.yml')?.doc;
   const publish =
     ota === undefined
-      ? undefined
-      : jobsOf(ota).find(([, job]) =>
+      ? []
+      : jobsOf(ota).filter(([, job]) =>
           (job.steps ?? []).some(
             (step) => typeof step.run === 'string' && /\beas update\s/u.test(step.run),
           ),
         );
   check(
     rule,
-    publish?.[1].environment === 'release-publishing',
-    'the release OTA publish should run inside release-publishing',
+    publish.length > 0 && publish.every(([, job]) => job.environment === 'release-publishing'),
+    'every release OTA publish should run inside release-publishing',
   );
 }
 
+/**
+ * Asserts the SDK refresh split: a read-only refresh, a base-commit check and a
+ * node-free two-file push.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @returns {void}
+ */
+function checkRefreshSplit(workflows) {
+  const rule = 'refresh split';
+  const refresh = workflows.get(REFRESH_WORKFLOW)?.doc;
+  const jobs = refresh === undefined ? new Map() : new Map(jobsOf(refresh));
+  const refreshJob = jobs.get('refresh');
+  const verifyJob = jobs.get('verify');
+  const pushJob = jobs.get('push');
+  const nativeJob = jobs.get('native');
+  const openJob = jobs.get('open-pr');
+
+  check(rule, refreshJob !== undefined, `${REFRESH_WORKFLOW} should have a refresh job`);
+  check(rule, refreshJob?.permissions?.contents === 'read', 'the refresh job must be read-only');
+  const refreshRuns = (refreshJob?.steps ?? [])
+    .filter((step) => typeof step.run === 'string')
+    .map((step) => step.run)
+    .join('\n');
+  check(
+    rule,
+    refreshRuns.includes('npm ci --ignore-scripts'),
+    'the refresh install must skip dependency install scripts',
+  );
+  check(
+    rule,
+    refreshRuns.includes('npm_config_ignore_scripts=true') &&
+      refreshRuns.includes('expo install --fix'),
+    'expo install --fix must run with dependency scripts disabled',
+  );
+  check(
+    rule,
+    verifyJob !== undefined && verifyJob.permissions?.contents === 'read',
+    'the base-commit verify job must exist and be read-only',
+  );
+  const verifyRuns = (verifyJob?.steps ?? [])
+    .filter((step) => typeof step.run === 'string')
+    .map((step) => step.run)
+    .join('\n');
+  check(
+    rule,
+    verifyRuns.includes('cp scripts/check-refresh-diff.mjs') &&
+      verifyRuns.includes('node "$RUNNER_TEMP/refresh/checker.mjs"'),
+    'the base-commit verify job must run the committed refresh check',
+  );
+  check(
+    rule,
+    pushJob !== undefined && pushJob.permissions?.contents === 'write',
+    'the push job must hold the write permission',
+  );
+  check(
+    rule,
+    Array.isArray(pushJob?.needs) ? pushJob.needs.includes('verify') : pushJob?.needs === 'verify',
+    'the push job must depend on the base-commit verify job',
+  );
+  const pushRuns = (pushJob?.steps ?? [])
+    .filter((step) => typeof step.run === 'string')
+    .map((step) => step.run);
+  check(
+    rule,
+    pushRuns.every((run) => !/\b(?:node|npm|npx)\b/u.test(run)),
+    'the push job must run no Node, npm or npx command',
+  );
+  check(
+    rule,
+    pushRuns.some((run) => run.includes('core.hooksPath /dev/null')),
+    'the push job must disable hooks',
+  );
+  const checkout = (pushJob?.steps ?? []).find(
+    (step) => typeof step.uses === 'string' && step.uses.startsWith('actions/checkout'),
+  );
+  check(
+    rule,
+    checkout?.with?.['persist-credentials'] === false,
+    'the push checkout must not persist credentials',
+  );
+  check(
+    rule,
+    [nativeJob?.needs, openJob?.needs].every((needs) =>
+      Array.isArray(needs) ? needs.includes('push') : needs === 'push',
+    ),
+    'native and open-pr must depend on push',
+  );
+  check(
+    rule,
+    nativeJob?.with?.cache === false,
+    'the native refresh check must disable the npm cache',
+  );
+}
+
+/**
+ * Asserts rule 3: a release tag builds only its verified commit.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ */
 function checkProvenance(workflows) {
   const rule = 'provenance';
   const verify = workflows.get(VERIFY);
@@ -1147,8 +1241,8 @@ function checkIsolation(workflows) {
   const inputs = Object.keys(callable.inputs ?? {});
   check(
     rule,
-    inputs.every((name) => name === 'ref'),
-    `${PR_CHECK} should accept only a ref input through workflow_call, found ${JSON.stringify(inputs)}`,
+    inputs.every((name) => name === 'ref' || name === 'cache'),
+    `${PR_CHECK} should accept only ref and cache inputs through workflow_call, found ${JSON.stringify(inputs)}`,
   );
   const callers = [...workflows.entries()]
     .filter(([, { doc }]) =>
@@ -2620,6 +2714,7 @@ export function collectReleaseFailures({
       checkChannel(workflows);
     }
     checkReleaseNamespace(workflows);
+    checkRefreshSplit(workflows);
     checkProvenance(workflows);
     checkToken(workflows, actions);
     checkIsolation(workflows);
@@ -3146,6 +3241,126 @@ const FIXTURES = [
       replaceInWorkflow(workflows, 'release-ota.yml', '    environment: release-publishing\n', '');
     },
   },
+  {
+    name: 'a second OTA job without release-publishing',
+    rule: 'release namespace',
+    message: /release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'release-ota.yml',
+        '  publish-ota:',
+        '  decoy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eas update --channel production\n\n  publish-ota:',
+      );
+    },
+  },
+  {
+    name: 'refresh job with write access',
+    rule: 'refresh split',
+    message: /refresh job must be read-only/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '    permissions:\n      contents: read\n    outputs:',
+        '    permissions:\n      contents: write\n    outputs:',
+      );
+    },
+  },
+  {
+    name: 'node in the push job',
+    rule: 'refresh split',
+    message: /push job must run no Node/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '      - name: Refuse a second refresh pull request',
+        '      - run: node -v\n      - name: Refuse a second refresh pull request',
+      );
+    },
+  },
+  {
+    name: 'native refresh check restores the npm cache',
+    rule: 'refresh split',
+    message: /disable the npm cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, REFRESH_WORKFLOW, '      cache: false', '      cache: true');
+    },
+  },
+  {
+    name: 'push does not depend on the base verify',
+    rule: 'refresh split',
+    message: /depend on the base-commit verify/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '    needs: [refresh, verify]',
+        '    needs: refresh',
+      );
+    },
+  },
+  {
+    name: 'install scripts enabled in the refresh',
+    rule: 'refresh split',
+    message: /skip dependency install scripts/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, REFRESH_WORKFLOW, 'npm ci --ignore-scripts', 'npm ci');
+    },
+  },
+  {
+    name: 'push checkout persists credentials',
+    rule: 'refresh split',
+    message: /must not persist credentials/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          persist-credentials: false',
+        '          persist-credentials: true',
+      );
+    },
+  },
+  {
+    name: 'push job leaves hooks enabled',
+    rule: 'refresh split',
+    message: /must disable hooks/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'git config core.hooksPath /dev/null',
+        'git config core.hooksPath .git/hooks',
+      );
+    },
+  },
+  {
+    name: 'base verify does not run the checker',
+    rule: 'refresh split',
+    message: /committed refresh check/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'node "$RUNNER_TEMP/refresh/checker.mjs"',
+        'true #',
+      );
+    },
+  },
+  {
+    name: 'native check skips the push dependency',
+    rule: 'refresh split',
+    message: /depend on push/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '    needs: push\n    if: needs.push.outputs.branch',
+        '    needs: verify\n    if: needs.push.outputs.branch',
+      );
+    },
+  },
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
@@ -3158,6 +3373,13 @@ const MIN_FIXTURES = 32;
  * @returns {void}
  */
 export function runFixtures() {
+  for (const selfTest of ['check-refresh-diff.mjs', 'lint-lockfile.mjs']) {
+    execFileSync(
+      process.execPath,
+      [fileURLToPath(new URL(`./${selfTest}`, import.meta.url)), '--self-test'],
+      { stdio: 'inherit' },
+    );
+  }
   easEnvSelfTest();
   findMatchingUpdateSelfTest();
   verifyApkSelfTest();

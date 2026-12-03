@@ -133,13 +133,24 @@ Every workflow that touches EAS starts with the same `EXPO_TOKEN` guard step, so
 a fork without an Expo account gets a green skip instead of a red run. Keep that
 shape when adding one.
 
-`expo-sdk-refresh.yml` owns the Expo SDK 57 patch line. It runs weekly, applies
-`npx expo install --fix`, proves the result with every CI gate that needs no
-secret (including Expo Doctor and the importer contract), and calls
-`sms-apk-check.yml` for the APK build and JVM tests before it opens a pull
-request. It uses `GITHUB_TOKEN`, so that pull request normally starts no
+`expo-sdk-refresh.yml` owns the Expo SDK 57 patch line. It runs weekly. The
+`refresh` job is read-only and installs with `npm ci --ignore-scripts`;
+`expo install --fix` runs with `npm_config_ignore_scripts=true`. It proves the
+result with every CI gate that needs no secret (including Expo Doctor and the
+importer contract), runs `scripts/check-refresh-diff.mjs` (only existing
+dependency versions may move), and uploads a two-file patch. A read-only
+`verify` job applies that patch to the base commit and runs the committed copy
+of the checker. A `push` job with write access and no Node/npm applies the
+verified patch, asserts exactly `package.json` and `package-lock.json` are
+regular 100644 text files, disables hooks, and pushes a run-scoped branch. It
+then calls `sms-apk-check.yml` for the APK build and JVM tests before opening
+the pull request with `GITHUB_TOKEN`, so that pull request normally starts no
 workflows: the gates run inside the workflow. If GitHub offers "Approve
 workflows to run", approve it and wait for the required checks before merging.
+The GitHub App token (or a maintainer close/reopen) that would make normal
+`pull_request` CI run remains owner-gated. The accepted residual is that a
+normal `pull_request` run executes refreshed dependency install scripts with
+`SONAR_TOKEN` available, as any dependency PR does.
 Do not hand this line back to Dependabot — an expo patch can move a native pin,
 and Dependabot resolves to npm `latest` instead of the SDK's
 `bundledNativeModules`.

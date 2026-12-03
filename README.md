@@ -465,6 +465,9 @@ user cannot act on.
 - Secret-gated jobs self-skip until `EXPO_TOKEN` / `SONAR_TOKEN` are set, so CI
   stays green without them.
 
+Each branch publishes to the `preview/<branch>` update branch, and the cleanup
+workflow only deletes that namespace.
+
 ## Roadmap
 
 - ✅ **Phase 1** — connect + log in (bearer token in `expo-secure-store`).

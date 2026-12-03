@@ -38,8 +38,12 @@ const ALLOWED_PREFIX = 'https://registry.npmjs.org/';
 const MIRROR_PREFIX = /^https:\/\/[^/]+\/\S*?\/npm\/registry\//;
 
 /**
- * Collects every `resolved` URL in the lockfile that is not served by the
- * public npm registry.
+ * Collects every lockfile entry that is not a registry tarball with a matching
+ * name and integrity hash.
+ *
+ * A non-https `resolved` (git+, file:, http:) is rejected rather than skipped:
+ * a refresh can rewrite the lockfile, and only a registry URL lets `npm ci`
+ * prove the tarball against its integrity value.
  *
  * @param lockfile Parsed `package-lock.json` contents.
  * @returns One entry per offending package, in lockfile order.
@@ -48,9 +52,26 @@ function findForeignResolutions(lockfile) {
   const offenders = [];
   for (const [path, entry] of Object.entries(lockfile.packages ?? {})) {
     const resolved = entry?.resolved;
-    if (typeof resolved !== 'string' || !resolved.startsWith('https://')) continue;
-    if (resolved.startsWith(ALLOWED_PREFIX)) continue;
-    offenders.push({ path, host: new URL(resolved).host });
+    if (resolved === undefined) continue;
+    if (typeof resolved !== 'string') {
+      offenders.push({ path, host: 'malformed' });
+      continue;
+    }
+    if (!resolved.startsWith(ALLOWED_PREFIX)) {
+      const host = resolved.startsWith('https://') ? new URL(resolved).host : 'non-registry';
+      offenders.push({ path, host });
+      continue;
+    }
+    const name =
+      typeof entry.name === 'string' && entry.name !== ''
+        ? entry.name
+        : (path.split('node_modules/').pop() ?? path);
+    if (!resolved.slice(ALLOWED_PREFIX.length).startsWith(`${name}/`)) {
+      offenders.push({ path, host: 'name-mismatch' });
+    }
+    if (typeof entry.integrity !== 'string' || entry.integrity === '') {
+      offenders.push({ path, host: 'missing-integrity' });
+    }
   }
   return offenders;
 }
@@ -92,11 +113,74 @@ function report(offenders) {
 }
 
 /**
+ * Proves each rejected lockfile shape is caught.
+ * @returns {void}
+ */
+function selfTest() {
+  const cases = [
+    [
+      'registry',
+      {
+        'node_modules/a': {
+          resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz',
+          integrity: 'sha512-x',
+        },
+      },
+      0,
+    ],
+    [
+      'git+ssh',
+      { 'node_modules/a': { resolved: 'git+ssh://git@github.com/x/y.git', integrity: 'sha512-x' } },
+      1,
+    ],
+    ['file', { 'node_modules/a': { resolved: 'file:../a', integrity: 'sha512-x' } }, 1],
+    [
+      'http',
+      {
+        'node_modules/a': {
+          resolved: 'http://registry.npmjs.org/a/-/a-1.0.0.tgz',
+          integrity: 'sha512-x',
+        },
+      },
+      1,
+    ],
+    [
+      'name mismatch',
+      {
+        'node_modules/a': {
+          resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz',
+          integrity: 'sha512-x',
+        },
+      },
+      1,
+    ],
+    [
+      'missing integrity',
+      { 'node_modules/a': { resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz' } },
+      1,
+    ],
+  ];
+  for (const [label, packages, expected] of cases) {
+    const found = findForeignResolutions({ packages });
+    if (found.length !== expected) {
+      throw new Error(
+        `lockfile self-test ${JSON.stringify(label)} found ${found.length}, expected ${expected}`,
+      );
+    }
+  }
+}
+
+/**
  * Entry point: validates the lockfile and sets the process exit code.
  *
  * @returns Nothing; exits non-zero when the lockfile is not portable.
  */
 function main() {
+  if (process.argv.includes('--self-test')) {
+    selfTest();
+    console.log('lint:lockfile self-test: every rejected shape was caught');
+    return;
+  }
   const lockfile = JSON.parse(readFileSync(LOCKFILE, 'utf8'));
 
   if (process.argv.includes('--fix')) {

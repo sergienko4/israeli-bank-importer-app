@@ -60,8 +60,10 @@ jobs:
     name: Publish over-the-air update (${{ matrix.channel }})
     needs: verify
     runs-on: ubuntu-latest
-    # The publishing credential lives behind this environment, separate from
-    # the signing environment so an OTA job never sees an APK key.
+    # Publishing sits behind an owner-configured environment, separate from the
+    # signing one. Until that environment is protected and a publish-only token
+    # lives there, the repository EXPO_TOKEN remains reachable from other jobs;
+    # this is a boundary, not yet a secret split.
     environment: release-publishing
     strategy:
       # Each leg feeds its own channel, so one failing must not cancel the other.

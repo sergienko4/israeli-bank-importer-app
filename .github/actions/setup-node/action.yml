@@ -3,6 +3,12 @@ description: >
   Single source of truth for how every workflow prepares a Node environment:
   the npm registry, the Node runtime version, and a lockfile-exact install.
 
+inputs:
+  cache:
+    description: 'Set to false to disable the npm cache (unreviewed dependency code).'
+    required: false
+    default: 'true'
+
 runs:
   using: composite
   steps:
@@ -20,7 +26,7 @@ runs:
       with:
         # Matches the `engines.node` floor declared in package.json.
         node-version: '22'
-        cache: npm
+        cache: ${{ inputs.cache == 'false' && '' || 'npm' }}
 
     - name: Install dependencies
       shell: bash

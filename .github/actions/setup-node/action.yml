@@ -27,6 +27,7 @@ runs:
         # Matches the `engines.node` floor declared in package.json.
         node-version: '22'
         cache: ${{ inputs.cache != 'false' && 'npm' || '' }}
+        package-manager-cache: ${{ inputs.cache != 'false' }}
 
     - name: Install dependencies
       shell: bash

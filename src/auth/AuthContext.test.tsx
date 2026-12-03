@@ -24,6 +24,7 @@ import {
 import { AuthProvider, useAuth } from './AuthContext';
 import type { Connection } from './connectionStore';
 import { migrateLegacySecrets } from './connectionStore';
+import { changePairing } from './pairingGeneration';
 
 jest.mock('../api/importerClient', () => ({
   normalizeBaseUrl: jest.fn((value: string) => value),
@@ -114,8 +115,14 @@ beforeEach(() => {
   mockedPushToken.mockResolvedValue('ExponentPushToken[device]');
   mockedRegister.mockResolvedValue({ ok: true });
   mockedUnregister.mockResolvedValue({ ok: true });
-  mockedAdopt.mockResolvedValue();
-  mockedDrop.mockResolvedValue(true);
+  mockedAdopt.mockImplementation(() => {
+    changePairing();
+    return Promise.resolve();
+  });
+  mockedDrop.mockImplementation(() => {
+    changePairing();
+    return Promise.resolve(true);
+  });
   mockedSignIn.mockResolvedValue({
     accessToken: 'new-bearer',
     refreshToken: 'new-refresh',

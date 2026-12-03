@@ -963,8 +963,19 @@ function checkPrivilegedCache(workflows) {
     !setup.includes("inputs.cache == 'false' && '' || 'npm'"),
     'the composite cache input must not use a falsy middle operand',
   );
+  check(
+    rule,
+    setup.includes('package-manager-cache'),
+    "the composite must also disable setup-node's package-manager cache",
+  );
 }
 
+/**
+ * Asserts the SDK refresh split: read-only refresh, base verify, no-node push.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @returns {void}
+ */
 function checkRefreshSplit(workflows) {
   const rule = 'refresh split';
   const refresh = workflows.get(REFRESH_WORKFLOW)?.doc;

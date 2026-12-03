@@ -116,14 +116,18 @@ const PUSH_CHAIN_TIMEOUT_MS = 60_000;
  * @returns A function that runs one operation after every earlier one.
  */
 function usePushQueue(): (work: (isCurrent: () => boolean) => Promise<void>) => void {
-  const queue = useRef<{ chain: Promise<void>; generation: number }>({
+  const queue = useRef<{ chain: Promise<void>; next: number; running: number }>({
     chain: Promise.resolve(),
-    generation: 0,
+    next: 0,
+    running: 0,
   });
   return useCallback((work) => {
-    const generation = ++queue.current.generation;
-    const isCurrent = (): boolean => generation === queue.current.generation;
-    const run = (): Promise<void> => boundedPush(() => work(isCurrent));
+    const generation = ++queue.current.next;
+    const isCurrent = (): boolean => generation === queue.current.running;
+    const run = (): Promise<void> => {
+      queue.current.running = generation;
+      return boundedPush(() => work(isCurrent));
+    };
     queue.current.chain = queue.current.chain.then(run, run);
   }, []);
 }

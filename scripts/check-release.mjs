@@ -505,6 +505,22 @@ function publicConfig(flag) {
  */
 function checkEasCli(workflows) {
   const rule = 'eas-pin';
+  const installPattern =
+    /\b(?:npx|bunx|pnpm\s+(?:dlx|exec)|yarn\s+(?:dlx|global\s+add)|npm\s+(?:exec|i|install))\b[^\n]*\beas-cli\b/u;
+  const localActionText = (uses) => {
+    if (typeof uses !== 'string' || !uses.startsWith('./.github/actions/')) return '';
+    const name = uses.slice('./.github/actions/'.length);
+    const actionSource =
+      readText(`${ACTIONS}/${name}/action.yml`) ?? readText(`${ACTIONS}/${name}/action.yaml`);
+    if (actionSource === undefined) return '';
+    try {
+      return (parse(actionSource)?.runs?.steps ?? [])
+        .map((step) => `${String(step.uses ?? '')}\n${String(step.run ?? '')}`)
+        .join('\n');
+    } catch {
+      return '';
+    }
+  };
   const source = readText(FIND_MATCHING_UPDATE);
   check(
     rule,
@@ -523,12 +539,10 @@ function checkEasCli(workflows) {
 
   for (const [name, entry] of workflows) {
     for (const step of stepsOf(entry.doc)) {
-      const text = `${String(step.uses ?? '')}\n${String(step.run ?? '')}`;
+      const text = `${String(step.uses ?? '')}\n${String(step.run ?? '')}\n${localActionText(step.uses)}`;
       check(
         rule,
-        !/\bnpm\s+(?:i|install)\s+(?:-g|--global)\s+eas-cli\b|\bnpx\s+(?:--yes\s+)?eas-cli\b/u.test(
-          text,
-        ),
+        !installPattern.test(text),
         `${name} must not install eas-cli outside expo/expo-github-action`,
       );
       if (typeof step.uses === 'string' && step.uses.startsWith('expo/expo-github-action')) {
@@ -2242,13 +2256,15 @@ function checkPrivilegedJobs(workflows) {
       if (!isPrivileged(job, entry.doc)) {
         continue;
       }
-      const text = stepsOfJob(job)
+      const text = `${JSON.stringify(job.env ?? {})}\n${JSON.stringify(entry.doc.env ?? {})}\n${stepsOfJob(
+        job,
+      )
         .map(
           (step) =>
             `${String(step.uses ?? '')}\n${String(step.run ?? '')}\n` +
             `${JSON.stringify(step.env ?? {})}\n${localActionText(step.uses)}`,
         )
-        .join('\n');
+        .join('\n')}`;
       check(
         rule,
         !easPattern.test(text),
@@ -2753,6 +2769,78 @@ const FIXTURES = [
         SMS_WORKFLOW,
         "          EXPO_TOKEN: ''\n",
         "          EXPO_TOKEN: ''\n          EAS_BIN: eas\n",
+      );
+    },
+  },
+  {
+    name: 'npx -y eas-cli outside the pinned action',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: npx -y eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'eas-cli installed with a trailing flag',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: npm install eas-cli@latest -g\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'eas-cli inside a composite action',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows, actions, sources) {
+      const path = `${ACTIONS}/setup-node/action.yml`;
+      const source = readText(path);
+      if (source === undefined) {
+        throw new Error(`fixture is missing ${path}`);
+      }
+      const mutated = source.replace(
+        '    - name: Install dependencies',
+        '    - name: Install an unpinned CLI\n      shell: bash\n      run: npx eas-cli@latest whoami\n\n    - name: Install dependencies',
+      );
+      if (mutated === source) {
+        throw new Error(`fixture did not find the install step in ${path}`);
+      }
+      sources.set(path, mutated);
+    },
+  },
+  {
+    name: 'EAS_BIN at the job level of a privileged job',
+    rule: 'secret boundary',
+    message: /must not run the EAS CLI/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '    name: Verify & attach SMS APK\n',
+        '    name: Verify & attach SMS APK\n    env:\n      EAS_BIN: /usr/local/bin/eas\n',
+      );
+    },
+  },
+  {
+    name: 'SMS build does not publish the APK digest',
+    rule: 'secret boundary',
+    message: /publish the built APK digest/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      sha256: ${{ steps.digest.outputs.sha256 }}\n',
+        '',
       );
     },
   },

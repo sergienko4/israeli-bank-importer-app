@@ -11,7 +11,10 @@
  *
  * Usage:
  *   node scripts/verify-standard-apk.mjs --apk <file> --metadata <eas-build.json>
- *     [--anchor <previous.apk>] [--expected-signer-sha256 <hex>]
+ *     [--anchor <previous.apk>] [--expected-version-name <x.y.z>]
+ *     [--expected-signer-sha256 <hex>]
+ *   node scripts/verify-standard-apk.mjs --apk <file> --anchor <previous.apk>
+ *     [--expected-version-name <x.y.z>] [--expected-signer-sha256 <hex>]
  *   node scripts/verify-standard-apk.mjs --self-test
  *
  * Exit codes: 0 when every identity field matches, 1 otherwise, 2 on usage.
@@ -215,7 +218,9 @@ function findBuildTool(name) {
   if (!existsSync(tools)) {
     throw new Error(`No build-tools under ${tools}`);
   }
-  const versions = readdirSync(tools).sort().reverse();
+  const versions = readdirSync(tools)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    .reverse();
   for (const version of versions) {
     const candidate = join(tools, version, name);
     if (existsSync(candidate)) {
@@ -255,13 +260,21 @@ function main() {
   }
   const value = (name) => {
     const index = args.indexOf(name);
-    return index < 0 ? undefined : args[index + 1];
+    if (index < 0) return undefined;
+    const next = args[index + 1];
+    if (next === undefined || next.startsWith('--')) {
+      console.error(`${name} needs a value`);
+      process.exitCode = 2;
+      return null;
+    }
+    return next;
   };
   const apk = value('--apk');
   const metadataPath = value('--metadata');
   const anchor = value('--anchor');
   const expectedSigner = value('--expected-signer-sha256');
   const expectedVersionName = value('--expected-version-name');
+  if (process.exitCode === 2) return;
   if (!apk || (!metadataPath && !anchor)) {
     console.error(
       'usage: node scripts/verify-standard-apk.mjs --apk <file> (--metadata <json> | --anchor <apk>) [--anchor <apk>] [--expected-version-name <x.y.z>] [--expected-signer-sha256 <hex>] | --self-test',

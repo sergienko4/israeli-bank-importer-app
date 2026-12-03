@@ -84,7 +84,7 @@ Every `expo/expo-github-action` step pins `eas-version: 27.11.0`,
 `eas-cache: false`, and `packager: npm`. The release workflows are split so no
 job mixes the EAS CLI with signing secrets or `contents: write`: `prepare` and
 `verify-update` run EAS read-only, `build` and `publish` run no EAS.
-`check:release` fails on `latest`, a range, a cache hit, a missing packager, or
+`check:release` fails on `latest`, a range, an enabled cache, a missing packager, or
 an `eas` command in a job that holds release write authority, the signing
 environment, or signing secrets. The EAS env is sanitized in prepare and
 re-sanitized in build; the signer loads only `eas-production.resanitized.env`.

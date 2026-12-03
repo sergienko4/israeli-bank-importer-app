@@ -175,6 +175,7 @@ jobs:
     outputs:
       run: ${{ steps.mark.outputs.run }}
       runtime: ${{ steps.build.outputs.runtime }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
     steps:
       - name: Mark the build as run
         id: mark
@@ -239,6 +240,9 @@ jobs:
             scripts/build-sms-apk.mjs \
             --reference "$RUNNER_TEMP/reference/israeli-bank-importer.apk" \
             --out israeli-bank-importer.sms.apk
+      - name: Record the built APK digest
+        id: digest
+        run: echo "sha256=$(sha256sum israeli-bank-importer.sms.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Write the runtime for the verifier
         env:
           RUNTIME: ${{ steps.build.outputs.runtime }}
@@ -331,6 +335,16 @@ jobs:
         with:
           name: sms-apk
           path: ${{ runner.temp }}/sms-apk
+      - name: Check the SMS APK matches the built digest
+        env:
+          EXPECTED: ${{ needs.build-apk-sms.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk" | cut -d' ' -f1)"
+          if [ -z "$EXPECTED" ] || [ "$actual" != "$EXPECTED" ]; then
+            echo "::error::The downloaded SMS APK does not match the digest built by build-apk-sms"
+            exit 1
+          fi
       - name: Download the standard APK anchor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -340,10 +354,14 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/anchor"
       - name: Verify the SMS APK identity
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
+          APP_VERSION="${RELEASE_TAG#israeli-bank-importer-app-v}"
           node scripts/verify-standard-apk.mjs \
             --apk "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk" \
-            --anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"
+            --anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk" \
+            --expected-version-name "$APP_VERSION"
       - name: Attach the SMS APK to the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

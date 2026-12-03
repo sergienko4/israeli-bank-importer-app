@@ -13,11 +13,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-/** The EAS binary; the release jobs set EAS_BIN to the pinned CLI. */
-const EAS_BIN = process.env.EAS_BIN;
 
 /** The largest page the EAS CLI accepts. */
 const PAGE_SIZE = 50;
@@ -147,14 +144,62 @@ export function findMatchingUpdate(identity, clients) {
  * @returns {unknown} The decoded JSON response.
  */
 function runEasJson(arguments_) {
-  if (EAS_BIN === undefined || EAS_BIN === '') {
-    throw new Error('EAS_BIN is not set');
-  }
-  const output = execFileSync(EAS_BIN, arguments_, {
+  const bin = requireEasBin(process.env.EAS_BIN);
+  const output = execFileSync(bin, arguments_, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   return JSON.parse(output);
+}
+
+/**
+ * Requires the pinned EAS CLI to be an absolute path.
+ *
+ * `command -v eas` returns an absolute path; accepting a bare `eas` here would
+ * let the job resolve whatever binary PATH holds instead of the pinned one.
+ *
+ * @param {string | undefined} value - The raw environment value.
+ * @returns {string} The absolute path.
+ */
+export function requireEasBin(value) {
+  if (value === undefined || value === '') {
+    throw new Error('EAS_BIN is not set');
+  }
+  if (!isAbsolute(value)) {
+    throw new Error('EAS_BIN must be an absolute path to the pinned EAS CLI');
+  }
+  return value;
+}
+
+/**
+ * Proves an absolute EAS_BIN is accepted and every other form is refused.
+ *
+ * @returns {void}
+ */
+export function selfTest() {
+  for (const value of ['/usr/local/bin/eas', '/opt/eas/bin/eas']) {
+    if (requireEasBin(value) !== value) {
+      throw new Error(`self-test refused ${value}`);
+    }
+  }
+  for (const [label, value] of [
+    ['unset', undefined],
+    ['empty', ''],
+    ['bare', 'eas'],
+    ['relative', './eas'],
+    ['path', 'node_modules/.bin/eas'],
+  ]) {
+    let refused = false;
+    try {
+      requireEasBin(value);
+    } catch {
+      refused = true;
+    }
+    if (!refused) {
+      throw new Error(`self-test accepted the ${label} EAS_BIN`);
+    }
+  }
+  console.log('find-matching-update self-test: accepted absolute paths, refused the rest');
 }
 
 /**
@@ -272,7 +317,11 @@ const isMain = (() => {
 
 if (isMain) {
   try {
-    main();
+    if (process.argv.includes('--self-test')) {
+      selfTest();
+    } else {
+      main();
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`::error::Could not verify the SMS update: ${message}`);

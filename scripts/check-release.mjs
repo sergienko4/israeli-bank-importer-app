@@ -65,7 +65,11 @@ import {
   sameSigningSchemes,
   signingSchemeArguments,
 } from './apk-signature-profile.mjs';
-import { branchFromChannelView, findMatchingUpdate } from './find-matching-update.mjs';
+import {
+  branchFromChannelView,
+  findMatchingUpdate,
+  selfTest as findMatchingUpdateSelfTest,
+} from './find-matching-update.mjs';
 import { prepareStandardApkReplacement, runCommandToFile } from './standard-apk-replacement.mjs';
 import { sanitizeEnv, selfTest as easEnvSelfTest } from './eas-env.mjs';
 import { verifyIdentity, selfTest as verifyApkSelfTest } from './verify-standard-apk.mjs';
@@ -506,7 +510,9 @@ function checkEasCli(workflows) {
     rule,
     source !== undefined &&
       source.includes('process.env.EAS_BIN') &&
-      source.includes('EAS_BIN is not set'),
+      source.includes('EAS_BIN is not set') &&
+      source.includes('isAbsolute') &&
+      source.includes('absolute path'),
     `${FIND_MATCHING_UPDATE} should require EAS_BIN and resolve the binary from it`,
   );
   check(
@@ -517,6 +523,14 @@ function checkEasCli(workflows) {
 
   for (const [name, entry] of workflows) {
     for (const step of stepsOf(entry.doc)) {
+      const text = `${String(step.uses ?? '')}\n${String(step.run ?? '')}`;
+      check(
+        rule,
+        !/\bnpm\s+(?:i|install)\s+(?:-g|--global)\s+eas-cli\b|\bnpx\s+(?:--yes\s+)?eas-cli\b/u.test(
+          text,
+        ),
+        `${name} must not install eas-cli outside expo/expo-github-action`,
+      );
       if (typeof step.uses === 'string' && step.uses.startsWith('expo/expo-github-action')) {
         const with_ = step.with ?? {};
         check(
@@ -681,14 +695,39 @@ function checkApkIdentity(workflows) {
         anchorStep.run.includes('security/apk-signer.sha256')),
     `${STANDARD_WORKFLOW} should resolve a previous-release or committed signer anchor`,
   );
-  const smsSteps = stepsOf(workflows.get(SMS_WORKFLOW)?.doc);
+  const smsJobs = new Map(jobsOf(workflows.get(SMS_WORKFLOW)?.doc));
+  const publishSteps = Array.isArray(smsJobs.get('publish')?.steps)
+    ? smsJobs.get('publish').steps
+    : [];
+  const smsVerifyIndex = publishSteps.findIndex(
+    (step) => typeof step.run === 'string' && step.run.includes('scripts/verify-standard-apk.mjs'),
+  );
+  const smsUploadIndex = publishSteps.findIndex(
+    (step) => typeof step.run === 'string' && step.run.includes('gh release upload'),
+  );
   check(
     rule,
-    smsSteps.some(
-      (step) =>
-        typeof step.run === 'string' && step.run.includes('scripts/verify-standard-apk.mjs'),
-    ),
-    `${SMS_WORKFLOW} should verify the SMS APK identity before upload`,
+    smsVerifyIndex >= 0 && smsUploadIndex >= 0 && smsVerifyIndex < smsUploadIndex,
+    `${SMS_WORKFLOW} publish should verify the SMS APK identity before upload`,
+  );
+  const smsVerify = publishSteps[smsVerifyIndex];
+  check(
+    rule,
+    typeof smsVerify?.run === 'string' &&
+      smsVerify.run.includes('--expected-version-name') &&
+      (smsVerify.run.includes('--anchor') || smsVerify.run.includes('--expected-signer-sha256')),
+    `${SMS_WORKFLOW} verifier should pass the tag version and an anchor or digest`,
+  );
+  const digestIndex = publishSteps.findIndex(
+    (step) =>
+      step.env?.EXPECTED === '${{ needs.build-apk-sms.outputs.sha256 }}' &&
+      typeof step.run === 'string' &&
+      step.run.includes('sha256sum'),
+  );
+  check(
+    rule,
+    digestIndex >= 0 && digestIndex < smsUploadIndex,
+    `${SMS_WORKFLOW} publish should check the downloaded SMS APK digest before upload`,
   );
 }
 
@@ -2167,6 +2206,24 @@ function checkPrivilegedJobs(workflows) {
   const easPattern =
     /(?<![\w.-])(?:eas(?!\.json)(?:-cli)?|\$\{?EAS_BIN\}?)(?![\w-])|expo\/expo-github-action|scripts\/find-matching-update\.mjs|command\s+-v\s+eas/u;
   const stepsOfJob = (job) => (Array.isArray(job?.steps) ? job.steps : []);
+  const localActionText = (uses) => {
+    if (typeof uses !== 'string' || !uses.startsWith('./.github/actions/')) return '';
+    const name = uses.slice('./.github/actions/'.length);
+    const source =
+      readText(`${ACTIONS}/${name}/action.yml`) ?? readText(`${ACTIONS}/${name}/action.yaml`);
+    if (source === undefined) return '';
+    try {
+      return (parse(source)?.runs?.steps ?? [])
+        .map(
+          (step) =>
+            `${String(step.uses ?? '')}\n${String(step.run ?? '')}\n` +
+            JSON.stringify(step.env ?? {}),
+        )
+        .join('\n');
+    } catch {
+      return '';
+    }
+  };
   const workflowWrite = (doc) =>
     doc?.permissions === 'write-all' || doc?.permissions?.contents === 'write';
   const signingEnvironment = (job) =>
@@ -2186,7 +2243,11 @@ function checkPrivilegedJobs(workflows) {
         continue;
       }
       const text = stepsOfJob(job)
-        .map((step) => `${String(step.uses ?? '')}\n${String(step.run ?? '')}`)
+        .map(
+          (step) =>
+            `${String(step.uses ?? '')}\n${String(step.run ?? '')}\n` +
+            `${JSON.stringify(step.env ?? {})}\n${localActionText(step.uses)}`,
+        )
         .join('\n');
       check(
         rule,
@@ -2298,6 +2359,19 @@ function checkSecretBoundary(workflows) {
       cleanupStep.run.includes('eas-production.resanitized.env') &&
       cleanupStep.run.includes('eas-production.sanitized.env'),
     `${SMS_WORKFLOW} should always remove the key and both env files`,
+  );
+  const buildOutputs = build?.outputs ?? {};
+  check(
+    rule,
+    typeof buildOutputs.sha256 === 'string' &&
+      buildOutputs.sha256.includes('steps.digest.outputs.sha256'),
+    `${SMS_WORKFLOW} build-apk-sms should publish the built APK digest`,
+  );
+  const digestStep = stepsOfJob(build).find((step) => step.name === 'Record the built APK digest');
+  check(
+    rule,
+    typeof digestStep?.run === 'string' && digestStep.run.includes('sha256sum'),
+    `${SMS_WORKFLOW} build-apk-sms should compute the APK digest after signing`,
   );
   const builderSource = readText(SMS_BUILD_SCRIPT);
   check(
@@ -2650,6 +2724,78 @@ const FIXTURES = [
     },
   },
   {
+    name: 'EAS inside a composite action used by a privileged job',
+    rule: 'secret boundary',
+    message: /must not run the EAS CLI/u,
+    mutate(workflows, actions, sources) {
+      const path = `${ACTIONS}/setup-node/action.yml`;
+      const source = readText(path);
+      if (source === undefined) {
+        throw new Error(`fixture is missing ${path}`);
+      }
+      const mutated = source.replace(
+        '    - name: Install dependencies',
+        '    - name: Sneak the EAS CLI\n      shell: bash\n      run: eas whoami\n\n    - name: Install dependencies',
+      );
+      if (mutated === source) {
+        throw new Error(`fixture did not find the install step in ${path}`);
+      }
+      sources.set(path, mutated);
+    },
+  },
+  {
+    name: 'EAS_BIN in a privileged job environment',
+    rule: 'secret boundary',
+    message: /must not run the EAS CLI/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        "          EXPO_TOKEN: ''\n",
+        "          EXPO_TOKEN: ''\n          EAS_BIN: eas\n",
+      );
+    },
+  },
+  {
+    name: 'unpinned eas-cli outside the pinned action',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: npx --yes eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'SMS APK digest not bound to the build',
+    rule: 'apk-identity',
+    message: /downloaded SMS APK digest/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '          EXPECTED: ${{ needs.build-apk-sms.outputs.sha256 }}\n',
+        '',
+      );
+    },
+  },
+  {
+    name: 'SMS verifier without the tag version',
+    rule: 'apk-identity',
+    message: /tag version/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '            --expected-version-name "$APP_VERSION"\n',
+        '',
+      );
+    },
+  },
+  {
     name: 'missing APK identity verification',
     rule: 'apk-identity',
     message: /verify the APK identity/u,
@@ -2939,6 +3085,7 @@ const MIN_FIXTURES = 32;
  */
 export function runFixtures() {
   easEnvSelfTest();
+  findMatchingUpdateSelfTest();
   verifyApkSelfTest();
   applyUpdatesUrlSelfTest();
   if (FIXTURES.length < MIN_FIXTURES) {

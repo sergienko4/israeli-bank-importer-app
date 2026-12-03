@@ -28,7 +28,14 @@ import { forgetHeldMessages } from './otpStashGate';
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
-jest.mock('./otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
+jest.mock('./otpStashGate', () => ({
+  applyStashGate: jest.fn(),
+  forgetHeldMessages: jest.fn(),
+}));
+jest.mock('./otpChannelStore', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./otpChannelStore'),
+  clearOtpChannel: jest.fn(),
+}));
 
 const mockedGet = jest.mocked(SecureStore.getItemAsync);
 const mockedSet = jest.mocked(SecureStore.setItemAsync);
@@ -73,6 +80,7 @@ function message(id: string, code: string): StashedMessage {
  */
 function pairFor(baseUrl: string, expiresAt: number): Connection {
   return {
+    connectionId: baseUrl,
     baseUrl,
     accessToken: `access-${baseUrl}`,
     refreshToken: `refresh-${baseUrl}`,
@@ -191,6 +199,10 @@ describe('changing the pairing while capture runs (property)', () => {
                 throw error;
               }
             },
+            claim: () => Promise.resolve(true),
+            release: () => Promise.resolve(),
+            isSpent: () => Promise.resolve(false),
+            markSpent: () => Promise.resolve(),
             now: () => NOW,
             remainingMs: () => 60_000,
           };

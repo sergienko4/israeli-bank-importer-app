@@ -80,6 +80,7 @@ describe('turning capture off while it runs (property)', () => {
           });
 
           let stored: Connection = {
+            connectionId: 'pair-1',
             baseUrl: BASE_URL,
             accessToken: 'access-0',
             refreshToken: 'refresh-0',
@@ -104,11 +105,24 @@ describe('turning capture off while it runs (property)', () => {
             ledger: createTokenLedger(),
             pairing: currentPairing,
           });
+          const claims = new Set<string>();
           const capture = (): Promise<string> =>
             autoSubmitFromMessage('Your code is 481920', {
               loadSession: () => loader(),
               getPending: () => later(() => [LIVE]),
               submit: submitWhileAllowed,
+              claim: (connectionId, requestId) => {
+                const key = `${connectionId}:${requestId}`;
+                if (claims.has(key)) return Promise.resolve(false);
+                claims.add(key);
+                return Promise.resolve(true);
+              },
+              release: (connectionId, requestId) => {
+                claims.delete(`${connectionId}:${requestId}`);
+                return Promise.resolve();
+              },
+              isSpent: () => Promise.resolve(false),
+              markSpent: () => Promise.resolve(),
               now: () => NOW,
               remainingMs: () => 60_000,
             }).catch(() => 'threw');

@@ -34,6 +34,7 @@ const mockedSubmit = jest.mocked(submitOtpUnattended);
 const NOW = 1_700_000_000_000;
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 600_000 };
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://a.example.ts.net',
   accessToken: 'access',
   refreshToken: 'refresh',
@@ -113,6 +114,7 @@ describe('a held code sent against its deadline (property)', () => {
             },
           ];
           let acknowledged = false;
+          const claims = new Set<string>();
           mockedSubmit.mockReset();
           mockedSubmit.mockImplementation(() => {
             events.push('sent');
@@ -134,6 +136,18 @@ describe('a held code sent against its deadline (property)', () => {
                 })(),
               getPending: () => Promise.resolve([live]),
               submit: submitWhileAllowed,
+              claim: (connectionId, requestId) => {
+                const key = `${connectionId}:${requestId}`;
+                if (claims.has(key)) return Promise.resolve(false);
+                claims.add(key);
+                return Promise.resolve(true);
+              },
+              release: (connectionId, requestId) => {
+                claims.delete(`${connectionId}:${requestId}`);
+                return Promise.resolve();
+              },
+              isSpent: () => Promise.resolve(false),
+              markSpent: () => Promise.resolve(),
               now: Date.now,
               list: () => Promise.resolve([...held]),
               consume: (id) => {

@@ -6,11 +6,14 @@
  * apart from React so they can be reasoned about — and tested — without a
  * component around them.
  */
+import { randomUUID } from 'expo-crypto';
+
 import { refreshTokens, SessionEndedError } from '../api/appTokens';
 import type { Session } from '../api/importerClient';
 import { answerInTime } from '../api/timedFetch';
 import { authenticateBiometric } from '../lib/biometrics';
-import { forgetHeldMessages } from '../lib/otpStashGate';
+import { clearOtpChannel, markOtpChannelStale } from '../lib/otpChannelStore';
+import { applyStashGate, forgetHeldMessages } from '../lib/otpStashGate';
 import {
   clearConnection,
   type Connection,
@@ -66,7 +69,24 @@ let signIns = 0;
  * @returns The session used to authorize requests.
  */
 export function toSession(connection: Connection): Session {
-  return { baseUrl: connection.baseUrl, token: connection.accessToken };
+  const session = { baseUrl: connection.baseUrl, token: connection.accessToken };
+  return connection.connectionId === undefined || connection.connectionId === ''
+    ? session
+    : { ...session, connectionId: connection.connectionId };
+}
+
+/**
+ * Gives a connection a stable identity, minting one for an older entry.
+ *
+ * The id lets persisted work name the pairing it belongs to without relying on
+ * the in-memory pairing counter, which resets on every process start.
+ * @param connection - The stored or newly issued connection.
+ * @returns The same connection with an id.
+ */
+export function ensureConnectionId(connection: Connection): Connection {
+  return connection.connectionId === undefined || connection.connectionId === ''
+    ? { ...connection, connectionId: randomUUID() }
+    : connection;
 }
 
 /**
@@ -189,12 +209,13 @@ async function renewLatest(hold: HoldLock): Promise<RefreshOutcome> {
  */
 async function renewFrom(current: Connection): Promise<Connection> {
   const tokens = await refreshTokens(current.baseUrl, current.refreshToken);
-  const next: Connection = {
+  const next = ensureConnectionId({
     baseUrl: current.baseUrl,
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,
     expiresAt: tokens.expiresAt,
-  };
+    connectionId: current.connectionId,
+  });
   processLedger.record(current, next);
   try {
     await saveConnection(next);
@@ -204,6 +225,63 @@ async function renewFrom(current: Connection): Promise<Connection> {
     // rather than replaying a token the portal has retired.
   }
   return next;
+}
+
+/**
+ * Loads the stored pairing and gives a legacy entry its stable id.
+ *
+ * Runs under the refresh lock and re-reads, so the foreground and a headless
+ * task cannot mint two different ids for one legacy connection.
+ * @returns The stored connection with an id, or null when unpaired.
+ */
+export async function restoreConnection(): Promise<Connection | null> {
+  return withRefreshLock(async () => {
+    const stored = await readConnection();
+    if (stored.state !== 'paired') {
+      return null;
+    }
+    const connection = ensureConnectionId(stored.connection);
+    if (connection === stored.connection) {
+      return connection;
+    }
+    // Share the minted id with background work before the write, so a failed
+    // write cannot leave the foreground and a headless task using two ids for
+    // one pairing. Until a later launch saves it, the id lives only here.
+    processLedger.record(stored.connection, connection);
+    try {
+      await saveConnection(connection);
+    } catch {
+      // A failed write must not send a signed-in user back to the browser; the
+      // id is used for this run and minted again on the next launch.
+    }
+    // The held messages were captured before the pairing had an id, so they
+    // cannot be attributed to it. Dropping them costs a code the user can type.
+    await forgetHeldMessages();
+    return connection;
+  });
+}
+
+/**
+ * Clears what a replaced or removed pairing left behind, and closes the gate.
+ *
+ * The gate is forced off even when the channel key cannot be deleted: the key
+ * still names the old importer, and a later store read must not re-arm capture
+ * from it. A failed delete also marks the cached channel stale, so an unforced
+ * gate application stays closed until a new channel is published.
+ *
+ * A failed delete is swallowed because the pairing itself has already been
+ * adopted or removed, and reporting it as a failed sign-in would leave the
+ * screen disagreeing with storage.
+ */
+async function clearPairingArtifacts(): Promise<void> {
+  await forgetHeldMessages();
+  try {
+    await clearOtpChannel();
+  } catch {
+    markOtpChannelStale();
+  } finally {
+    await applyStashGate(true);
+  }
 }
 
 /**
@@ -225,10 +303,10 @@ async function renewFrom(current: Connection): Promise<Connection> {
 export async function adoptConnection(connection: Connection): Promise<void> {
   await withRefreshLock(async () => {
     changePairing();
-    await saveConnection(connection);
+    await saveConnection(ensureConnectionId(connection));
     processLedger.forget();
     signIns += 1;
-    await forgetHeldMessages();
+    await clearPairingArtifacts();
   });
 }
 
@@ -250,9 +328,14 @@ export async function dropConnection(pairing?: number): Promise<boolean> {
   return withRefreshLock(async () => {
     if (pairing !== undefined && pairing !== signIns) return false;
     changePairing();
-    await clearConnection();
-    processLedger.forget();
-    await forgetHeldMessages();
+    try {
+      await clearConnection();
+    } finally {
+      // Even a failed delete leaves the pairing unusable, so what it left
+      // behind must not stay armed or on offer.
+      processLedger.forget();
+      await clearPairingArtifacts();
+    }
     return true;
   });
 }

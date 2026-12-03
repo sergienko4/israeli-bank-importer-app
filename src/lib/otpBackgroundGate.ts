@@ -25,7 +25,7 @@ import { withOtpLane } from '../api/writeQueue';
 import { currentPairing } from '../auth/pairingGeneration';
 import { loadOtpAutoRead } from './otpAutoReadStore';
 import { loadOtpAutoSubmit } from './otpAutoSubmitStore';
-import type { CodeSend } from './otpBackgroundSubmit';
+import { type CodeSend, SendClaimedError } from './otpBackgroundSubmit';
 import { SendRefusedError, startIfAllowed } from './otpCaptureSwitch';
 import { loadOtpChannelIsApp } from './otpChannelStore';
 
@@ -85,28 +85,41 @@ export async function loadBackgroundCaptureAllowed(): Promise<boolean> {
  * a foreground submission can hold the lane long enough for the user to change
  * a switch or sign in elsewhere.
  *
+ * The persisted claim is taken here too, through `reserve`, inside the lane and
+ * before the switches are read. A request that already had its automatic send,
+ * or a code that may already have been judged, refuses the send without
+ * touching the claim: it belongs to a send that already started. A refusal
+ * after the claim was taken — the switches, the pairing, or the caller's own
+ * deadline — releases it through `releaseClaim`, even when the caller has
+ * already stopped waiting.
+ *
  * A switch read that fails counts as off. Letting its error through would read
  * as a send whose fate is unknown, and spend a code that never left the device.
  *
  * @param send - The code, the request it answers, the session it goes over,
- *   and the caller's claim on its start.
+ *   the caller's claim on its start, and the persisted claim to take or release.
  * @returns What the importer said.
  * @throws SendRefusedError when the send was refused before it started, so
  *   the caller can tell a code that never left the device from one whose fate
- *   is unknown; or whatever the send itself threw.
+ *   is unknown; {@link SendClaimedError} when the request was already claimed
+ *   or the code may already have been judged; or whatever the send threw.
  */
 export function submitWhileAllowed(send: CodeSend): Promise<SaveResult> {
-  const { session, requestId, code, claim } = send;
+  const { session, requestId, code, claim, reserve, releaseClaim } = send;
   // Take the same lane the foreground prompt uses before reading the switches:
   // a send that waited behind another one must not act on the permission and
   // pairing it observed before the wait.
   return withOtpLane(requestId, async () => {
+    if (!(await reserve())) throw new SendClaimedError();
     const started = await startIfAllowed(
       () => loadBackgroundCaptureAllowed().catch(() => false),
       () => submitOtpUnattended(session, requestId, code),
       () => currentPairing() === session.pairing && claim(),
     );
-    if (started === null) throw new SendRefusedError();
+    if (started === null) {
+      await releaseClaim();
+      throw new SendRefusedError();
+    }
     return started.result;
   });
 }

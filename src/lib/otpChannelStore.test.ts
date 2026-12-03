@@ -8,7 +8,13 @@
 import * as SecureStore from 'expo-secure-store';
 
 import { writeSwitch } from './otpCaptureSwitch';
-import { loadOtpChannelIsApp, saveOtpChannel, StaleChannelOwnerError } from './otpChannelStore';
+import {
+  clearOtpChannel,
+  loadOtpChannelIsApp,
+  markOtpChannelStale,
+  saveOtpChannel,
+  StaleChannelOwnerError,
+} from './otpChannelStore';
 
 jest.mock('expo-secure-store');
 
@@ -27,6 +33,10 @@ function wireSecureStore(): Record<string, string> {
     return Promise.resolve();
   });
   mocked.getItemAsync.mockImplementation((key: string) => Promise.resolve(store[key] ?? null));
+  mocked.deleteItemAsync.mockImplementation((key: string) => {
+    delete store[key];
+    return Promise.resolve();
+  });
   return store;
 }
 
@@ -117,5 +127,38 @@ describe('saveOtpChannel', () => {
     expect(confirmed.mock.invocationCallOrder[0]).toBeLessThan(
       mocked.setItemAsync.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
     );
+  });
+});
+
+describe('markOtpChannelStale', () => {
+  it('refuses to read app from a key whose delete failed', async () => {
+    const store = wireSecureStore();
+    store[KEY] = 'app';
+    markOtpChannelStale();
+
+    await expect(loadOtpChannelIsApp()).resolves.toBe(false);
+    await saveOtpChannel('app');
+  });
+
+  it('publishes app again once the new importer confirms it', async () => {
+    const store = wireSecureStore();
+    store[KEY] = 'app';
+    markOtpChannelStale();
+
+    await saveOtpChannel('app');
+
+    await expect(loadOtpChannelIsApp()).resolves.toBe(true);
+  });
+
+  it('clears the mark when the delete succeeds', async () => {
+    const store = wireSecureStore();
+    store[KEY] = 'app';
+    markOtpChannelStale();
+
+    await clearOtpChannel();
+    // The key is gone, so a later value written here is a fresh publication.
+    store[KEY] = 'app';
+
+    await expect(loadOtpChannelIsApp()).resolves.toBe(true);
   });
 });

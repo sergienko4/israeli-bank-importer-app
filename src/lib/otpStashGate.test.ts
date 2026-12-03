@@ -5,7 +5,12 @@
  * still wants messages held. It reads a flag instead, and this keeps that flag
  * honest.
  */
-import { syncStashGate } from './otpStashGate';
+import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { applyStashGate, syncStashGate } from './otpStashGate';
+import { stash } from './otpStashSource';
+
+jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
+jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn() } }));
 
 function ports(allowed: boolean): {
   isAllowed: jest.Mock<Promise<boolean>, []>;
@@ -57,5 +62,19 @@ describe('syncStashGate', () => {
     });
     await expect(syncStashGate(p)).resolves.toEqual({ allowed: false, pushed: false });
     expect(p.setEnabled).toHaveBeenNthCalledWith(2, false);
+  });
+});
+
+describe('applyStashGate', () => {
+  it('closes the flag without reading the stores when forced off', async () => {
+    // A failed channel clear leaves the old importer's "app" value behind, so
+    // the gate must not ask the stores what they say: they would re-arm it.
+    const mockAllowed = jest.mocked(loadBackgroundCaptureAllowed);
+    const mockSet = jest.mocked(stash.setEnabled);
+    mockAllowed.mockResolvedValue(true);
+
+    await expect(applyStashGate(true)).resolves.toEqual({ allowed: false, pushed: true });
+    expect(mockAllowed).not.toHaveBeenCalled();
+    expect(mockSet).toHaveBeenCalledWith(false);
   });
 });

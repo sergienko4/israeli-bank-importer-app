@@ -20,6 +20,8 @@ const CONNECTION_KEY = 'importer.connection.v2';
 
 /** A saved importer connection. */
 export interface Connection {
+  /** A random id for this pairing; absent on entries written before it existed. */
+  connectionId?: string;
   baseUrl: string;
   accessToken: string;
   refreshToken: string;
@@ -41,6 +43,7 @@ export async function saveConnection(connection: Connection): Promise<void> {
  */
 function isComplete(parsed: Partial<Connection>): parsed is Connection {
   return (
+    (parsed.connectionId === undefined || typeof parsed.connectionId === 'string') &&
     typeof parsed.baseUrl === 'string' &&
     typeof parsed.accessToken === 'string' &&
     typeof parsed.refreshToken === 'string' &&

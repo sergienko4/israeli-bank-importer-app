@@ -10,20 +10,15 @@
  * A submitted code is consumed from every message carrying it, so it cannot be
  * sent again — banks resend, and a leftover copy is a spent answer still on
  * offer. A code whose fate is unknown is treated the same way, because the
- * importer may have taken it. A rejected code is recorded against the request
- * that rejected it, on every copy for the same reason, because retrying a wrong
- * code is how the bank's handful of attempts get spent in a loop. A transient
- * failure is recorded against the request too: the request reached the
- * importer, and an error on the way back does not prove the code was never
- * forwarded. The user can still type the code again.
+ * importer may have taken it. Every HTTP answer — accepted, rejected, or a
+ * transient failure — marks the code spent for the whole connection: the
+ * request reached the importer and may already have been judged, so a later
+ * request must not spend the same code. Only a refusal that proves the request
+ * never started leaves it unspent. The user can still type the code again.
  *
  * Because it is the security control, one acknowledgement that fails may not
- * abandon the copies behind it, and each falls back to the other. What that
- * buys differs by outcome, because the scopes differ: an accepted code is
- * marked spent and leaves circulation entirely, while a rejected one leaves
- * circulation only for the request that rejected it — a later request asks a
- * different question, and a "your request is gone" refusal must not burn a code
- * the bank itself never saw.
+ * abandon the copies behind it, and each falls back to the other: drop the
+ * message, or mark it spent when the drop fails.
  *
  * Message bodies are read here and never persisted or logged by this module.
  */

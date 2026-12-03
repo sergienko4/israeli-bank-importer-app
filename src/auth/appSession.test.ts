@@ -11,6 +11,7 @@
 import { refreshTokens, SESSION_ENDED, SessionEndedError } from '../api/appTokens';
 import { NO_RESPONSE } from '../api/timedFetch';
 import { authenticateBiometric } from '../lib/biometrics';
+import { closeAutoReadWindow } from '../lib/otpAutoReadWindow';
 import { clearOtpChannel, markOtpChannelStale } from '../lib/otpChannelStore';
 import { applyStashGate, forgetHeldMessages } from '../lib/otpStashGate';
 import {
@@ -43,6 +44,7 @@ jest.mock('../api/appTokens', () => ({
 }));
 jest.mock('../lib/biometrics', () => ({ authenticateBiometric: jest.fn() }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'generated-id' }));
+jest.mock('../lib/otpAutoReadWindow', () => ({ closeAutoReadWindow: jest.fn() }));
 jest.mock('../lib/otpStashGate', () => ({
   applyStashGate: jest.fn(),
   forgetHeldMessages: jest.fn(),
@@ -67,6 +69,7 @@ const mockedForgetHeld = forgetHeldMessages as jest.MockedFunction<typeof forget
 const mockedGate = applyStashGate as jest.MockedFunction<typeof applyStashGate>;
 const mockedClearChannel = clearOtpChannel as jest.MockedFunction<typeof clearOtpChannel>;
 const mockedStale = markOtpChannelStale as jest.MockedFunction<typeof markOtpChannelStale>;
+const mockedCloseWindow = closeAutoReadWindow as jest.MockedFunction<typeof closeAutoReadWindow>;
 
 const CONNECTION: Connection = {
   connectionId: 'pair-1',
@@ -313,6 +316,7 @@ describe('adoptConnection and dropConnection', () => {
     expect(mockedClearChannel).toHaveBeenCalledTimes(1);
     expect(mockedStale).not.toHaveBeenCalled();
     expect(mockedGate).toHaveBeenCalledWith(true);
+    expect(mockedCloseWindow).toHaveBeenCalledTimes(1);
   });
 
   it('clears the OTP channel and forces the stash off on disconnect', async () => {
@@ -320,6 +324,7 @@ describe('adoptConnection and dropConnection', () => {
     expect(mockedClearChannel).toHaveBeenCalledTimes(1);
     expect(mockedStale).not.toHaveBeenCalled();
     expect(mockedGate).toHaveBeenCalledWith(true);
+    expect(mockedCloseWindow).toHaveBeenCalledTimes(1);
   });
 
   it('closes the gate even when the channel key cannot be deleted on sign-in', async () => {

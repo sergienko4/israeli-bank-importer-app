@@ -181,6 +181,48 @@ describe('drainStash', () => {
     expect(attempts).toEqual([]);
   });
 
+  it('acknowledges a twin when the send outcome is unknown', async () => {
+    const markSpent = jest.fn();
+    const { ports: p, consumed } = ports({
+      list: () =>
+        Promise.resolve([
+          held({ id: 'msg-1' }),
+          held({ id: 'msg-2', body: 'Code: 481920 (resent)' }),
+        ]),
+      submit: () => Promise.reject(new Error('offline')),
+      markSpent,
+    });
+
+    await expect(drainStash(p)).resolves.toBe('unknown');
+    expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
+    expect(consumed.sort()).toEqual(['msg-1', 'msg-2']);
+  });
+
+  it.each([500, 502, 503, 504, 408, 429])(
+    'acknowledges a twin when the importer answers %i',
+    async (status) => {
+      const markSpent = jest.fn();
+      const {
+        ports: p,
+        attempts,
+        consumed,
+      } = ports({
+        list: () =>
+          Promise.resolve([
+            held({ id: 'msg-1' }),
+            held({ id: 'msg-2', body: 'Code: 481920 (resent)' }),
+          ]),
+        submit: () => Promise.resolve({ ok: false, error: 'later', status }),
+        markSpent,
+      });
+
+      await expect(drainStash(p)).resolves.toBe('failed');
+      expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
+      expect(attempts.map((attempt) => attempt.id).sort()).toEqual(['msg-1', 'msg-2']);
+      expect(consumed).toEqual([]);
+    },
+  );
+
   it('takes the code out of circulation when the send never answers', async () => {
     // Nothing underneath the send enforces a deadline, and an importer that
     // accepts the connection then says nothing must not leave the message on

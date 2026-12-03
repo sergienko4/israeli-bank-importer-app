@@ -18,6 +18,7 @@ import {
 } from './otpBackgroundSubmit';
 import { loadOtpChannelIsApp } from './otpChannelStore';
 import { TASK_BUDGET_MS } from './otpDeadline';
+import { retryUntilAnswered } from './otpRetry';
 import { createSendLedger, type SendLedger, type SendLedgerStorage } from './otpSendLedger';
 import { type StashedMessage } from './otpStash';
 import { drainStash, type StashDrainPorts } from './otpStashDrain';
@@ -256,6 +257,21 @@ describe('one automatic send per request, over the real ledger', () => {
       ),
     ).resolves.toBe('no-pending');
     expect(mockedSubmit).not.toHaveBeenCalled();
+  });
+
+  it('retries a transient failure without a second POST and leaves the code spent', async () => {
+    const ledger = createSendLedger(storage(), () => NOW);
+    mockedSubmit.mockResolvedValueOnce({ ok: false, error: 'gateway', status: 503 });
+
+    const outcome = await retryUntilAnswered({
+      attempt: () => autoSubmitFromMessage('Your code is 111111', ports(ledger)),
+      wait: () => Promise.resolve(),
+      now: () => NOW,
+    });
+
+    expect(outcome).toBe('not-allowed');
+    expect(mockedSubmit).toHaveBeenCalledTimes(1);
+    await expect(ledger.isSpent('pair-1', '111111')).resolves.toBe(true);
   });
 
   it('releases the claim when the send is refused before it starts', async () => {

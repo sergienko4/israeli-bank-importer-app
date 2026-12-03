@@ -350,13 +350,25 @@ class SmsStashConcurrencyTest {
   }
 
   @Test
-  fun `a future PDU timestamp does not evict a real held message`() {
+  fun `ten future entries cannot evict a real arrival`() {
     SmsStash.setEnabled(context, true, PAIRING_ID)
-    SmsStash.put(context, BANK, now - MINUTE_MILLIS, OLD_CODE, now)
+    // A build before the clamp could persist a full stash of future-dated
+    // messages. They are dropped on read, so they cannot fill the cap and
+    // squeeze out the first real message after the upgrade.
+    val legacy =
+      (0 until 10).joinToString(",", "[", "]") { index ->
+        """{"id":"future-$index","body":"$OLD_CODE","sender":"$BANK","receivedAt":${now + 60 * MINUTE_MILLIS + index},"attempted":[],"connectionId":"$PAIRING_ID"}"""
+      }
+    stashPrefs
+      .edit()
+      .putString(ENTRIES_KEY, legacy)
+      .putBoolean("enabled", true)
+      .putString("connectionId", PAIRING_ID)
+      .apply()
 
-    SmsStash.put(context, BANK, now + 60 * MINUTE_MILLIS, NEW_CODE, now)
+    assertTrue(SmsStash.put(context, BANK, now, NEW_CODE, now))
 
-    assertEquals(listOf(OLD_CODE, NEW_CODE), heldBodies())
+    assertEquals(listOf(NEW_CODE), heldBodies())
   }
 
   @Test
@@ -368,7 +380,6 @@ class SmsStashConcurrencyTest {
     assertFalse(held)
     assertEquals(emptyList<String>(), heldBodies())
   }
-
 
   @Test
   fun `a future entry left by an older build is dropped on read`() {

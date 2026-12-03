@@ -68,7 +68,14 @@ function basePackages() {
 function findForeignResolutions(lockfile, base = basePackages()) {
   const offenders = [];
   for (const [path, entry] of Object.entries(lockfile.packages ?? {})) {
-    if (path === '' || entry?.link === true || entry?.inBundle === true) continue;
+    if (path === '') continue;
+    if (entry?.link === true || entry?.inBundle === true) {
+      const baseEntry = base[path];
+      if (baseEntry?.link !== true && baseEntry?.inBundle !== true) {
+        offenders.push({ path, host: entry.link === true ? 'new-link' : 'new-bundled' });
+      }
+      continue;
+    }
     const resolved = entry?.resolved;
     if (resolved === undefined) {
       offenders.push({ path, host: 'missing-resolved' });
@@ -162,6 +169,14 @@ function selfTest() {
   const cases = [
     ['registry', { 'node_modules/a': good }, 0],
     ['existing alias', alias, 0],
+    [
+      'existing link',
+      { 'node_modules/a': { link: true } },
+      0,
+      { 'node_modules/a': { link: true } },
+    ],
+    ['new link', { 'node_modules/a': { link: true } }, 1],
+    ['new bundled entry', { 'node_modules/a': { inBundle: true } }, 1],
     ['new alias', { 'node_modules/@scope/new': { ...good, name: 'a' } }, 1],
     ['git+ssh', { 'node_modules/a': { ...good, resolved: 'git+ssh://git@github.com/x/y.git' } }, 1],
     ['file', { 'node_modules/a': { ...good, resolved: 'file:../a' } }, 1],
@@ -199,8 +214,8 @@ function selfTest() {
     ['sha1 integrity', { 'node_modules/a': { ...good, integrity: 'sha1-x' } }, 1],
     ['missing integrity', { 'node_modules/a': { resolved: good.resolved } }, 1],
   ];
-  for (const [label, packages, expected] of cases) {
-    const found = findForeignResolutions({ packages }, base);
+  for (const [label, packages, expected, caseBase = base] of cases) {
+    const found = findForeignResolutions({ packages }, caseBase);
     if (found.length !== expected) {
       throw new Error(
         `lockfile self-test ${JSON.stringify(label)} found ${found.length}, expected ${expected}`,

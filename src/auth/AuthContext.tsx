@@ -101,16 +101,6 @@ async function registerForPush(
 const PUSH_CHAIN_TIMEOUT_MS = 60_000;
 
 /**
- * Runs one push operation, but never waits forever for it.
- *
- * A hung token fetch or registration must not stop every later release and
- * registration; the operation is left to settle on its own and the chain moves
- * on. The timer is cleared when the operation wins.
- *
- * @param work - The release or registration.
- * @returns Once the work or the bound settles.
- */
-/**
  * A FIFO of push releases and registrations with a generation per enqueue.
  *
  * @returns A function that runs one operation after every earlier one.

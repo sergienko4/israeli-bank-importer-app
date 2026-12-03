@@ -78,6 +78,23 @@ override. Prefer making the test deterministic over raising the budget.
   merges `main` and normally switches auto-merge off, so use it only when a
   human will merge. Never push a human commit: `dependabot-gate` rejects it.
 
+## EAS CLI pin
+
+Every `expo/expo-github-action` step pins `eas-version: 27.11.0`,
+`eas-cache: false`, and `packager: npm`. The release workflows are split so no
+job mixes the EAS CLI with signing secrets or `contents: write`: `prepare` and
+`verify-update` run EAS read-only, `build` and `publish` run no EAS.
+`check:release` fails on `latest`, a range, a cache hit, a missing packager, or
+an `eas` command in a job that holds release write authority, the signing
+environment, or signing secrets. The EAS env is sanitized in prepare and
+re-sanitized in build; the signer loads only `eas-production.resanitized.env`.
+
+`eas-cli` is not a dependency, so Dependabot does not manage this pin and a
+change to it must not be auto-merged. The exact version has no committed
+lockfile; its transitive tree resolves at install time. Owner: the maintainer.
+Lift: evaluate a new release, bump every workflow, run `npm run check:release`,
+and land the change as one reviewed commit.
+
 ## CI ownership
 
 Every job runs in GitHub Actions. Each job has exactly one owner — do not add a

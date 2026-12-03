@@ -12,8 +12,12 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+
+/** The EAS binary; the release jobs set EAS_BIN to the pinned CLI. */
+const EAS_BIN = process.env.EAS_BIN;
 
 /** The largest page the EAS CLI accepts. */
 const PAGE_SIZE = 50;
@@ -143,7 +147,10 @@ export function findMatchingUpdate(identity, clients) {
  * @returns {unknown} The decoded JSON response.
  */
 function runEasJson(arguments_) {
-  const output = execFileSync('eas', arguments_, {
+  if (EAS_BIN === undefined || EAS_BIN === '') {
+    throw new Error('EAS_BIN is not set');
+  }
+  const output = execFileSync(EAS_BIN, arguments_, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -252,7 +259,18 @@ function main() {
 }
 
 const entry = process.argv[1];
-if (entry !== undefined && import.meta.url === pathToFileURL(resolve(entry)).href) {
+const isMain = (() => {
+  if (entry === undefined) {
+    return false;
+  }
+  try {
+    return realpathSync(resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
   try {
     main();
   } catch (error) {

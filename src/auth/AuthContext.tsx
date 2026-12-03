@@ -242,7 +242,10 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       enqueuePush(async (isCurrent) => {
         if (old) await releasePushToken(old, isCurrent);
         if (!isCurrent() || currentPairing() !== pairingNow) return;
-        await registerForPush(toSession(next), isCurrent);
+        await registerForPush(
+          toSession(next),
+          () => isCurrent() && currentPairing() === pairingNow,
+        );
       });
     },
     [connection, enqueuePush],

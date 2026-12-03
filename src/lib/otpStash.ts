@@ -69,17 +69,23 @@ export interface StashedCode {
 }
 
 /**
- * Discards held messages that have aged out.
+ * Discards held messages that have aged out or are dated in the future.
+ *
+ * The timestamp comes from the network, so a future value would otherwise stay
+ * live until the device clock caught up. The native stash drops the same
+ * entries; this check keeps the JS-only release from selecting one first.
  *
  * @param entries - Everything currently held.
  * @param now - Current time in epoch milliseconds.
- * @returns Only those still inside {@link STASH_TTL_MS}.
+ * @returns Only those dated at or before now and inside {@link STASH_TTL_MS}.
  */
 export function liveStashEntries(
   entries: readonly StashedMessage[],
   now: number,
 ): StashedMessage[] {
-  return entries.filter((entry) => now - entry.receivedAt < STASH_TTL_MS);
+  return entries.filter(
+    (entry) => entry.receivedAt <= now && now - entry.receivedAt < STASH_TTL_MS,
+  );
 }
 
 /**

@@ -40,6 +40,11 @@ const MIRROR_PREFIX = /^https:\/\/[^/]+\/\S*?\/npm\/registry\//;
 
 /**
  * The base lockfile's package names, used to allow an existing alias.
+ *
+ * In a pull-request merge checkout HEAD already contains the lockfile under
+ * test, so the base-relative rules are inert there. They bite in the SDK
+ * refresh verify job, which applies the two-file patch to the base commit.
+ *
  * @returns The base `packages` object, or an empty one outside a repository.
  */
 function basePackages() {
@@ -107,8 +112,10 @@ function findForeignResolutions(lockfile, base = basePackages()) {
       continue;
     }
     const name = aliasAllowed ? entry.name : pathName;
-    if (!url.pathname.slice(1).startsWith(`${name}/`)) {
-      offenders.push({ path, host: 'name-mismatch' });
+    const shortName = name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : name;
+    const expected = `${name}/-/${shortName}-${String(entry.version)}.tgz`;
+    if (typeof entry.version !== 'string' || url.pathname.slice(1) !== expected) {
+      offenders.push({ path, host: 'version-mismatch' });
     }
     if (typeof entry.integrity !== 'string' || !entry.integrity.startsWith('sha512-')) {
       offenders.push({ path, host: 'missing-integrity' });
@@ -160,6 +167,7 @@ function report(offenders) {
 function selfTest() {
   const base = { 'node_modules/@scope/alias': { name: 'a' } };
   const good = {
+    version: '1.0.0',
     resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz',
     integrity: 'sha512-x',
   };
@@ -212,7 +220,11 @@ function selfTest() {
     ],
     ['missing resolved', { 'node_modules/a': { integrity: 'sha512-x' } }, 1],
     ['sha1 integrity', { 'node_modules/a': { ...good, integrity: 'sha1-x' } }, 1],
-    ['missing integrity', { 'node_modules/a': { resolved: good.resolved } }, 1],
+    [
+      'missing integrity',
+      { 'node_modules/a': { version: good.version, resolved: good.resolved } },
+      1,
+    ],
   ];
   for (const [label, packages, expected, caseBase = base] of cases) {
     const found = findForeignResolutions({ packages }, caseBase);

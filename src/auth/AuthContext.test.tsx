@@ -172,6 +172,34 @@ describe('push registration lifecycle', () => {
     expect(mockedUnregister).toHaveBeenCalledTimes(1);
   });
 
+  it('does not register a connect that was disconnected during its token fetch', async () => {
+    mockedRestore.mockResolvedValue(null);
+    let resolveToken: (token: string) => void = () => undefined;
+    mockedPushToken.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveToken = resolve;
+        }),
+    );
+
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('disconnected');
+    await fireEvent.press(screen.getByText('connect'));
+    await screen.findByText('connected');
+    await fireEvent.press(screen.getByText('disconnect'));
+    await screen.findByText('disconnected');
+
+    resolveToken('ExponentPushToken[device]');
+    await waitFor(() => {
+      expect(mockedUnregister).toHaveBeenCalledTimes(1);
+    });
+    expect(mockedRegister).not.toHaveBeenCalled();
+  });
+
   it('still releases the old pairing when a connect lands while its token is pending', async () => {
     let resolveToken: (token: string) => void = () => undefined;
     mockedPushToken.mockImplementationOnce(

@@ -39,6 +39,10 @@ describe('liveStashEntries', () => {
     expect(liveStashEntries([entry({ receivedAt: NOW - STASH_TTL_MS - 1 })], NOW)).toHaveLength(0);
   });
 
+  it('drops an entry dated in the future', () => {
+    expect(liveStashEntries([entry({ receivedAt: NOW + 1 })], NOW)).toHaveLength(0);
+  });
+
   it('returns nothing for an empty stash', () => {
     expect(liveStashEntries([], NOW)).toEqual([]);
   });

@@ -917,13 +917,6 @@ function checkReleaseNamespace(workflows) {
 }
 
 /**
- * Asserts the SDK refresh split: a read-only refresh, a base-commit check and a
- * node-free two-file push.
- *
- * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
- * @returns {void}
- */
-/**
  * Asserts no privileged job restores or saves the npm cache.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
@@ -968,6 +961,16 @@ function checkPrivilegedCache(workflows) {
     setup.includes('package-manager-cache'),
     "the composite must also disable setup-node's package-manager cache",
   );
+  for (const [jobName, job] of jobsOf(workflows.get(REFRESH_WORKFLOW)?.doc)) {
+    for (const step of job.steps ?? []) {
+      if (typeof step.uses !== 'string' || !step.uses.startsWith('actions/setup-node@')) continue;
+      check(
+        rule,
+        step.with?.cache === undefined && step.with?.['package-manager-cache'] === false,
+        `the refresh setup-node must not restore or save a cache in ${jobName}`,
+      );
+    }
+  }
 }
 
 /**
@@ -3357,6 +3360,19 @@ const FIXTURES = [
     message: /disable the npm cache/u,
     mutate(workflows) {
       replaceInWorkflow(workflows, STANDARD_WORKFLOW, "          cache: 'false'\n", '');
+    },
+  },
+  {
+    name: 'refresh setup-node keeps the package-manager cache',
+    rule: 'privileged cache',
+    message: /refresh setup-node/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          package-manager-cache: false\n',
+        '',
+      );
     },
   },
   {

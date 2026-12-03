@@ -57,8 +57,10 @@ jobs:
         with:
           # Matches the `engines.node` floor declared in package.json. No cache:
           # this job runs unreviewed dependency code and must not seed the
-          # shared npm cache.
+          # shared npm cache. package-manager-cache is off explicitly because
+          # package.json has no packageManager field to state it.
           node-version: '22'
+          package-manager-cache: false
       - name: Pin the public registry
         run: echo 'NPM_CONFIG_REGISTRY=https://registry.npmjs.org/' >> "$GITHUB_ENV"
       - name: Install the lockfile

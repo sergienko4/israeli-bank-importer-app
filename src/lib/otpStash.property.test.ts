@@ -34,7 +34,9 @@ describe('selectStashedCode properties', () => {
   it('is total: no stash makes it throw', () => {
     fc.assert(
       fc.property(stashArb, (entries) => {
-        expect(() => selectStashedCode(entries, REQUEST_ID, NOW)).not.toThrow();
+        expect(() =>
+          selectStashedCode(entries, { requestId: REQUEST_ID, now: NOW, connectionId: 'pair-1' }),
+        ).not.toThrow();
       }),
     );
   });
@@ -42,7 +44,11 @@ describe('selectStashedCode properties', () => {
   it('only ever returns a message that was in the stash', () => {
     fc.assert(
       fc.property(stashArb, (entries) => {
-        const found = selectStashedCode(entries, REQUEST_ID, NOW);
+        const found = selectStashedCode(entries, {
+          requestId: REQUEST_ID,
+          now: NOW,
+          connectionId: 'pair-1',
+        });
         if (found !== null) {
           expect(entries).toContain(found.entry);
         }
@@ -53,7 +59,11 @@ describe('selectStashedCode properties', () => {
   it('returns exactly the code its own message parses to', () => {
     fc.assert(
       fc.property(stashArb, (entries) => {
-        const found = selectStashedCode(entries, REQUEST_ID, NOW);
+        const found = selectStashedCode(entries, {
+          requestId: REQUEST_ID,
+          now: NOW,
+          connectionId: 'pair-1',
+        });
         if (found !== null) {
           expect(extractOtpCode(found.entry.body)).toBe(found.code);
         }
@@ -64,7 +74,11 @@ describe('selectStashedCode properties', () => {
   it('never returns a message already attempted against this request', () => {
     fc.assert(
       fc.property(stashArb, (entries) => {
-        const found = selectStashedCode(entries, REQUEST_ID, NOW);
+        const found = selectStashedCode(entries, {
+          requestId: REQUEST_ID,
+          now: NOW,
+          connectionId: 'pair-1',
+        });
         if (found !== null) {
           expect(found.entry.attempted).not.toContain(REQUEST_ID);
         }
@@ -77,7 +91,11 @@ describe('selectStashedCode properties', () => {
   it('never returns a message whose code has already been spent', () => {
     fc.assert(
       fc.property(stashArb, (entries) => {
-        const found = selectStashedCode(entries, REQUEST_ID, NOW);
+        const found = selectStashedCode(entries, {
+          requestId: REQUEST_ID,
+          now: NOW,
+          connectionId: 'pair-1',
+        });
         if (found !== null) {
           expect(found.entry.attempted).not.toContain(STASH_SPENT);
         }
@@ -88,7 +106,11 @@ describe('selectStashedCode properties', () => {
   it('never returns a message that has aged out', () => {
     fc.assert(
       fc.property(stashArb, (entries) => {
-        const found = selectStashedCode(entries, REQUEST_ID, NOW);
+        const found = selectStashedCode(entries, {
+          requestId: REQUEST_ID,
+          now: NOW,
+          connectionId: 'pair-1',
+        });
         if (found !== null) {
           expect(NOW - found.entry.receivedAt).toBeLessThan(STASH_TTL_MS);
         }
@@ -99,7 +121,11 @@ describe('selectStashedCode properties', () => {
   it('never invents a code the stash does not literally contain', () => {
     fc.assert(
       fc.property(stashArb, (entries) => {
-        const found = selectStashedCode(entries, REQUEST_ID, NOW);
+        const found = selectStashedCode(entries, {
+          requestId: REQUEST_ID,
+          now: NOW,
+          connectionId: 'pair-1',
+        });
         if (found !== null) {
           expect(found.entry.body).toContain(found.code);
         }

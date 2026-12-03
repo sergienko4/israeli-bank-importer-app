@@ -34,6 +34,7 @@ function ports(overrides: Partial<BackgroundSubmitPorts> = {}) {
   const base: BackgroundSubmitPorts = {
     loadSession: () => Promise.resolve(SESSION),
     getPending: () => Promise.resolve([LIVE]),
+    capturedConnectionId: 'pair-1',
     submit: ({ requestId, code, claim, reserve, releaseClaim }) =>
       reserve().then((reserved) => {
         if (!reserved) return Promise.reject(new SendClaimedError());
@@ -85,6 +86,20 @@ describe('the claim on a send start', () => {
 });
 
 describe('autoSubmitFromMessage', () => {
+  it('refuses a body captured under another pairing', async () => {
+    const { ports: p, submitted } = ports({ capturedConnectionId: 'pair-2' });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(submitted).toEqual([]);
+  });
+
+  it('refuses a body with no captured pairing', async () => {
+    const { ports: p, submitted } = ports({ capturedConnectionId: '' });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(submitted).toEqual([]);
+  });
+
   it('submits the code against the pending request', async () => {
     const { ports: p, submitted } = ports();
 

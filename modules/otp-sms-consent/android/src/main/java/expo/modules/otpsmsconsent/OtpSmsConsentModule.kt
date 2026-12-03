@@ -59,8 +59,8 @@ class OtpSmsConsentModule : Module() {
     // The auto-read window. Separate from the consent window above: this one
     // gates a manifest receiver that runs whether or not the app is open, so it
     // has to outlive this module and is kept on disk rather than in memory.
-    Function("openAutoReadWindow") { expiresAtMillis: Double ->
-      SmsExpectation.open(requireContext(), expiresAtMillis.toLong())
+    Function("openAutoReadWindow") { expiresAtMillis: Double, connectionId: String ->
+      SmsExpectation.open(requireContext(), expiresAtMillis.toLong(), connectionId)
     }
 
     Function("closeAutoReadWindow") {
@@ -78,6 +78,7 @@ class OtpSmsConsentModule : Module() {
           sender = entry.sender,
           receivedAt = entry.receivedAt.toDouble(),
           attempted = entry.attempted,
+          connectionId = entry.connectionId,
         )
       }
     }
@@ -101,9 +102,9 @@ class OtpSmsConsentModule : Module() {
     // is a deadline on disk that can outlive the decision by up to ten minutes.
     // Leaving it open would keep messages flowing to JavaScript after the user
     // said no; closing both in one call means neither path survives the other.
-    Function("setStashEnabled") { enabled: Boolean ->
+    Function("setStashEnabled") { enabled: Boolean, connectionId: String ->
       val context = requireContext()
-      SmsStash.setEnabled(context, enabled)
+      SmsStash.setEnabled(context, enabled, connectionId)
       if (!enabled) SmsExpectation.close(context)
     }
 
@@ -196,6 +197,7 @@ class StashedMessageRecord(
   @Field val sender: String = "",
   @Field val receivedAt: Double = 0.0,
   @Field val attempted: List<String> = emptyList(),
+  @Field val connectionId: String = "",
 ) : Record
 
 /** Turns a play-services candidate broadcast into a consent request. */

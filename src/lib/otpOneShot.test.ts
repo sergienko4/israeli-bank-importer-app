@@ -23,6 +23,10 @@ import { createSendLedger, type SendLedger, type SendLedgerStorage } from './otp
 import { type StashedMessage } from './otpStash';
 import { drainStash, type StashDrainPorts } from './otpStashDrain';
 
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn().mockResolvedValue(true),
+  isAutoReadBuild: () => true,
+}));
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./otpAutoReadStore', () => ({ loadOtpAutoRead: jest.fn() }));
 jest.mock('./otpAutoSubmitStore', () => ({ loadOtpAutoSubmit: jest.fn() }));
@@ -91,6 +95,7 @@ function ports(
     loadSession: () => Promise.resolve(SESSION),
     getPending: () => Promise.resolve([REQUEST]),
     submit: submitWhileAllowed,
+    capturedConnectionId: SESSION.connectionId ?? '',
     claim: ledger.claim,
     release: ledger.release,
     isSpent: ledger.isSpent,
@@ -113,6 +118,7 @@ function held(code: string): StashedMessage {
     sender: 'BANK',
     receivedAt: NOW - 1000,
     attempted: [],
+    connectionId: 'pair-1',
   };
 }
 

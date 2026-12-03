@@ -265,6 +265,7 @@ describe('restoreConnection', () => {
     });
     expect(mockedSave).toHaveBeenCalledWith({ ...legacy, connectionId: 'generated-id' });
     expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
+    expect(mockedGate).toHaveBeenCalled();
   });
 
   it('mints one id for two restore calls that start together', async () => {

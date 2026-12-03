@@ -109,6 +109,15 @@ export interface BackgroundSubmitPorts {
   readonly submit: (send: CodeSend) => Promise<SaveResult>;
   /** The current time, injected so expiry is testable. */
   readonly now: () => number;
+  /**
+   * The pairing the message was captured under.
+   *
+   * A body handed over by the native window names its pairing; a body captured
+   * without one is refused rather than sent to whoever is paired now. The
+   * headless caller therefore always passes a string, using `''` when the wake
+   * carried no id.
+   */
+  readonly capturedConnectionId: string;
   /** Claims the one automatic send for a request; optional for pure tests. */
   readonly claim?: (connectionId: string, requestId: string, expiresAt: number) => Promise<boolean>;
   /** Releases a claim after a send that never started. */
@@ -253,10 +262,15 @@ export async function autoSubmitFromMessage(
  */
 async function intendedRequest(
   ports: BackgroundSubmitPorts,
-): Promise<Target | 'no-session' | 'no-pending' | 'failed'> {
+): Promise<Target | 'no-session' | 'no-pending' | 'failed' | 'not-allowed'> {
   try {
     const session = await ports.loadSession();
     if (session === null) return 'no-session';
+    if (ports.capturedConnectionId === '' || ports.capturedConnectionId !== session.connectionId) {
+      // The body was captured for a pairing this device has left. Sending it
+      // over the current session would answer a request it never belonged to.
+      return 'not-allowed';
+    }
 
     const expectation = pickExpectation(await ports.getPending(session), ports.now());
     if (expectation === null) return 'no-pending';

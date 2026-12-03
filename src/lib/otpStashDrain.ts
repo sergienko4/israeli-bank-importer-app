@@ -48,7 +48,7 @@ import {
  * Extends the background submit ports with the three stash operations, so both
  * paths agree on how a session is loaded and a code is sent.
  */
-export interface StashDrainPorts extends BackgroundSubmitPorts {
+export interface StashDrainPorts extends Omit<BackgroundSubmitPorts, 'capturedConnectionId'> {
   /** Every message currently held, expired ones included. */
   readonly list: () => Promise<StashedMessage[]>;
   /** Drops a message for good, once its code has been accepted. */
@@ -118,14 +118,16 @@ export async function drainStash(ports: StashDrainPorts): Promise<StashDrainOutc
     // forgot every code held for the pairing it replaced. A code from the first
     // read would go to the new pairing's importer.
     const live = liveStashEntries(await ports.list(), ports.now());
-    if (live.length === 0) return 'empty';
+    const connectionId = session.connectionId ?? '';
+    const owned = live.filter((entry) => entry.connectionId === connectionId);
+    if (owned.length === 0) return 'empty';
 
     const expectation = pickExpectation(await ports.getPending(session), ports.now());
     if (expectation === null) return 'no-pending';
 
     // A spent copy that survived in the stash must not make a fresh code look
     // ambiguous: it cannot be sent again, so it is not a competing answer.
-    const selectable = await withoutSpent(ports, session.connectionId ?? '', live);
+    const selectable = await withoutSpent(ports, connectionId, owned);
     const choice = eligibleChoice({ ports, live: selectable, expectation, session });
     return choice === null ? 'ambiguous' : await spendChoice(ports, choice);
   } catch {
@@ -197,15 +199,20 @@ interface EligibleChoiceInput {
  * @returns The choice, or null when no code qualifies.
  */
 function eligibleChoice({ ports, live, expectation, session }: EligibleChoiceInput): Choice | null {
-  const found = selectStashedCode(live, expectation.requestId, ports.now());
+  const connectionId = session.connectionId ?? '';
+  const found = selectStashedCode(live, {
+    requestId: expectation.requestId,
+    now: ports.now(),
+    connectionId,
+  });
   if (found === null) return null;
   return {
     session,
-    connectionId: session.connectionId ?? '',
+    connectionId,
     requestId: expectation.requestId,
     expiresAt: expectation.expiresAt,
     code: found.code,
-    copies: stashedCopiesOf(live, found.code, ports.now()),
+    copies: stashedCopiesOf(live, { code: found.code, now: ports.now(), connectionId }),
   };
 }
 
@@ -250,7 +257,7 @@ async function spendChoice(ports: StashDrainPorts, choice: Choice): Promise<Stas
   if (result === 'claimed') return 'ambiguous';
   if (result === 'abandoned') return 'superseded';
   if (result === 'not-allowed') return 'not-allowed';
-  const copiesNow = await freshCopies(ports, code, copies);
+  const copiesNow = await freshCopies(ports, { code, snapshot: copies, connectionId });
   return settle(ports, choice, { result, copies: copiesNow });
 }
 
@@ -424,19 +431,25 @@ async function settle(
  * request was in flight is acknowledged too.
  *
  * @param ports - The injected outside world.
- * @param code - The submitted code.
- * @param snapshot - The pre-send copies, used when the re-read fails.
+ * @param query - The submitted code, the pre-send copies, and the pairing.
  * @returns Every live copy of the code known now.
  */
 async function freshCopies(
   ports: StashDrainPorts,
-  code: string,
-  snapshot: readonly StashedMessage[],
+  query: {
+    readonly code: string;
+    readonly snapshot: readonly StashedMessage[];
+    readonly connectionId: string;
+  },
 ): Promise<readonly StashedMessage[]> {
   try {
-    return stashedCopiesOf(liveStashEntries(await ports.list(), ports.now()), code, ports.now());
+    return stashedCopiesOf(liveStashEntries(await ports.list(), ports.now()), {
+      code: query.code,
+      now: ports.now(),
+      connectionId: query.connectionId,
+    });
   } catch {
-    return snapshot;
+    return query.snapshot;
   }
 }
 

@@ -29,8 +29,11 @@ export interface PushWakePorts {
   readonly loadSession: () => Promise<Session | null>;
   /** The importer's current outstanding one-time-code requests. */
   readonly getPending: (session: Session) => Promise<PendingOtpRequest[]>;
-  /** Writes the window the native receiver reads. */
-  readonly syncWindow: (pending: readonly PendingOtpRequest[]) => Promise<void>;
+  /** Writes the window, and the pairing it may answer for, where the receiver reads it. */
+  readonly syncWindow: (
+    pending: readonly PendingOtpRequest[],
+    connectionId: string,
+  ) => Promise<void>;
   /** The current time, injected so expiry is testable. */
   readonly now: () => number;
 }
@@ -53,11 +56,11 @@ export async function wakeAutoReadWindow(ports: PushWakePorts): Promise<PushWake
   try {
     const session = await ports.loadSession();
     if (session === null) {
-      await ports.syncWindow([]);
+      await ports.syncWindow([], '');
       return 'no-session';
     }
     const pending = await ports.getPending(session);
-    await ports.syncWindow(pending);
+    await ports.syncWindow(pending, session.connectionId ?? '');
     return autoReadWindowDeadline(pending, ports.now()) === null
       ? 'nothing-pending'
       : 'window-open';

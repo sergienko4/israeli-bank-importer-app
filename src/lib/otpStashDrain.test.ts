@@ -39,6 +39,7 @@ function held(over: Partial<StashedMessage> = {}): StashedMessage {
     sender: '+972500000000',
     receivedAt: NOW - 1000,
     attempted: [],
+    connectionId: 'pair-1',
     ...over,
   };
 }

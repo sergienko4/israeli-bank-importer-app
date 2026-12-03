@@ -258,6 +258,9 @@ export async function restoreConnection(): Promise<Connection | null> {
     // The held messages were captured before the pairing had an id, so they
     // cannot be attributed to it. Dropping them costs a code the user can type.
     await forgetHeldMessages();
+    // Re-open holding now that the pairing has an id; startup ran before the
+    // mint and could only leave the native flag closed.
+    await applyStashGate();
     return connection;
   });
 }

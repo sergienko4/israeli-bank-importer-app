@@ -12,7 +12,7 @@ import { type Connection, loadConnection } from '../auth/connectionStore';
 import { currentPairing } from '../auth/pairingGeneration';
 import { withRefreshLock } from '../auth/refreshLock';
 import { createTokenLedger, processLedger } from '../auth/tokenLedger';
-import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { captureSendAllowed } from './otpBackgroundGate';
 import {
   createUnattendedSession,
   loadUnattendedSession,
@@ -34,15 +34,16 @@ jest.mock('../auth/connectionStore', () => ({
   loadConnection: jest.fn(),
   saveConnection: jest.fn(),
 }));
-jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
+jest.mock('./otpBackgroundGate', () => ({
+  captureSendAllowed: jest.fn(),
+  loadBackgroundCaptureAllowed: jest.fn(),
+}));
 jest.mock('./otpStashGate', () => ({ applyStashGate: jest.fn(), forgetHeldMessages: jest.fn() }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'minted-id' }));
 
 const mockedRefresh = refreshTokens as jest.MockedFunction<typeof refreshTokens>;
 const mockedLoad = loadConnection as jest.MockedFunction<typeof loadConnection>;
-const mockedAllowed = loadBackgroundCaptureAllowed as jest.MockedFunction<
-  typeof loadBackgroundCaptureAllowed
->;
+const mockedAllowed = captureSendAllowed as jest.MockedFunction<typeof captureSendAllowed>;
 
 const NOW = 1_700_000_000_000;
 const BASE_URL = 'https://importer.example.ts.net';

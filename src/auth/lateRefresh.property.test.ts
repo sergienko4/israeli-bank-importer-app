@@ -14,14 +14,17 @@ import * as fc from 'fast-check';
 
 import { NO_RESPONSE } from '../api/timedFetch';
 import { authenticateBiometric } from '../lib/biometrics';
-import { loadBackgroundCaptureAllowed } from '../lib/otpBackgroundGate';
+import { captureSendAllowed } from '../lib/otpBackgroundGate';
 import { loadUnattendedSession } from '../lib/otpBackgroundSession';
 import { refreshConnection } from './appSession';
 import { type Connection, loadConnection, readConnection, saveConnection } from './connectionStore';
 import { processLedger } from './tokenLedger';
 
 jest.mock('../lib/biometrics', () => ({ authenticateBiometric: jest.fn() }));
-jest.mock('../lib/otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
+jest.mock('../lib/otpBackgroundGate', () => ({
+  captureSendAllowed: jest.fn(),
+  loadBackgroundCaptureAllowed: jest.fn(),
+}));
 jest.mock('./connectionStore', () => ({
   clearConnection: jest.fn(),
   loadConnection: jest.fn(),
@@ -30,9 +33,7 @@ jest.mock('./connectionStore', () => ({
 }));
 
 const mockedUnlock = authenticateBiometric as jest.MockedFunction<typeof authenticateBiometric>;
-const mockedAllowed = loadBackgroundCaptureAllowed as jest.MockedFunction<
-  typeof loadBackgroundCaptureAllowed
->;
+const mockedAllowed = captureSendAllowed as jest.MockedFunction<typeof captureSendAllowed>;
 const mockedLoad = loadConnection as jest.MockedFunction<typeof loadConnection>;
 const mockedRead = readConnection as jest.MockedFunction<typeof readConnection>;
 const mockedSave = saveConnection as jest.MockedFunction<typeof saveConnection>;

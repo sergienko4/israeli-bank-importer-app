@@ -17,11 +17,15 @@ import { currentPairing } from '../auth/pairingGeneration';
 import { createTokenLedger } from '../auth/tokenLedger';
 import { saveOtpAutoRead } from './otpAutoReadStore';
 import { saveOtpAutoSubmit } from './otpAutoSubmitStore';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import { captureSendAllowed, submitWhileAllowed } from './otpBackgroundGate';
 import { createUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage } from './otpBackgroundSubmit';
 import { saveOtpChannel } from './otpChannelStore';
 
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn().mockResolvedValue(true),
+  isAutoReadBuild: () => true,
+}));
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 
@@ -87,7 +91,7 @@ describe('turning capture off while it runs (property)', () => {
             expiresAt: expired ? NOW - 1 : NOW + TOKEN_TTL,
           };
           const loader = createUnattendedSession({
-            allowed: loadBackgroundCaptureAllowed,
+            allowed: captureSendAllowed,
             load: () => later(() => stored),
             save: (next) =>
               later(() => {
@@ -111,6 +115,7 @@ describe('turning capture off while it runs (property)', () => {
               loadSession: () => loader(),
               getPending: () => later(() => [LIVE]),
               submit: submitWhileAllowed,
+              capturedConnectionId: 'pair-1',
               claim: (connectionId, requestId) => {
                 const key = `${connectionId}:${requestId}`;
                 if (claims.has(key)) return Promise.resolve(false);

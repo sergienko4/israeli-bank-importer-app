@@ -3,7 +3,11 @@
  * which messages it acts on, and which it ignores.
  */
 import { withRefreshLock } from '../auth/refreshLock';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import {
+  loadBackgroundCaptureAllowed,
+  revokeCapture,
+  submitWhileAllowed,
+} from './otpBackgroundGate';
 import { loadUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage } from './otpBackgroundSubmit';
 import { RENEWAL_GRACE_MS, TASK_BUDGET_MS } from './otpDeadline';
@@ -13,6 +17,7 @@ import { drainHeldMessages } from './otpStashRunner';
 
 jest.mock('./otpBackgroundGate', () => ({
   loadBackgroundCaptureAllowed: jest.fn(),
+  revokeCapture: jest.fn(),
   submitWhileAllowed: jest.fn(),
 }));
 jest.mock('./otpBackgroundSession', () => ({ loadUnattendedSession: jest.fn() }));
@@ -23,6 +28,7 @@ const mockAllowed = jest.mocked(loadBackgroundCaptureAllowed);
 const mockSubmit = jest.mocked(autoSubmitFromMessage);
 const mockDrain = jest.mocked(drainHeldMessages);
 const mockLoadSession = jest.mocked(loadUnattendedSession);
+const mockRevoke = jest.mocked(revokeCapture);
 
 /**
  * Holds the refresh lock the way a renewal whose reply is late does.
@@ -49,7 +55,7 @@ async function lateRenewal(): Promise<() => void> {
 describe('runOtpSmsTask', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockAllowed.mockResolvedValue(true);
+    mockAllowed.mockResolvedValue('allowed');
     mockSubmit.mockResolvedValue('submitted');
     mockDrain.mockResolvedValue('empty');
   });
@@ -70,9 +76,37 @@ describe('runOtpSmsTask', () => {
   });
 
   it('reads nothing at all once the user has turned a switch off', async () => {
-    mockAllowed.mockResolvedValue(false);
+    mockAllowed.mockResolvedValue('unknown');
     await runOtpSmsTask({});
     expect(mockDrain).not.toHaveBeenCalled();
+  });
+
+  it('repairs a revoked grant and sends nothing', async () => {
+    mockAllowed.mockResolvedValue('revoked');
+
+    await runOtpSmsTask({ body: 'Your code is 123456', connectionId: 'pair-1' });
+
+    expect(mockRevoke).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).not.toHaveBeenCalled();
+    expect(mockDrain).not.toHaveBeenCalled();
+  });
+
+  it('forwards the wake pairing to the direct submit', async () => {
+    await runOtpSmsTask({ body: 'Your code is 123456', connectionId: 'pair-7' });
+
+    expect(mockSubmit).toHaveBeenCalledWith(
+      'Your code is 123456',
+      expect.objectContaining({ capturedConnectionId: 'pair-7' }),
+    );
+  });
+
+  it('forwards a missing wake pairing as empty, which the gate refuses', async () => {
+    await runOtpSmsTask({ body: 'Your code is 123456' });
+
+    expect(mockSubmit).toHaveBeenCalledWith(
+      'Your code is 123456',
+      expect.objectContaining({ capturedConnectionId: '' }),
+    );
   });
 
   it('submits when the user has enabled both switches', async () => {
@@ -93,7 +127,7 @@ describe('runOtpSmsTask', () => {
   it('reads no message once the user has turned a switch off', async () => {
     // The open window is a deadline on disk that outlives the process, so one
     // opened before the user changed their mind must not still submit a code.
-    mockAllowed.mockResolvedValue(false);
+    mockAllowed.mockResolvedValue('unknown');
     await runOtpSmsTask({ body: 'Your code is 123456' });
     expect(mockSubmit).not.toHaveBeenCalled();
   });
@@ -149,7 +183,7 @@ describe('runOtpSmsTask', () => {
   });
 
   it('leaves held messages alone once a switch is off', async () => {
-    mockAllowed.mockResolvedValue(false);
+    mockAllowed.mockResolvedValue('unknown');
     await runOtpSmsTask({ body: 'Your code is 123456' });
     expect(mockDrain).not.toHaveBeenCalled();
   });

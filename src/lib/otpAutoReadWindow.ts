@@ -13,7 +13,8 @@
  */
 import OtpSmsConsentModule from '../../modules/otp-sms-consent/src/OtpSmsConsentModule';
 import type { PendingOtpRequest } from '../api/otp';
-import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { loadConnection } from '../auth/connectionStore';
+import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { MAX_EXPECTATION_MS } from './otpExpectedWindow';
 
 /**
@@ -87,23 +88,54 @@ export function closeAutoReadWindow(): void {
  *
  * @param pending - Requests the importer reports as awaiting a code.
  * @param now - Current time in epoch milliseconds.
+ * @param connectionId - The pairing the window may answer for. Omitted reads
+ *   the stored pairing; an empty one closes the window, because a message it
+ *   captured could not be attributed.
  */
 export async function syncAutoReadWindow(
   pending: readonly PendingOtpRequest[],
   now: number = Date.now(),
+  connectionId?: string,
 ): Promise<void> {
   generation += 1;
   const mine = generation;
   const deadline = autoReadWindowDeadline(pending, now);
   if (deadline === null) {
-    closeAutoReadWindow();
+    closeWindow();
     return;
   }
-  const allowed = await loadBackgroundCaptureAllowed();
+  const owner = await windowOwner(connectionId);
+  // A close that waited for storage must not override a newer open.
+  if (mine !== generation) return;
+  if (owner === '') {
+    closeWindow();
+    return;
+  }
+  const allowed = await loadBackgroundCaptureHoldAllowed();
   if (mine !== generation) return;
   if (!allowed) {
-    closeAutoReadWindow();
+    closeWindow();
     return;
   }
-  OtpSmsConsentModule?.openAutoReadWindow(deadline);
+  OtpSmsConsentModule?.openAutoReadWindow(deadline, owner);
+}
+
+/**
+ * The pairing the window may answer for.
+ *
+ * @param connectionId - A pairing supplied by the caller, when it has one.
+ * @returns The supplied pairing, the stored one, or empty when there is none.
+ */
+async function windowOwner(connectionId?: string): Promise<string> {
+  if (connectionId !== undefined) return connectionId;
+  try {
+    return (await loadConnection())?.connectionId ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Closes the native window, on a build that has one. */
+function closeWindow(): void {
+  OtpSmsConsentModule?.closeAutoReadWindow();
 }

@@ -72,7 +72,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
       - uses: ./.github/actions/setup-node
         with:
-          cache: ${{ inputs.cache == false && 'false' || 'true' }}
+          cache: ${{ inputs.cache }}
       - uses: ./.github/actions/setup-android-build
       - name: Build with a throwaway key
         # There is no release APK to match here, so --self-reference takes the
@@ -172,7 +172,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
       - uses: ./.github/actions/setup-node
         with:
-          cache: ${{ inputs.cache == false && 'false' || 'true' }}
+          cache: ${{ inputs.cache }}
       - uses: ./.github/actions/setup-android-build
       - name: Generate the Android project
         run: npx expo prebuild --platform android --clean --no-install

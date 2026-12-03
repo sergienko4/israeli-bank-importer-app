@@ -369,6 +369,21 @@ class SmsStashConcurrencyTest {
     assertEquals(emptyList<String>(), heldBodies())
   }
 
+
+  @Test
+  fun `a future entry left by an older build is dropped on read`() {
+    val legacy =
+      """[{"id":"future","body":"$OLD_CODE","sender":"$BANK","receivedAt":${now + 60 * MINUTE_MILLIS},"attempted":[],"connectionId":"$PAIRING_ID"}]"""
+    stashPrefs
+      .edit()
+      .putString(ENTRIES_KEY, legacy)
+      .putBoolean("enabled", true)
+      .putString("connectionId", PAIRING_ID)
+      .apply()
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
   @Test
   fun `a live window carries the pairing it was opened for`() {
     SmsExpectation.open(context, now + MINUTE_MILLIS, PAIRING_ID)

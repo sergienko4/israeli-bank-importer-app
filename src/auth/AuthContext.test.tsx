@@ -229,12 +229,11 @@ describe('push registration lifecycle', () => {
     expect(order).toEqual(['release:https://old.example']);
     settleA({ ok: true });
     await waitFor(() => {
-      expect(order).toEqual([
-        'release:https://old.example',
-        'register:https://new.example',
-        'release:https://new.example',
-      ]);
+      // B was disconnected before its queued registration ran, so it is
+      // skipped; only the two releases happen, and no token is left behind.
+      expect(order).toEqual(['release:https://old.example', 'release:https://new.example']);
     });
+    expect(mockedRegister).not.toHaveBeenCalled();
   });
 
   it('does not release when the drop belongs to a newer sign-in', async () => {

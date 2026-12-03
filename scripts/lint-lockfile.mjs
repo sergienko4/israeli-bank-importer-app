@@ -23,6 +23,7 @@
  *
  * Run with `--json` to emit a machine-readable summary instead of a report.
  */
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
@@ -38,38 +39,71 @@ const ALLOWED_PREFIX = 'https://registry.npmjs.org/';
 const MIRROR_PREFIX = /^https:\/\/[^/]+\/\S*?\/npm\/registry\//;
 
 /**
+ * The base lockfile's package names, used to allow an existing alias.
+ * @returns The base `packages` object, or an empty one outside a repository.
+ */
+function basePackages() {
+  try {
+    const base = JSON.parse(
+      execFileSync('git', ['show', 'HEAD:package-lock.json'], { encoding: 'utf8' }),
+    );
+    return base.packages ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/**
  * Collects every lockfile entry that is not a registry tarball with a matching
- * name and integrity hash.
+ * name and a sha512 integrity hash.
  *
  * A non-https `resolved` (git+, file:, http:) is rejected rather than skipped:
  * a refresh can rewrite the lockfile, and only a registry URL lets `npm ci`
  * prove the tarball against its integrity value.
  *
  * @param lockfile Parsed `package-lock.json` contents.
+ * @param base - The base lockfile packages, for existing aliases.
  * @returns One entry per offending package, in lockfile order.
  */
-function findForeignResolutions(lockfile) {
+function findForeignResolutions(lockfile, base = basePackages()) {
   const offenders = [];
   for (const [path, entry] of Object.entries(lockfile.packages ?? {})) {
+    if (path === '' || entry?.link === true || entry?.inBundle === true) continue;
     const resolved = entry?.resolved;
-    if (resolved === undefined) continue;
-    if (typeof resolved !== 'string') {
+    if (resolved === undefined) {
+      offenders.push({ path, host: 'missing-resolved' });
+      continue;
+    }
+    if (typeof resolved !== 'string' || resolved.includes('..') || resolved.includes('%')) {
       offenders.push({ path, host: 'malformed' });
       continue;
     }
-    if (!resolved.startsWith(ALLOWED_PREFIX)) {
-      const host = resolved.startsWith('https://') ? new URL(resolved).host : 'non-registry';
-      offenders.push({ path, host });
+    let url;
+    try {
+      url = new URL(resolved);
+    } catch {
+      offenders.push({ path, host: 'malformed' });
       continue;
     }
-    const name =
-      typeof entry.name === 'string' && entry.name !== ''
-        ? entry.name
-        : (path.split('node_modules/').pop() ?? path);
-    if (!resolved.slice(ALLOWED_PREFIX.length).startsWith(`${name}/`)) {
+    if (url.origin !== 'https://registry.npmjs.org' || url.search !== '' || url.hash !== '') {
+      offenders.push({
+        path,
+        host: url.origin === 'https://registry.npmjs.org' ? 'unsafe-url' : url.host,
+      });
+      continue;
+    }
+    const pathName = path.split('node_modules/').pop() ?? path;
+    const aliasAllowed =
+      typeof entry.name === 'string' && base[path]?.name === entry.name && entry.name !== pathName;
+    if (typeof entry.name === 'string' && entry.name !== pathName && !aliasAllowed) {
+      offenders.push({ path, host: 'name-mismatch' });
+      continue;
+    }
+    const name = aliasAllowed ? entry.name : pathName;
+    if (!url.pathname.slice(1).startsWith(`${name}/`)) {
       offenders.push({ path, host: 'name-mismatch' });
     }
-    if (typeof entry.integrity !== 'string' || entry.integrity === '') {
+    if (typeof entry.integrity !== 'string' || !entry.integrity.startsWith('sha512-')) {
       offenders.push({ path, host: 'missing-integrity' });
     }
   }
@@ -117,51 +151,56 @@ function report(offenders) {
  * @returns {void}
  */
 function selfTest() {
+  const base = { 'node_modules/@scope/alias': { name: 'a' } };
+  const good = {
+    resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz',
+    integrity: 'sha512-x',
+  };
+  const alias = {
+    'node_modules/@scope/alias': { ...good, name: 'a' },
+  };
   const cases = [
-    [
-      'registry',
-      {
-        'node_modules/a': {
-          resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz',
-          integrity: 'sha512-x',
-        },
-      },
-      0,
-    ],
-    [
-      'git+ssh',
-      { 'node_modules/a': { resolved: 'git+ssh://git@github.com/x/y.git', integrity: 'sha512-x' } },
-      1,
-    ],
-    ['file', { 'node_modules/a': { resolved: 'file:../a', integrity: 'sha512-x' } }, 1],
+    ['registry', { 'node_modules/a': good }, 0],
+    ['existing alias', alias, 0],
+    ['new alias', { 'node_modules/@scope/new': { ...good, name: 'a' } }, 1],
+    ['git+ssh', { 'node_modules/a': { ...good, resolved: 'git+ssh://git@github.com/x/y.git' } }, 1],
+    ['file', { 'node_modules/a': { ...good, resolved: 'file:../a' } }, 1],
     [
       'http',
+      { 'node_modules/a': { ...good, resolved: 'http://registry.npmjs.org/a/-/a-1.0.0.tgz' } },
+      1,
+    ],
+    [
+      'dot segment',
       {
         'node_modules/a': {
-          resolved: 'http://registry.npmjs.org/a/-/a-1.0.0.tgz',
-          integrity: 'sha512-x',
+          ...good,
+          resolved: 'https://registry.npmjs.org/react/../a/-/a-1.0.0.tgz',
+        },
+      },
+      1,
+    ],
+    [
+      'percent',
+      {
+        'node_modules/a': {
+          ...good,
+          resolved: 'https://registry.npmjs.org/a/%2e%2e/x/-/x-1.0.0.tgz',
         },
       },
       1,
     ],
     [
       'name mismatch',
-      {
-        'node_modules/a': {
-          resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz',
-          integrity: 'sha512-x',
-        },
-      },
+      { 'node_modules/a': { ...good, resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz' } },
       1,
     ],
-    [
-      'missing integrity',
-      { 'node_modules/a': { resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz' } },
-      1,
-    ],
+    ['missing resolved', { 'node_modules/a': { integrity: 'sha512-x' } }, 1],
+    ['sha1 integrity', { 'node_modules/a': { ...good, integrity: 'sha1-x' } }, 1],
+    ['missing integrity', { 'node_modules/a': { resolved: good.resolved } }, 1],
   ];
   for (const [label, packages, expected] of cases) {
-    const found = findForeignResolutions({ packages });
+    const found = findForeignResolutions({ packages }, base);
     if (found.length !== expected) {
       throw new Error(
         `lockfile self-test ${JSON.stringify(label)} found ${found.length}, expected ${expected}`,

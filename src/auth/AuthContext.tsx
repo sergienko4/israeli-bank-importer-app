@@ -110,6 +110,24 @@ const PUSH_CHAIN_TIMEOUT_MS = 60_000;
  * @param work - The release or registration.
  * @returns Once the work or the bound settles.
  */
+/**
+ * A FIFO of push releases and registrations with a generation per enqueue.
+ *
+ * @returns A function that runs one operation after every earlier one.
+ */
+function usePushQueue(): (work: (isCurrent: () => boolean) => Promise<void>) => void {
+  const queue = useRef<{ chain: Promise<void>; generation: number }>({
+    chain: Promise.resolve(),
+    generation: 0,
+  });
+  return useCallback((work) => {
+    const generation = ++queue.current.generation;
+    const isCurrent = (): boolean => generation === queue.current.generation;
+    const run = (): Promise<void> => boundedPush(() => work(isCurrent));
+    queue.current.chain = queue.current.chain.then(run, run);
+  }, []);
+}
+
 async function boundedPush(work: () => Promise<void>): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -134,12 +152,18 @@ async function boundedPush(work: () => Promise<void>): Promise<void> {
  * release that lands after a newer registration must be ordered by the caller.
  *
  * @param session - The pairing whose token is being released.
+ * @param isCurrent - Re-checked after the token resolves.
  */
-async function releasePushToken(session: Session | null): Promise<void> {
+async function releasePushToken(
+  session: Session | null,
+  isCurrent: () => boolean = () => true,
+): Promise<void> {
   if (!session) return;
   try {
     const token = await getPushToken({ requestPermission: false });
-    if (token) await unregisterDeviceUnattended(session, token);
+    // An operation abandoned past the FIFO bound must not delete the token a
+    // newer pairing has already registered.
+    if (token && isCurrent()) await unregisterDeviceUnattended(session, token);
   } catch {
     // The local disconnect or sign-in must not be held up by this.
   }
@@ -170,9 +194,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
   const [sessionExpired, setSessionExpired] = useState(false);
   const [endedReason, setEndedReason] = useState<string | null>(null);
   const inFlight = useRef<Promise<Session | null> | null>(null);
-  // One FIFO chain orders every release and registration, because the importer
-  // deletes by token alone and a late DELETE would remove a new token.
-  const pushChain = useRef<Promise<void>>(Promise.resolve());
+  const enqueuePush = usePushQueue();
 
   useEffect(() => {
     cleanUpLegacySecrets()
@@ -193,18 +215,13 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       // drop also forgets the messages held for the pairing it removes.
       const old = connection ? toSession(connection) : null;
       if (!(await dropConnection(pairing))) return;
-      if (old) {
-        pushChain.current = pushChain.current.then(
-          () => boundedPush(() => releasePushToken(old)),
-          () => boundedPush(() => releasePushToken(old)),
-        );
-      }
+      if (old) enqueuePush((isCurrent) => releasePushToken(old, isCurrent));
       setConnection(null);
       setSessionExpired(false);
       setEndedReason(reason ?? null);
       setStatus('disconnected');
     },
-    [connection],
+    [connection, enqueuePush],
   );
 
   const connect = useCallback(
@@ -228,17 +245,13 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       // The registration is queued after every earlier release, and skipped if
       // another pairing has taken over by the time it runs.
       const pairingNow = currentPairing();
-      const work = async (): Promise<void> => {
-        if (old) await releasePushToken(old);
-        const stillCurrent = (): boolean => currentPairing() === pairingNow;
-        if (stillCurrent()) await registerForPush(toSession(next), stillCurrent);
-      };
-      pushChain.current = pushChain.current.then(
-        () => boundedPush(work),
-        () => boundedPush(work),
-      );
+      enqueuePush(async (isCurrent) => {
+        if (old) await releasePushToken(old, isCurrent);
+        if (!isCurrent() || currentPairing() !== pairingNow) return;
+        await registerForPush(toSession(next), isCurrent);
+      });
     },
-    [connection],
+    [connection, enqueuePush],
   );
 
   const renew = useCallback(async (): Promise<Session | null> => {

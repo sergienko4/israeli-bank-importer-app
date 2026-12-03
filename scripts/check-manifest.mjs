@@ -318,6 +318,9 @@ function assertBackup(backup) {
     throw new Error(`android:dataExtractionRules should be ${backupPlugin.DATA_RULES}`);
   }
   const scope = '<include domain="sharedpref" path="."/>';
+  if (occurrences(backup.data, '<include ') !== 2 || occurrences(backup.full, '<include ') !== 1) {
+    throw new Error('backup should have exactly one scope include in each section');
+  }
   const secureStore = `<exclude domain="sharedpref" path="${backupPlugin.SECURE_STORE}"/>`;
   if (occurrences(backup.data, scope) !== 2 || occurrences(backup.full, scope) !== 1) {
     throw new Error('backup should stay limited to SharedPreferences in every section');
@@ -402,6 +405,16 @@ function checkBackupHarness() {
     [
       'full-backup attribute missing',
       { ...good, attributes: { ...good.attributes, 'android:fullBackupContent': undefined } },
+    ],
+    [
+      'an extra include broadens the scope',
+      {
+        ...good,
+        data: good.data.replace(
+          '<cloud-backup>',
+          '<cloud-backup>\n    <include domain="file" path="."/>',
+        ),
+      },
     ],
   ];
   for (const [label, fixture] of mustRefuse) {

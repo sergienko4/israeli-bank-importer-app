@@ -171,6 +171,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      patchSha: ${{ steps.check.outputs.patchSha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,6 +185,7 @@ jobs:
           name: expo-sdk-refresh
           path: ${{ runner.temp }}/refresh
       - name: Apply the patch and run the committed check
+        id: check
         run: |
           set -euo pipefail
           patch="$RUNNER_TEMP/refresh/refresh.patch"
@@ -205,6 +208,7 @@ jobs:
           git apply "$patch"
           node "$RUNNER_TEMP/refresh/checker.mjs"
           node scripts/lint-lockfile.mjs
+          echo "patchSha=$(sha256sum "$patch" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   push:
     name: Push the refresh branch
@@ -230,9 +234,16 @@ jobs:
           name: expo-sdk-refresh
           path: ${{ runner.temp }}/refresh
       - name: Apply and verify exactly two text files
+        env:
+          EXPECTED: ${{ needs.verify.outputs.patchSha }}
         run: |
           set -euo pipefail
           patch="$RUNNER_TEMP/refresh/refresh.patch"
+          if [ -z "$EXPECTED" ]; then
+            echo "::error::The verify job did not publish a patch checksum"
+            exit 1
+          fi
+          echo "$EXPECTED  $patch" | sha256sum -c -
           numstat="$(git apply --numstat "$patch")"
           if [ -n "$(git apply --summary "$patch")" ]; then
             echo "::error::The refresh patch must not change a mode or make a rename"

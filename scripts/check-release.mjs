@@ -923,6 +923,48 @@ function checkReleaseNamespace(workflows) {
  * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
  * @returns {void}
  */
+/**
+ * Asserts no privileged job restores or saves the npm cache.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @returns {void}
+ */
+function checkPrivilegedCache(workflows) {
+  const rule = 'privileged cache';
+  const names = [
+    STANDARD_WORKFLOW,
+    SMS_WORKFLOW,
+    OTA_WORKFLOW,
+    'preview-update.yml',
+    'branch-cleanup.yml',
+    'development-build.yml',
+  ];
+  for (const name of names) {
+    const doc = workflows.get(name)?.doc;
+    for (const [jobName, job] of jobsOf(doc)) {
+      const step = (job.steps ?? []).find((entry) => entry.uses === './.github/actions/setup-node');
+      if (step === undefined) continue;
+      const cache = step.with?.cache;
+      check(
+        rule,
+        cache === 'false' || cache === false,
+        `${name} ${jobName} should disable the npm cache`,
+      );
+    }
+  }
+  const setup = readText('.github/actions/setup-node/action.yml') ?? '';
+  check(
+    rule,
+    setup.includes("inputs.cache != 'false'"),
+    'the composite cache input must disable caching when false',
+  );
+  check(
+    rule,
+    !setup.includes("inputs.cache == 'false' && '' || 'npm'"),
+    'the composite cache input must not use a falsy middle operand',
+  );
+}
+
 function checkRefreshSplit(workflows) {
   const rule = 'refresh split';
   const refresh = workflows.get(REFRESH_WORKFLOW)?.doc;
@@ -967,6 +1009,16 @@ function checkRefreshSplit(workflows) {
   );
   check(
     rule,
+    verifyRuns.includes('node scripts/lint-lockfile.mjs'),
+    'the base-commit verify job must run the lockfile check',
+  );
+  check(
+    rule,
+    verifyRuns.includes('sha256sum'),
+    'the base-commit verify job must publish the patch checksum',
+  );
+  check(
+    rule,
     pushJob !== undefined && pushJob.permissions?.contents === 'write',
     'the push job must hold the write permission',
   );
@@ -988,6 +1040,13 @@ function checkRefreshSplit(workflows) {
     pushRuns.some((run) => run.includes('core.hooksPath /dev/null')),
     'the push job must disable hooks',
   );
+  const checksummed = (pushJob?.steps ?? []).some(
+    (step) =>
+      step.env?.EXPECTED === '${{ needs.verify.outputs.patchSha }}' &&
+      typeof step.run === 'string' &&
+      step.run.includes('sha256sum -c'),
+  );
+  check(rule, checksummed, 'the push job must verify the patch checksum from verify');
   const checkout = (pushJob?.steps ?? []).find(
     (step) => typeof step.uses === 'string' && step.uses.startsWith('actions/checkout'),
   );
@@ -2715,6 +2774,7 @@ export function collectReleaseFailures({
     }
     checkReleaseNamespace(workflows);
     checkRefreshSplit(workflows);
+    checkPrivilegedCache(workflows);
     checkProvenance(workflows);
     checkToken(workflows, actions);
     checkIsolation(workflows);
@@ -3278,6 +3338,14 @@ const FIXTURES = [
         '      - name: Refuse a second refresh pull request',
         '      - run: node -v\n      - name: Refuse a second refresh pull request',
       );
+    },
+  },
+  {
+    name: 'release job restores the npm cache',
+    rule: 'privileged cache',
+    message: /disable the npm cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, STANDARD_WORKFLOW, "          cache: 'false'\n", '');
     },
   },
   {

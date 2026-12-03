@@ -193,7 +193,10 @@ internal object SmsStash {
   fun all(context: Context, nowMillis: Long = System.currentTimeMillis()): List<StashEntry> {
     val stored = read(context)
     val attributed = stored.filter { it.connectionId.isNotEmpty() }
-    val live = attributed.filter { nowMillis - it.receivedAt < TTL_MILLIS }
+    val live =
+      attributed.filter {
+        it.receivedAt <= nowMillis && nowMillis - it.receivedAt < TTL_MILLIS
+      }
     // Entries written before the pairing was recorded cannot be attributed to
     // anyone, so they are dropped rather than left with no owner.
     if (live.size != stored.size) write(context, live)

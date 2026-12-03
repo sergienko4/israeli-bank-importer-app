@@ -172,6 +172,42 @@ describe('push registration lifecycle', () => {
     expect(mockedUnregister).toHaveBeenCalledTimes(1);
   });
 
+  it('still releases the old pairing when a connect lands while its token is pending', async () => {
+    let resolveToken: (token: string) => void = () => undefined;
+    mockedPushToken.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveToken = resolve;
+        }),
+    );
+    const order: string[] = [];
+    mockedUnregister.mockImplementation((session) => {
+      order.push(`release:${session.baseUrl}`);
+      return Promise.resolve({ ok: true });
+    });
+    mockedRegister.mockImplementation((session) => {
+      order.push(`register:${session.baseUrl}`);
+      return Promise.resolve({ ok: true });
+    });
+
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('connected');
+    await fireEvent.press(screen.getByText('disconnect'));
+    await screen.findByText('disconnected');
+    await fireEvent.press(screen.getByText('connect'));
+    await screen.findByText('connected');
+    expect(mockedUnregister).not.toHaveBeenCalled();
+
+    resolveToken('ExponentPushToken[device]');
+    await waitFor(() => {
+      expect(order).toEqual(['release:https://old.example', 'register:https://new.example']);
+    });
+  });
+
   it('registers the new pairing only after a pending disconnect release settles', async () => {
     let settle: (value: { ok: boolean }) => void = () => undefined;
     mockedUnregister.mockReturnValueOnce(

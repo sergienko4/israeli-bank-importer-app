@@ -505,8 +505,10 @@ function publicConfig(flag) {
  */
 function checkEasCli(workflows) {
   const rule = 'eas-pin';
-  const installPattern =
-    /\b(?:npx|bunx|pnpm\s+(?:dlx|exec)|yarn\s+(?:dlx|global\s+add)|npm\s+(?:exec|i|install))\b[^\n]*\beas-cli\b/u;
+  const installsEasCli = (text) =>
+    logicalShellLines(text).some((line) =>
+      /\b(?:npx|bunx|pnpx|npm|pnpm|yarn|bun|volta)\b[^\n]*\beas-cli\b/u.test(line),
+    );
   const localActionText = (uses) => {
     if (typeof uses !== 'string' || !uses.startsWith('./.github/actions/')) return '';
     const name = uses.slice('./.github/actions/'.length);
@@ -539,10 +541,10 @@ function checkEasCli(workflows) {
 
   for (const [name, entry] of workflows) {
     for (const step of stepsOf(entry.doc)) {
-      const text = `${String(step.uses ?? '')}\n${String(step.run ?? '')}\n${localActionText(step.uses)}`;
+      const text = `${String(step.run ?? '')}\n${localActionText(step.uses)}`;
       check(
         rule,
-        !installPattern.test(text),
+        !installsEasCli(text),
         `${name} must not install eas-cli outside expo/expo-github-action`,
       );
       if (typeof step.uses === 'string' && step.uses.startsWith('expo/expo-github-action')) {
@@ -2373,7 +2375,8 @@ function checkSecretBoundary(workflows) {
       typeof cleanupStep.run === 'string' &&
       cleanupStep.run.includes('upload.keystore') &&
       cleanupStep.run.includes('eas-production.resanitized.env') &&
-      cleanupStep.run.includes('eas-production.sanitized.env'),
+      cleanupStep.run.includes('eas-production.sanitized.env') &&
+      cleanupStep.run.includes('.eas/.env'),
     `${SMS_WORKFLOW} should always remove the key and both env files`,
   );
   const buildOutputs = build?.outputs ?? {};
@@ -2393,9 +2396,49 @@ function checkSecretBoundary(workflows) {
   check(
     rule,
     typeof builderSource === 'string' &&
-      builderSource.includes('SECRET_ENV') &&
-      builderSource.includes("'EXPO_TOKEN'"),
-    `${SMS_BUILD_SCRIPT} should strip EXPO_TOKEN from every child environment`,
+      builderSource.includes(
+        "const SECRET_ENV = ['ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_PASSWORD', 'EXPO_TOKEN'];",
+      ),
+    `${SMS_BUILD_SCRIPT} should remove both signing passwords and the Expo token from children`,
+  );
+  check(
+    rule,
+    typeof builderSource === 'string' &&
+      builderSource.includes('appendFileSync(output, `runtime=${summary.runtime}\\n`);'),
+    `${SMS_BUILD_SCRIPT} should write its verified runtime directly to GITHUB_OUTPUT`,
+  );
+  const comparisonSource = readText(APK_SIGNATURE_CHECK);
+  check(
+    rule,
+    typeof comparisonSource === 'string' &&
+      comparisonSource.includes("'ANDROID_KEYSTORE_PASSWORD'") &&
+      comparisonSource.includes("'ANDROID_KEY_PASSWORD'") &&
+      comparisonSource.includes("'EXPO_TOKEN'"),
+    `${APK_SIGNATURE_CHECK} should remove every release credential from apksigner verification`,
+  );
+  const expectedKeystore = [
+    'if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then',
+    'echo "::error::The release-signing environment is missing ANDROID_KEYSTORE_BASE64."',
+    'exit 1',
+    'fi',
+    'umask 077',
+    'printf \'%s\' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.keystore"',
+  ];
+  check(
+    rule,
+    typeof keyStep?.run === 'string' &&
+      JSON.stringify(logicalShellLines(keyStep.run)) === JSON.stringify(expectedKeystore),
+    `${SMS_WORKFLOW} keystore shell should be pinned, with the write right after umask 077`,
+  );
+  const expectedBuild = [
+    'node --env-file="$RUNNER_TEMP/eas-production.resanitized.env" scripts/build-sms-apk.mjs --reference "$RUNNER_TEMP/reference/israeli-bank-importer.apk" --out israeli-bank-importer.sms.apk',
+  ];
+  check(
+    rule,
+    typeof buildStep?.run === 'string' &&
+      JSON.stringify(logicalShellLines(buildStep.run)) === JSON.stringify(expectedBuild) &&
+      buildStep.env?.EXPO_TOKEN === '',
+    `${SMS_WORKFLOW} should invoke only Node from the pulled environment with EXPO_TOKEN removed`,
   );
   check(
     rule,
@@ -2773,6 +2816,156 @@ const FIXTURES = [
     },
   },
   {
+    name: 'npm install with a flag before the subcommand',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: npm -g install eas-cli@latest\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'pnpm dlx with a leading flag',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: pnpm --silent dlx eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'yarn global add eas-cli',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: yarn global add eas-cli@latest\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'bunx eas-cli',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: bunx eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'continuation hides the eas-cli package',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: |\n          npx -y \\\n            eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'secret env keeps a signing password',
+    rule: 'secret boundary',
+    message: /both signing passwords/u,
+    mutate(workflows, actions, sources) {
+      const source = readText(SMS_BUILD_SCRIPT);
+      if (source === undefined) {
+        throw new Error(`fixture is missing ${SMS_BUILD_SCRIPT}`);
+      }
+      const mutated = source.replace(
+        "'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_PASSWORD', 'EXPO_TOKEN'",
+        "'ANDROID_KEYSTORE_PASSWORD', 'EXPO_TOKEN'",
+      );
+      if (mutated === source) {
+        throw new Error('fixture did not find SECRET_ENV');
+      }
+      sources.set(SMS_BUILD_SCRIPT, mutated);
+    },
+  },
+  {
+    name: 'runtime is not written to GITHUB_OUTPUT',
+    rule: 'secret boundary',
+    message: /write its verified runtime/u,
+    mutate(workflows, actions, sources) {
+      const source = readText(SMS_BUILD_SCRIPT);
+      if (source === undefined) {
+        throw new Error(`fixture is missing ${SMS_BUILD_SCRIPT}`);
+      }
+      const mutated = source.replace('appendFileSync(output,', '// removed');
+      if (mutated === source) {
+        throw new Error('fixture did not find the runtime write');
+      }
+      sources.set(SMS_BUILD_SCRIPT, mutated);
+    },
+  },
+  {
+    name: 'apksigner keeps a release credential',
+    rule: 'secret boundary',
+    message: /remove every release credential/u,
+    mutate(workflows, actions, sources) {
+      const source = readText(APK_SIGNATURE_CHECK);
+      if (source === undefined) {
+        throw new Error(`fixture is missing ${APK_SIGNATURE_CHECK}`);
+      }
+      const mutated = source.replace("    'ANDROID_KEY_PASSWORD',\n", '');
+      if (mutated === source) {
+        throw new Error('fixture did not find the credential list');
+      }
+      sources.set(APK_SIGNATURE_CHECK, mutated);
+    },
+  },
+  {
+    name: 'keystore permissions widened after umask',
+    rule: 'secret boundary',
+    message: /pinned, with the write right after umask 077/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '          umask 077\n',
+        '          umask 077\n          umask 022\n',
+      );
+    },
+  },
+  {
+    name: 'signing step runs an extra command',
+    rule: 'secret boundary',
+    message: /invoke only Node from the pulled environment/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '            --out israeli-bank-importer.sms.apk\n',
+        '            --out israeli-bank-importer.sms.apk\n          env > "$GITHUB_STEP_SUMMARY"\n',
+      );
+    },
+  },
+  {
+    name: 'cleanup leaves the pulled EAS env',
+    rule: 'secret boundary',
+    message: /should always remove the key/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, SMS_WORKFLOW, '          rm -rf .eas/.env\n', '');
+    },
+  },
+  {
     name: 'npx -y eas-cli outside the pinned action',
     rule: 'eas-pin',
     message: /must not install eas-cli/u,
@@ -3095,7 +3288,7 @@ const FIXTURES = [
   {
     name: 'builder keeps EXPO_TOKEN',
     rule: 'secret boundary',
-    message: /strip EXPO_TOKEN/u,
+    message: /signing passwords and the Expo token/u,
     mutate(workflows, actions, sources) {
       const source = readText(SMS_BUILD_SCRIPT);
       if (source === undefined) {
@@ -3163,7 +3356,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 32;
+const MIN_FIXTURES = 53;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

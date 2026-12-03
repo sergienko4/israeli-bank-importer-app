@@ -218,6 +218,31 @@ function selfTest() {
       { 'node_modules/a': { ...good, resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz' } },
       1,
     ],
+    [
+      'version mismatch',
+      { 'node_modules/a': { ...good, resolved: 'https://registry.npmjs.org/a/-/a-0.9.0.tgz' } },
+      1,
+    ],
+    [
+      'scoped registry',
+      {
+        'node_modules/@s/p': {
+          ...good,
+          resolved: 'https://registry.npmjs.org/@s/p/-/p-1.0.0.tgz',
+        },
+      },
+      0,
+    ],
+    [
+      'scoped short name mismatch',
+      {
+        'node_modules/@s/p': {
+          ...good,
+          resolved: 'https://registry.npmjs.org/@s/p/-/q-1.0.0.tgz',
+        },
+      },
+      1,
+    ],
     ['missing resolved', { 'node_modules/a': { integrity: 'sha512-x' } }, 1],
     ['sha1 integrity', { 'node_modules/a': { ...good, integrity: 'sha1-x' } }, 1],
     [

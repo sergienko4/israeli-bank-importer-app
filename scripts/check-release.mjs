@@ -57,7 +57,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 
 import {
   parseApkSignatureProfile,
@@ -2706,6 +2706,42 @@ function replaceInWorkflow(workflows, name, from, to) {
 }
 
 /**
+ * Moves one step of the SMS build job after another step.
+ *
+ * The order checks are conjuncts; only a fixture that moves a single real step
+ * proves the conjunct is not dead. Re-serializing keeps the fixture readable
+ * and lets the rule read the same parsed shape production uses.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @param {(step: any) => boolean} matcher - The step to move.
+ * @param {(step: any) => boolean} after - The step to move it behind.
+ * @returns {void}
+ */
+function moveBuildStep(workflows, matcher, after) {
+  const entry = workflows.get(SMS_WORKFLOW);
+  if (entry === undefined) {
+    throw new Error(`fixture is missing ${SMS_WORKFLOW}`);
+  }
+  const doc = structuredClone(entry.doc);
+  const steps = doc?.jobs?.['build-apk-sms']?.steps;
+  if (!Array.isArray(steps)) {
+    throw new Error('fixture is missing the SMS build steps');
+  }
+  const index = steps.findIndex(matcher);
+  if (index < 0) {
+    throw new Error('fixture did not find the step to move');
+  }
+  const [step] = steps.splice(index, 1);
+  const target = steps.findIndex(after);
+  if (target < 0) {
+    throw new Error('fixture did not find the step to move behind');
+  }
+  steps.splice(target + 1, 0, step);
+  const text = stringify(doc);
+  workflows.set(SMS_WORKFLOW, { text, doc: parse(text) });
+}
+
+/**
  * Declarative fixture table. Each case mutates a cloned tree and must add a
  * failure the real tree does not have. It runs on every `check:release`, so a
  * fixture cannot rot silently.
@@ -2942,6 +2978,66 @@ const FIXTURES = [
         STANDARD_WORKFLOW,
         "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
         "      - run: |\n          npx -y \\\n            eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'setup-node moved after the keystore',
+    rule: 'secret boundary',
+    message: /prepare before the keystore/u,
+    mutate(workflows) {
+      moveBuildStep(
+        workflows,
+        (step) => step.uses === './.github/actions/setup-node',
+        (step) => step.name === 'Write the upload keystore',
+      );
+    },
+  },
+  {
+    name: 'setup-android-build moved after the keystore',
+    rule: 'secret boundary',
+    message: /prepare before the keystore/u,
+    mutate(workflows) {
+      moveBuildStep(
+        workflows,
+        (step) => step.uses === './.github/actions/setup-android-build',
+        (step) => step.name === 'Write the upload keystore',
+      );
+    },
+  },
+  {
+    name: 're-sanitize moved after the keystore',
+    rule: 'secret boundary',
+    message: /prepare before the keystore/u,
+    mutate(workflows) {
+      moveBuildStep(
+        workflows,
+        (step) => typeof step.run === 'string' && step.run.includes('scripts/eas-env.mjs'),
+        (step) => step.name === 'Write the upload keystore',
+      );
+    },
+  },
+  {
+    name: 'reference download moved after the keystore',
+    rule: 'secret boundary',
+    message: /prepare before the keystore/u,
+    mutate(workflows) {
+      moveBuildStep(
+        workflows,
+        (step) => step.name === 'Download the standard APK of this release',
+        (step) => step.name === 'Write the upload keystore',
+      );
+    },
+  },
+  {
+    name: 'keystore moved after the build',
+    rule: 'secret boundary',
+    message: /prepare before the keystore/u,
+    mutate(workflows) {
+      moveBuildStep(
+        workflows,
+        (step) => step.name === 'Write the upload keystore',
+        (step) => step.name === 'Build the SMS APK (Gradle on this runner)',
       );
     },
   },
@@ -3460,7 +3556,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 59;
+const MIN_FIXTURES = 64;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

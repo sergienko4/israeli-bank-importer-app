@@ -20,7 +20,7 @@ import {
   readJsonOrUndefined,
   readWithinDeadline,
 } from './responseBody';
-import type { Session } from './session';
+import { sameSessionOrigin, type Session } from './session';
 import type { RunEntry } from './status';
 import { timedFetch } from './timedFetch';
 import { createWriteQueue, serializeWrite, withOtpLane } from './writeQueue';
@@ -142,9 +142,7 @@ export async function checkAuthorized(baseUrl: string, token: string): Promise<b
       signal,
     }),
   );
-  if (!res.ok) {
-    return false;
-  }
+  if (!res.ok) return false;
   const authStatus = await readJsonOrUndefined(res);
   return (authStatus as { authorized?: unknown } | undefined)?.authorized === true;
 }
@@ -238,13 +236,25 @@ async function authedRequest(
       );
     return beforeSend ? beforeSend(start) : start();
   };
-  const current = sessionGuard ? await sessionGuard(session).catch(() => session) : session;
+  const guarded = sessionGuard ? await sessionGuard(session).catch(() => session) : session;
+  // A guard that queued behind a sign-in may name a different importer. The
+  // request belongs to the original origin, so it is sent there rather than to
+  // the replacement.
+  const same = sameSessionOrigin(session, guarded, normalizeBaseUrl);
+  const current = same ? guarded : session;
   const res = await send(current);
   if (res.status !== 401) {
     return res;
   }
-  const refreshed = await tryReauth();
-  return refreshed ? send(refreshed) : res;
+  // A guard that already named another origin is not a recovery for this
+  // request; do not spend a biometric prompt or refresh token on it.
+  const refreshed = same ? await tryReauth() : null;
+  // A re-auth for another pairing is not a recovery for this request. Return
+  // the original 401 so the caller reports signed-out instead of retrying a
+  // second origin.
+  return refreshed !== null && sameSessionOrigin(session, refreshed, normalizeBaseUrl)
+    ? send(refreshed)
+    : res;
 }
 
 /**

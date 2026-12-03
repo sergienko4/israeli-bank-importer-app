@@ -250,9 +250,13 @@ class SmsStashConcurrencyTest {
   @Test
   fun `a message arriving while expired ones are pruned is still held`() {
     SmsStash.setEnabled(context, true, PAIRING_ID)
-    SmsStash.put(context, BANK, now - 11 * MINUTE_MILLIS, OLD_CODE)
+    SmsStash.put(context, BANK, now - 9 * MINUTE_MILLIS, OLD_CODE)
 
-    raceInsideTheWrite(stashPrefs, frozen = { SmsStash.all(context) }, competing = ::holdNew)
+    raceInsideTheWrite(
+      stashPrefs,
+      frozen = { SmsStash.all(context, now + 2 * MINUTE_MILLIS) },
+      competing = ::holdNew,
+    )
 
     assertEquals(listOf(NEW_CODE), heldBodies())
   }
@@ -332,6 +336,36 @@ class SmsStashConcurrencyTest {
 
     assertFalse(SmsStash.isEnabled(context))
     assertEquals("", SmsStash.connectionId(context))
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a future PDU timestamp is clamped to now and cannot outlive the TTL`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    SmsStash.put(context, BANK, now + 60 * MINUTE_MILLIS, OLD_CODE, now)
+
+    assertEquals(now, SmsStash.all(context, now).single().receivedAt)
+    assertEquals(emptyList<String>(), SmsStash.all(context, now + 10 * MINUTE_MILLIS).map { it.body })
+  }
+
+  @Test
+  fun `a future PDU timestamp does not evict a real held message`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    SmsStash.put(context, BANK, now - MINUTE_MILLIS, OLD_CODE, now)
+
+    SmsStash.put(context, BANK, now + 60 * MINUTE_MILLIS, NEW_CODE, now)
+
+    assertEquals(listOf(OLD_CODE, NEW_CODE), heldBodies())
+  }
+
+  @Test
+  fun `a PDU timestamp before the TTL is dropped rather than held expired`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    val held = SmsStash.put(context, BANK, now - 60 * MINUTE_MILLIS, OLD_CODE, now)
+
+    assertFalse(held)
     assertEquals(emptyList<String>(), heldBodies())
   }
 

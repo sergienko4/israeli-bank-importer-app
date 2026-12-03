@@ -65,5 +65,8 @@ jobs:
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           MESSAGE=${HEAD_MESSAGE%%$'\n'*}
-          eas update --branch "$BRANCH" --message "${MESSAGE:-$GITHUB_SHA}" \
+          # One namespace for previews, so branch cleanup can never delete a
+          # release or another workflow's branch. The branch name is a git ref
+          # and cannot contain a slash at the start, so preview/ is unambiguous.
+          eas update --branch "preview/$BRANCH" --message "${MESSAGE:-$GITHUB_SHA}" \
             --platform android --environment preview --non-interactive

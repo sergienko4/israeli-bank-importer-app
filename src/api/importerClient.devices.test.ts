@@ -1,4 +1,11 @@
-import { registerDevice, type Session, unregisterDevice } from './importerClient';
+import { unregisterDeviceUnattended } from './deviceRegistration';
+import {
+  registerDevice,
+  type Session,
+  setReauthHandler,
+  setSessionGuard,
+  unregisterDevice,
+} from './importerClient';
 
 const session: Session = { baseUrl: 'https://host:8080', token: 'tok' };
 let calls: { url: string; method?: string }[] = [];
@@ -33,6 +40,8 @@ function stubFetch(status: number, body: unknown): void {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  setReauthHandler(null);
+  setSessionGuard(null);
 });
 
 describe('registerDevice', () => {
@@ -61,5 +70,23 @@ describe('unregisterDevice', () => {
     const result = await unregisterDevice(session, 't');
     expect(result.ok).toBe(true);
     expect(calls[0].method).toBe('DELETE');
+  });
+});
+
+describe('unregisterDeviceUnattended', () => {
+  it('sends the captured bearer without the guard or a 401 re-auth', async () => {
+    const guard = jest.fn(async (active: Session) => active);
+    const reauth = jest.fn();
+    setSessionGuard(guard);
+    setReauthHandler(reauth);
+    stubFetch(401, { error: 'signed out' });
+
+    await expect(unregisterDeviceUnattended(session, 't')).resolves.toEqual(
+      expect.objectContaining({ ok: false }),
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(guard).not.toHaveBeenCalled();
+    expect(reauth).not.toHaveBeenCalled();
   });
 });

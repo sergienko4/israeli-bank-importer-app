@@ -18,6 +18,7 @@ import {
   useState,
 } from 'react';
 
+import { unregisterDeviceUnattended } from '../api/deviceRegistration';
 import {
   normalizeBaseUrl,
   registerDevice,
@@ -91,6 +92,26 @@ async function registerForPush(session: Session): Promise<void> {
 }
 
 /**
+ * Tells the importer to stop pushing to this device, best effort.
+ *
+ * The old bearer is captured before local state is removed, so the call can
+ * still authorize after the pairing is dropped. A failure is ignored: local
+ * removal is authoritative, and a token left on a reachable importer expires
+ * with the session it was registered under.
+ *
+ * @param session - The pairing whose token is being released.
+ */
+async function releasePushToken(session: Session | null): Promise<void> {
+  if (!session) return;
+  try {
+    const token = await getPushToken({ requestPermission: false });
+    if (token) await unregisterDeviceUnattended(session, token);
+  } catch {
+    // The local disconnect or sign-in must not be held up by this.
+  }
+}
+
+/**
  * Removes the secrets an older version left behind, without letting a failed
  * delete hide a connection that is still perfectly good.
  */
@@ -128,32 +149,45 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       });
   }, []);
 
-  const forget = useCallback(async (reason?: string, pairing?: number) => {
-    // An ended renewal passes the pairing it judged, so a sign-in that landed
-    // after it is not removed; Disconnect passes none and always removes. The
-    // drop also forgets the messages held for the pairing it removes.
-    if (!(await dropConnection(pairing))) return;
-    setConnection(null);
-    setSessionExpired(false);
-    setEndedReason(reason ?? null);
-    setStatus('disconnected');
-  }, []);
+  const forget = useCallback(
+    async (reason?: string, pairing?: number) => {
+      // An ended renewal passes the pairing it judged, so a sign-in that landed
+      // after it is not removed; Disconnect passes none and always removes. The
+      // drop also forgets the messages held for the pairing it removes.
+      const old = connection ? toSession(connection) : null;
+      if (!(await dropConnection(pairing))) return;
+      if (old) void releasePushToken(old);
+      setConnection(null);
+      setSessionExpired(false);
+      setEndedReason(reason ?? null);
+      setStatus('disconnected');
+    },
+    [connection],
+  );
 
-  const connect = useCallback(async (baseUrl: string) => {
-    const tokens = await signIn(baseUrl);
-    const next: Connection = ensureConnectionId({
-      baseUrl: normalizeBaseUrl(baseUrl),
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      expiresAt: tokens.expiresAt,
-    });
-    await adoptConnection(next);
-    setConnection({ ...next, pairing: currentPairing() });
-    setSessionExpired(false);
-    setEndedReason(null);
-    setStatus('connected');
-    void registerForPush(toSession(next));
-  }, []);
+  const connect = useCallback(
+    async (baseUrl: string) => {
+      const old = connection ? toSession(connection) : null;
+      // A cancelled or failed sign-in must leave the old registration alone.
+      const tokens = await signIn(baseUrl);
+      const next: Connection = ensureConnectionId({
+        baseUrl: normalizeBaseUrl(baseUrl),
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        expiresAt: tokens.expiresAt,
+      });
+      await adoptConnection(next);
+      setConnection({ ...next, pairing: currentPairing() });
+      setSessionExpired(false);
+      setEndedReason(null);
+      setStatus('connected');
+      // Release the old token only after the new pairing is stored, and register
+      // the new one after the release: the other order would let a same-device
+      // DELETE remove the token just registered for the new pairing.
+      void releasePushToken(old).then(() => registerForPush(toSession(next)));
+    },
+    [connection],
+  );
 
   const renew = useCallback(async (): Promise<Session | null> => {
     if (!connection) {

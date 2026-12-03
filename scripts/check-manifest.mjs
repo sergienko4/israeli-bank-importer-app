@@ -58,6 +58,9 @@ const AUTO_READ_CHANNEL = 'production-sms';
 /** The variable a build outside EAS sets its versionCode with. */
 const VERSION_CODE_VARIABLE = 'ANDROID_VERSION_CODE';
 
+/** The generated backup resources the manifest must point at. */
+const backupPlugin = createRequire(import.meta.url)('../plugins/withOtpStashBackupRules.js');
+
 /**
  * Values the versionCode variable must refuse: zero, a leading zero, text, a
  * fraction, a negative, one past Play's 2100000000 limit, and the empty string
@@ -288,12 +291,155 @@ function checkOptOutBuild(config) {
 }
 
 /**
+ * Counts non-overlapping occurrences of one string.
+ * @param {string} haystack - The text to search.
+ * @param {string} needle - The text to count.
+ * @returns {number} How many times it appears.
+ */
+function occurrences(haystack, needle) {
+  return haystack.split(needle).length - 1;
+}
+
+/**
+ * Checks the manifest attributes and generated rules that keep the stash out
+ * of backup and device transfer.
+ *
+ * @param {{ attributes: Record<string, string>, data: string, full: string }} backup - The manifest attributes and both XML documents.
+ * @throws Error naming the first requirement that does not hold.
+ */
+function assertBackup(backup) {
+  if (backup.attributes['android:allowBackup'] !== 'true') {
+    throw new Error('backup should stay enabled for the rest of the app');
+  }
+  if (backup.attributes['android:fullBackupContent'] !== backupPlugin.BACKUP_RULES) {
+    throw new Error(`android:fullBackupContent should be ${backupPlugin.BACKUP_RULES}`);
+  }
+  if (backup.attributes['android:dataExtractionRules'] !== backupPlugin.DATA_RULES) {
+    throw new Error(`android:dataExtractionRules should be ${backupPlugin.DATA_RULES}`);
+  }
+  const scope = '<include domain="sharedpref" path="."/>';
+  const secureStore = `<exclude domain="sharedpref" path="${backupPlugin.SECURE_STORE}"/>`;
+  if (occurrences(backup.data, scope) !== 2 || occurrences(backup.full, scope) !== 1) {
+    throw new Error('backup should stay limited to SharedPreferences in every section');
+  }
+  if (occurrences(backup.data, secureStore) !== 2 || occurrences(backup.full, secureStore) !== 1) {
+    throw new Error('SecureStore should stay excluded from backup in every section');
+  }
+  for (const file of [backupPlugin.STASH_FILE, backupPlugin.WINDOW_FILE]) {
+    const exclude = `<exclude domain="sharedpref" path="${file}"/>`;
+    if (occurrences(backup.data, exclude) !== 2) {
+      throw new Error(`${file} should be excluded from both cloud backup and device transfer`);
+    }
+    if (occurrences(backup.full, exclude) !== 1) {
+      throw new Error(`${file} should be excluded from the pre-Android-12 full backup`);
+    }
+  }
+}
+
+/**
+ * Proves the backup check itself rejects a manifest or rules that would leak.
+ */
+function checkBackupHarness() {
+  const good = {
+    attributes: {
+      'android:allowBackup': 'true',
+      'android:fullBackupContent': backupPlugin.BACKUP_RULES,
+      'android:dataExtractionRules': backupPlugin.DATA_RULES,
+    },
+    data: backupPlugin.dataExtractionRules(),
+    full: backupPlugin.backupRules(),
+  };
+  assertBackup(good);
+  const mustRefuse = [
+    [
+      'backup disabled',
+      { ...good, attributes: { ...good.attributes, 'android:allowBackup': 'false' } },
+    ],
+    [
+      'missing data rules',
+      { ...good, attributes: { ...good.attributes, 'android:dataExtractionRules': undefined } },
+    ],
+    [
+      'stash missing from the rules',
+      {
+        ...good,
+        data: good.data.replace(
+          `<exclude domain="sharedpref" path="${backupPlugin.STASH_FILE}"/>`,
+          '',
+        ),
+      },
+    ],
+    [
+      'auto-read window missing from the rules',
+      {
+        ...good,
+        data: good.data.replace(
+          `<exclude domain="sharedpref" path="${backupPlugin.WINDOW_FILE}"/>`,
+          '',
+        ),
+      },
+    ],
+    [
+      'SecureStore missing from the rules',
+      {
+        ...good,
+        data: good.data.replace(
+          `<exclude domain="sharedpref" path="${backupPlugin.SECURE_STORE}"/>`,
+          '',
+        ),
+      },
+    ],
+    [
+      'full backup missing an exclusion',
+      {
+        ...good,
+        full: good.full.replace(
+          `<exclude domain="sharedpref" path="${backupPlugin.WINDOW_FILE}"/>`,
+          '',
+        ),
+      },
+    ],
+    [
+      'full-backup attribute missing',
+      { ...good, attributes: { ...good.attributes, 'android:fullBackupContent': undefined } },
+    ],
+  ];
+  for (const [label, fixture] of mustRefuse) {
+    try {
+      assertBackup(fixture);
+      failures.push(`the backup fixture "${label}" should have been refused`);
+    } catch {
+      // Expected: the fixture is the leak this check exists to catch.
+    }
+  }
+}
+
+/**
+ * Asserts the backup exclusion in one resolved build.
+ *
+ * @param {object} config - The introspected config.
+ * @param {string} label - The build being described, for the failure message.
+ */
+function checkBackupRules(config, label) {
+  try {
+    assertBackup({
+      attributes: manifestOf(config).application[0].$,
+      data: backupPlugin.dataExtractionRules(),
+      full: backupPlugin.backupRules(),
+    });
+  } catch (error) {
+    failures.push(`${label}: ${error.message}`);
+  }
+}
+
+/**
  * Asserts what must hold however the build was configured.
  *
  * @param {object} config - The introspected config.
  * @param {string} label - The build being described, for the failure message.
  */
 function checkBothBuilds(config, label) {
+  checkBackupRules(config, label);
   const blocked = (manifestOf(config)['uses-permission'] ?? []).some(
     (entry) => entry.$['android:name'] === READ_SMS && entry.$['tools:node'] === 'remove',
   );
@@ -363,6 +509,7 @@ try {
     checkBothBuilds(optIn, 'opted-in');
 
     checkVersionCode();
+    checkBackupHarness();
 
     if (failures.length > 0) {
       console.error(
@@ -375,7 +522,8 @@ try {
     } else {
       console.log(
         'The resolved Android manifest wires up SMS auto-read in both build directions,\n' +
-          `routes the auto-read build to ${AUTO_READ_CHANNEL}, and ${VERSION_CODE_VARIABLE} is validated.`,
+          `routes the auto-read build to ${AUTO_READ_CHANNEL}, ${VERSION_CODE_VARIABLE} is validated,\n` +
+          'and the stash is excluded from backup and device transfer.',
       );
     }
   }

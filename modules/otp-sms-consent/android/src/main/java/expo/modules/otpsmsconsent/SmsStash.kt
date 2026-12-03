@@ -150,16 +150,30 @@ internal object SmsStash {
    * @param sender originating address, as the network gave it.
    * @param timestampMillis when the network handed the message over.
    * @param body the raw text.
+   * @param nowMillis the current wall-clock time, injected so clamping is testable.
    * @return whether the message is held after this call.
    */
   @Synchronized
-  fun put(context: Context, sender: String, timestampMillis: Long, body: String): Boolean {
+  fun put(
+    context: Context,
+    sender: String,
+    timestampMillis: Long,
+    body: String,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Boolean {
     val owner = connectionId(context)
     if (owner.isEmpty()) return false
     val id = identify(sender, timestampMillis, body)
-    val live = all(context)
+    val live = all(context, nowMillis)
     if (live.any { it.id == id }) return true
-    val entry = StashEntry(id, body, sender, timestampMillis, emptyList(), owner)
+    // A PDU timestamp is chosen by the sender's network and can be far in the
+    // future. Clamping it keeps a forged value from stretching the hold past
+    // its TTL or sorting ahead of every real message.
+    val receivedAt = timestampMillis.coerceIn(nowMillis - TTL_MILLIS, nowMillis)
+    // A back-dated PDU can land exactly on the oldest allowed instant, which
+    // all() already treats as expired. Do not hold what cannot be used.
+    if (nowMillis - receivedAt >= TTL_MILLIS) return false
+    val entry = StashEntry(id, body, sender, receivedAt, emptyList(), owner)
     val kept = (live + entry).sortedBy { it.receivedAt }.takeLast(MAX_ENTRIES)
     write(context, kept)
     return true

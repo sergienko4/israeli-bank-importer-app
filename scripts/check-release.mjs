@@ -882,6 +882,45 @@ function checkoutsOf(job) {
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
  */
+/**
+ * Asserts the release-namespace and publishing-environment boundaries.
+ *
+ * Previews live under `preview/`, cleanup may only delete there, and the OTA
+ * publish runs behind its own environment rather than beside the APK signer.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @returns {void}
+ */
+function checkReleaseNamespace(workflows) {
+  const rule = 'release namespace';
+  const preview = workflows.get('preview-update.yml')?.text ?? '';
+  check(
+    rule,
+    preview.includes('--branch "preview/$BRANCH"'),
+    'preview updates should publish under preview/<branch>',
+  );
+  const cleanup = workflows.get('branch-cleanup.yml')?.text ?? '';
+  check(
+    rule,
+    cleanup.includes('BRANCH: preview/${{ github.event.ref }}'),
+    'branch cleanup should delete only preview/<branch>',
+  );
+  const ota = workflows.get('release-ota.yml')?.doc;
+  const publish =
+    ota === undefined
+      ? undefined
+      : jobsOf(ota).find(([, job]) =>
+          (job.steps ?? []).some(
+            (step) => typeof step.run === 'string' && /\beas update\s/u.test(step.run),
+          ),
+        );
+  check(
+    rule,
+    publish?.[1].environment === 'release-publishing',
+    'the release OTA publish should run inside release-publishing',
+  );
+}
+
 function checkProvenance(workflows) {
   const rule = 'provenance';
   const verify = workflows.get(VERIFY);
@@ -2580,6 +2619,7 @@ export function collectReleaseFailures({
     if (external) {
       checkChannel(workflows);
     }
+    checkReleaseNamespace(workflows);
     checkProvenance(workflows);
     checkToken(workflows, actions);
     checkIsolation(workflows);
@@ -3070,6 +3110,40 @@ const FIXTURES = [
         'node scripts/verify-standard-apk.mjs',
         'node scripts/find-matching-update.mjs && node scripts/verify-standard-apk.mjs',
       );
+    },
+  },
+  {
+    name: 'preview branch without the namespace',
+    rule: 'release namespace',
+    message: /preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'preview-update.yml',
+        '--branch "preview/$BRANCH"',
+        '--branch "$BRANCH"',
+      );
+    },
+  },
+  {
+    name: 'cleanup outside the preview namespace',
+    rule: 'release namespace',
+    message: /cleanup should delete only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'branch-cleanup.yml',
+        'BRANCH: preview/${{ github.event.ref }}',
+        'BRANCH: ${{ github.event.ref }}',
+      );
+    },
+  },
+  {
+    name: 'OTA publish without release-publishing',
+    rule: 'release namespace',
+    message: /release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, 'release-ota.yml', '    environment: release-publishing\n', '');
     },
   },
 ];

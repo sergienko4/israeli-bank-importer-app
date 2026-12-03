@@ -2369,15 +2369,16 @@ function checkSecretBoundary(workflows) {
   const cleanupStep = stepsOfJob(build).find(
     (step) => step.name === 'Remove the build credentials',
   );
+  const expectedCleanup = [
+    'rm -f "$RUNNER_TEMP/upload.keystore" "$RUNNER_TEMP/sms-eas-env/eas-production.sanitized.env" "$RUNNER_TEMP/eas-production.resanitized.env"',
+    'rm -rf .eas/.env',
+  ];
   check(
     rule,
     cleanupStep?.if === 'always()' &&
       typeof cleanupStep.run === 'string' &&
-      cleanupStep.run.includes('upload.keystore') &&
-      cleanupStep.run.includes('eas-production.resanitized.env') &&
-      cleanupStep.run.includes('eas-production.sanitized.env') &&
-      cleanupStep.run.includes('.eas/.env'),
-    `${SMS_WORKFLOW} should always remove the key and both env files`,
+      JSON.stringify(logicalShellLines(cleanupStep.run)) === JSON.stringify(expectedCleanup),
+    `${SMS_WORKFLOW} should always remove the key and both env files in a pinned cleanup`,
   );
   const buildOutputs = build?.outputs ?? {};
   check(
@@ -2415,6 +2416,31 @@ function checkSecretBoundary(workflows) {
       comparisonSource.includes("'ANDROID_KEY_PASSWORD'") &&
       comparisonSource.includes("'EXPO_TOKEN'"),
     `${APK_SIGNATURE_CHECK} should remove every release credential from apksigner verification`,
+  );
+  const buildSteps = stepsOfJob(build);
+  const stepIndex = (predicate) => buildSteps.findIndex(predicate);
+  const setupNodeIndex = stepIndex((step) => step.uses === './.github/actions/setup-node');
+  const setupAndroidIndex = stepIndex(
+    (step) => step.uses === './.github/actions/setup-android-build',
+  );
+  const reSanitizeIndex = stepIndex(
+    (step) => typeof step.run === 'string' && step.run.includes('scripts/eas-env.mjs'),
+  );
+  const referenceIndex = stepIndex(
+    (step) => step.name === 'Download the standard APK of this release',
+  );
+  const keystoreIndex = stepIndex((step) => step.name === 'Write the upload keystore');
+  const buildIndex = stepIndex((step) => step.name === 'Build the SMS APK (Gradle on this runner)');
+  const cleanupIndex = stepIndex((step) => step.name === 'Remove the build credentials');
+  check(
+    rule,
+    [setupNodeIndex, setupAndroidIndex, reSanitizeIndex, referenceIndex].every(
+      (index) => index >= 0 && index < keystoreIndex,
+    ) &&
+      keystoreIndex >= 0 &&
+      keystoreIndex < buildIndex &&
+      buildIndex < cleanupIndex,
+    `${SMS_WORKFLOW} build-apk-sms should prepare before the keystore and clean up after the build`,
   );
   const expectedKeystore = [
     'if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then',
@@ -2816,6 +2842,45 @@ const FIXTURES = [
     },
   },
   {
+    name: 'pnpx runs an unpinned eas-cli',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: pnpx eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'volta installs an unpinned eas-cli',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: volta install eas-cli@latest\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'bun adds an unpinned eas-cli',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: bun add -g eas-cli@latest\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
     name: 'npm install with a flag before the subcommand',
     rule: 'eas-pin',
     message: /must not install eas-cli/u,
@@ -2877,6 +2942,45 @@ const FIXTURES = [
         STANDARD_WORKFLOW,
         "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
         "      - run: |\n          npx -y \\\n            eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'keystore written before the build setup',
+    rule: 'secret boundary',
+    message: /prepare before the keystore/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - uses: ./.github/actions/setup-node\n',
+        '      - name: Write the upload keystore\n        run: echo early\n      - uses: ./.github/actions/setup-node\n',
+      );
+    },
+  },
+  {
+    name: 'cleanup moved before the build',
+    rule: 'secret boundary',
+    message: /clean up after the build/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Build the SMS APK (Gradle on this runner)\n',
+        '      - name: Remove the build credentials\n        run: echo early\n      - name: Build the SMS APK (Gradle on this runner)\n',
+      );
+    },
+  },
+  {
+    name: 'cleanup loses the exact keystore path',
+    rule: 'secret boundary',
+    message: /pinned cleanup/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '"$RUNNER_TEMP/upload.keystore"',
+        'upload.keystore',
       );
     },
   },
@@ -3356,7 +3460,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 53;
+const MIN_FIXTURES = 59;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

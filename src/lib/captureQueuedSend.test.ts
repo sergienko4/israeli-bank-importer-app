@@ -34,6 +34,7 @@ const LEASE_MS = 20_000;
 const ALLOWANCE_MS = LEASE_MS - ACK_MARGIN_MS;
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 120_000 };
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://a.example.ts.net',
   accessToken: 'access',
   refreshToken: 'refresh',
@@ -42,6 +43,7 @@ const CONNECTION: Connection = {
 
 let held: StashedMessage[];
 let spent: string[];
+let claims: Set<string>;
 let drainHeld: ReturnType<typeof createSerialDrain>;
 /** Frees every queue a test held, so one failing test cannot stall the next. */
 let releases: (() => void)[];
@@ -72,6 +74,18 @@ function serialDrain(): ReturnType<typeof createSerialDrain> {
       loadSession,
       getPending: () => Promise.resolve([LIVE]),
       submit: submitWhileAllowed,
+      claim: (connectionId, requestId) => {
+        const key = `${connectionId}:${requestId}`;
+        if (claims.has(key)) return Promise.resolve(false);
+        claims.add(key);
+        return Promise.resolve(true);
+      },
+      release: (connectionId, requestId) => {
+        claims.delete(`${connectionId}:${requestId}`);
+        return Promise.resolve();
+      },
+      isSpent: () => Promise.resolve(false),
+      markSpent: () => Promise.resolve(),
       now: Date.now,
       list: () => Promise.resolve([...held]),
       consume: (id) => {
@@ -125,6 +139,7 @@ beforeEach(() => {
     { id: 'msg-1', body: 'Your code is 481920', sender: 'BANK', receivedAt: NOW, attempted: [] },
   ];
   spent = [];
+  claims = new Set();
   releases = [];
   drainHeld = serialDrain();
 });

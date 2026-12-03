@@ -56,6 +56,35 @@ describe('autoReadWindowDeadline', () => {
     const deadline = autoReadWindowDeadline([request('a', 48 * 60 * 60 * 1000)], NOW);
     expect(deadline).toBe(NOW + 10 * 60 * 1000);
   });
+
+  it('stays closed on a poll after the request stopped being answerable', () => {
+    const later = NOW + 11 * 60 * 1000;
+
+    expect(autoReadWindowDeadline([request('a', 48 * 60 * 60 * 1000)], later)).toBeNull();
+  });
+
+  it('ignores a request the importer says was raised in the future', () => {
+    const future = {
+      ...request('a', 48 * 60 * 60 * 1000),
+      createdAt: NOW + 5 * 60 * 1000,
+    };
+
+    expect(autoReadWindowDeadline([future], NOW)).toBeNull();
+  });
+
+  it('ignores a request with a non-finite time', () => {
+    const broken = { ...request('a', 60_000), createdAt: Number.NaN };
+    const noDeadline = { ...request('a', 60_000), deadline: Number.POSITIVE_INFINITY };
+
+    expect(autoReadWindowDeadline([broken], NOW)).toBeNull();
+    expect(autoReadWindowDeadline([noDeadline], NOW)).toBeNull();
+  });
+
+  it('closes exactly at createdAt + the cap', () => {
+    const atCap = { ...request('a', 48 * 60 * 60 * 1000), createdAt: NOW - 10 * 60 * 1000 };
+
+    expect(autoReadWindowDeadline([atCap], NOW)).toBeNull();
+  });
 });
 
 describe('syncAutoReadWindow', () => {

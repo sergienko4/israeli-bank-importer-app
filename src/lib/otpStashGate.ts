@@ -65,11 +65,13 @@ export async function syncStashGate(ports: StashGatePorts): Promise<StashGateRes
  *
  * Called from each switch, so the receiver's answer never lags the user's.
  *
+ * @param forcedOff - When true, close the flag without reading the stores; a
+ *   failed channel write must not re-arm capture from a stale cached value.
  * @returns What ended up allowed, and whether the flag was actually written.
  */
-export async function applyStashGate(): Promise<StashGateResult> {
+export async function applyStashGate(forcedOff = false): Promise<StashGateResult> {
   return syncStashGate({
-    isAllowed: loadBackgroundCaptureAllowed,
+    isAllowed: forcedOff ? () => Promise.resolve(false) : loadBackgroundCaptureAllowed,
     setEnabled: stash.setEnabled,
   });
 }

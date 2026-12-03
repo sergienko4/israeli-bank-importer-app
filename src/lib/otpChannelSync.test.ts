@@ -6,6 +6,7 @@ import * as SecureStore from 'expo-secure-store';
 
 import { getOtpSettings } from '../api/importerClient';
 import { writeSwitch } from './otpCaptureSwitch';
+import * as channelStore from './otpChannelStore';
 import {
   beginChannelChange,
   cacheOtpChannel,
@@ -89,12 +90,27 @@ describe('cacheOtpChannel', () => {
     expect(isChannelCacheDirty()).toBe(false);
   });
 
+  it('marks the channel stale when the new value cannot be written', async () => {
+    // Stored 'app', the importer reports 'telegram', and the write fails: the
+    // old key still says app, so an unforced gate read must not trust it.
+    mockGetItem.mockResolvedValue('app');
+    mockSet.mockRejectedValue(new Error('keystore locked'));
+    const markStale = jest.spyOn(channelStore, 'markOtpChannelStale');
+
+    await expect(cacheOtpChannel('telegram', session.baseUrl)).resolves.toBe(false);
+
+    expect(markStale).toHaveBeenCalledTimes(1);
+    expect(mockGate).toHaveBeenCalledWith(true);
+    markStale.mockRestore();
+  });
+
   it('still re-applies the gate when the cache could not be written', async () => {
     mockSet.mockRejectedValue(new Error('keystore locked'));
 
     await expect(cacheOtpChannel('app', session.baseUrl)).resolves.toBe(false);
     expect(isChannelCacheDirty()).toBe(true);
     expect(mockGate).toHaveBeenCalledTimes(1);
+    expect(mockGate).toHaveBeenCalledWith(true);
   });
 });
 

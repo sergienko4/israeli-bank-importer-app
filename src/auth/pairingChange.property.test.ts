@@ -27,7 +27,15 @@ jest.mock('../api/appTokens', () => ({
   refreshTokens: jest.fn(),
 }));
 jest.mock('../lib/biometrics', () => ({ authenticateBiometric: jest.fn() }));
-jest.mock('../lib/otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'generated-id' }));
+jest.mock('../lib/otpStashGate', () => ({
+  applyStashGate: jest.fn(),
+  forgetHeldMessages: jest.fn(),
+}));
+jest.mock('../lib/otpChannelStore', () => ({
+  ...jest.requireActual<Record<string, unknown>>('../lib/otpChannelStore'),
+  clearOtpChannel: jest.fn(),
+}));
 jest.mock('./connectionStore', () => ({
   clearConnection: jest.fn(),
   readConnection: jest.fn(),

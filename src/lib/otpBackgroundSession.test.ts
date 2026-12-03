@@ -23,6 +23,7 @@ import {
 } from './otpBackgroundSession';
 import { writeSwitch } from './otpCaptureSwitch';
 import { TASK_TIMEOUT_MS } from './otpDeadline';
+import { forgetHeldMessages } from './otpStashGate';
 
 jest.mock('../api/appTokens', () => ({
   ...jest.requireActual<Record<string, unknown>>('../api/appTokens'),
@@ -34,6 +35,8 @@ jest.mock('../auth/connectionStore', () => ({
   saveConnection: jest.fn(),
 }));
 jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
+jest.mock('./otpStashGate', () => ({ applyStashGate: jest.fn(), forgetHeldMessages: jest.fn() }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'minted-id' }));
 
 const mockedRefresh = refreshTokens as jest.MockedFunction<typeof refreshTokens>;
 const mockedLoad = loadConnection as jest.MockedFunction<typeof loadConnection>;
@@ -45,6 +48,8 @@ const NOW = 1_700_000_000_000;
 const BASE_URL = 'https://importer.example.ts.net';
 const FIFTEEN_MINUTES = 15 * 60_000;
 const PAIRING = 7;
+const mockedForgetHeld = forgetHeldMessages as jest.MockedFunction<typeof forgetHeldMessages>;
+const CONNECTION_ID = 'pair-1';
 
 /**
  * Lets every promise already queued run, including work behind the lock.
@@ -62,6 +67,7 @@ function nextTurn(): Promise<void> {
 function connection(overrides: Partial<Connection> = {}): Connection {
   return {
     baseUrl: BASE_URL,
+    connectionId: CONNECTION_ID,
     accessToken: 'access-at-unlock',
     refreshToken: 'refresh-at-unlock',
     expiresAt: NOW + FIFTEEN_MINUTES,
@@ -139,6 +145,7 @@ describe('loadUnattendedSession', () => {
     const h = harness(connection());
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-at-unlock',
       pairing: PAIRING,
     });
@@ -168,6 +175,7 @@ describe('loadUnattendedSession', () => {
     const h = harness(connection({ expiresAt: NOW - 1 }));
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed-1',
       pairing: PAIRING,
     });
@@ -178,6 +186,7 @@ describe('loadUnattendedSession', () => {
     const h = harness(connection({ expiresAt: NOW + RENEW_WITHIN_MS }));
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed-1',
       pairing: PAIRING,
     });
@@ -189,6 +198,7 @@ describe('loadUnattendedSession', () => {
     const h = harness(connection({ expiresAt: NOW + TASK_TIMEOUT_MS }));
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-at-unlock',
       pairing: PAIRING,
     });
@@ -208,6 +218,7 @@ describe('loadUnattendedSession', () => {
     const h = harness(connection());
     await expect(h.loader(() => 0)).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-at-unlock',
       pairing: PAIRING,
     });
@@ -238,6 +249,7 @@ describe('loadUnattendedSession', () => {
     const h = harness(connection({ expiresAt: NOW - 1 }));
     await expect(h.loader(() => 1)).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed-1',
       pairing: PAIRING,
     });
@@ -248,6 +260,7 @@ describe('loadUnattendedSession', () => {
     await h.loader();
     expect(h.stored()).toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       accessToken: WITHHELD_ACCESS,
       refreshToken: 'refresh-renewed-1',
       expiresAt: SAVED_EXPIRED,
@@ -259,6 +272,7 @@ describe('loadUnattendedSession', () => {
     await h.loader();
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed-1',
       pairing: PAIRING,
     });
@@ -277,6 +291,7 @@ describe('loadUnattendedSession', () => {
     await h.loader();
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed-1',
       pairing: PAIRING,
     });
@@ -291,6 +306,7 @@ describe('loadUnattendedSession', () => {
     await h.loader();
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed-2',
       pairing: PAIRING,
     });
@@ -305,6 +321,7 @@ describe('loadUnattendedSession', () => {
     h.advance(FIFTEEN_MINUTES);
     await expect(h.restart()()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed-2',
       pairing: PAIRING,
     });
@@ -317,6 +334,7 @@ describe('loadUnattendedSession', () => {
     await h.loader();
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed-1',
       pairing: PAIRING,
     });
@@ -324,10 +342,72 @@ describe('loadUnattendedSession', () => {
   });
 
   it('writes nothing when storage already holds the live token', async () => {
+    mockedForgetHeld.mockClear();
     const h = harness(connection());
     await h.loader();
     await h.loader();
     expect(h.save).not.toHaveBeenCalled();
+    expect(mockedForgetHeld).not.toHaveBeenCalled();
+  });
+
+  it('gives a stored pair with no id one, and keeps it across a restart', async () => {
+    // A pair written before the id existed can still answer a request, but its
+    // automatic-send records need a stable name. The first background load
+    // mints one and saves it withheld, exactly as a renewal is saved.
+    const h = harness(connection({ connectionId: undefined }));
+    await expect(h.loader()).resolves.toEqual({
+      baseUrl: BASE_URL,
+      connectionId: 'minted-id',
+      token: 'access-at-unlock',
+      pairing: PAIRING,
+    });
+    expect(h.stored()).toEqual({
+      baseUrl: BASE_URL,
+      connectionId: 'minted-id',
+      accessToken: WITHHELD_ACCESS,
+      refreshToken: 'refresh-at-unlock',
+      expiresAt: SAVED_EXPIRED,
+    });
+    expect(mockedForgetHeld).toHaveBeenCalled();
+    await expect(h.restart()()).resolves.toEqual({
+      baseUrl: BASE_URL,
+      connectionId: 'minted-id',
+      token: 'access-renewed-1',
+      pairing: PAIRING,
+    });
+  });
+
+  it('gives no session when a legacy pair id cannot be saved', async () => {
+    // Two ids for one pairing would mean two claims and two automatic sends.
+    // A background send is not worth that: the code can be typed by hand.
+    const h = harness(connection({ connectionId: undefined }));
+    h.save.mockRejectedValue(new Error('Keychain unavailable.'));
+
+    await expect(h.loader()).resolves.toBeNull();
+    await expect(h.loader()).resolves.toBeNull();
+    expect(h.refresh).not.toHaveBeenCalled();
+    expect(h.presented).toEqual([]);
+  });
+
+  it('uses the recorded id when a later save succeeds', async () => {
+    const h = harness(connection({ connectionId: undefined }));
+    h.save.mockRejectedValueOnce(new Error('Keychain unavailable.'));
+
+    await expect(h.loader()).resolves.toBeNull();
+    await expect(h.loader()).resolves.toEqual({
+      baseUrl: BASE_URL,
+      connectionId: 'minted-id',
+      token: 'access-at-unlock',
+      pairing: PAIRING,
+    });
+    expect(h.stored()).toEqual({
+      baseUrl: BASE_URL,
+      connectionId: 'minted-id',
+      accessToken: WITHHELD_ACCESS,
+      refreshToken: 'refresh-at-unlock',
+      expiresAt: SAVED_EXPIRED,
+    });
+    expect(mockedForgetHeld).toHaveBeenCalled();
   });
 
   it('defers to a newer pair the screen saved after an unlock', async () => {
@@ -338,6 +418,7 @@ describe('loadUnattendedSession', () => {
     );
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-unlocked',
       pairing: PAIRING,
     });
@@ -435,6 +516,7 @@ describe('loadUnattendedSession', () => {
       await jest.advanceTimersByTimeAsync(5_000);
       await expect(next).resolves.toEqual({
         baseUrl: BASE_URL,
+        connectionId: CONNECTION_ID,
         token: 'access-late',
         pairing: PAIRING,
       });
@@ -468,6 +550,7 @@ describe('loadUnattendedSession as every background path receives it', () => {
     mockedAllowed.mockResolvedValue(true);
     await expect(loadUnattendedSession()).resolves.toEqual({
       baseUrl: BASE_URL,
+      connectionId: CONNECTION_ID,
       token: 'access-renewed',
       pairing: currentPairing(),
     });

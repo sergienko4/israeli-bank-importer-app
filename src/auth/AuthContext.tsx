@@ -30,11 +30,13 @@ import { signIn } from './appAuthFlow';
 import {
   adoptConnection,
   dropConnection,
+  ensureConnectionId,
   isExpiring,
   refreshConnection,
+  restoreConnection,
   toSession,
 } from './appSession';
-import { type Connection, loadConnection, migrateLegacySecrets } from './connectionStore';
+import { type Connection, migrateLegacySecrets } from './connectionStore';
 import { currentPairing } from './pairingGeneration';
 
 /** Lifecycle of the app's connection to an importer. */
@@ -116,7 +118,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
 
   useEffect(() => {
     cleanUpLegacySecrets()
-      .then(loadConnection)
+      .then(restoreConnection)
       .then((saved) => {
         setConnection(saved ? { ...saved, pairing: currentPairing() } : null);
         setStatus(saved ? 'connected' : 'disconnected');
@@ -139,12 +141,12 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
 
   const connect = useCallback(async (baseUrl: string) => {
     const tokens = await signIn(baseUrl);
-    const next: Connection = {
+    const next: Connection = ensureConnectionId({
       baseUrl: normalizeBaseUrl(baseUrl),
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       expiresAt: tokens.expiresAt,
-    };
+    });
     await adoptConnection(next);
     setConnection({ ...next, pairing: currentPairing() });
     setSessionExpired(false);

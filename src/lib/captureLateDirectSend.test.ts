@@ -39,6 +39,7 @@ const CONNECTION_KEY = 'importer.connection.v2';
 const TASK_OVER_MS = TASK_BUDGET_MS + RENEWAL_GRACE_MS;
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 600_000 };
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://a.example.ts.net',
   accessToken: 'access',
   refreshToken: 'refresh',

@@ -28,8 +28,11 @@ let generation = 0;
  * The moment after which arriving messages should be ignored again.
  *
  * Unlike {@link pickExpectation}, which chooses the single request a captured
- * code answers, this takes the *longest* live deadline: the window has to stay
- * open as long as any request could still be satisfied.
+ * code answers, this takes the latest close among the requests that are still
+ * answerable: the window has to stay open as long as any request could still be
+ * satisfied. A request closes ten minutes after it was raised, or at its
+ * deadline when that is sooner, so the native window cannot outlive the
+ * JavaScript one by following a long importer deadline from poll to poll.
  *
  * @param pending - Requests the importer reports as awaiting a code.
  * @param now - Current time in epoch milliseconds.
@@ -39,13 +42,19 @@ export function autoReadWindowDeadline(
   pending: readonly PendingOtpRequest[],
   now: number,
 ): number | null {
-  const latest = pending
-    .filter((request) => request.deadline > now)
-    .reduce<number | null>(
-      (best, request) => (best === null || request.deadline > best ? request.deadline : best),
-      null,
-    );
-  return latest === null ? null : Math.min(latest, now + MAX_EXPECTATION_MS);
+  return pending.reduce<number | null>((best, request) => {
+    if (
+      !Number.isFinite(request.createdAt) ||
+      !Number.isFinite(request.deadline) ||
+      request.createdAt > now ||
+      request.deadline <= now
+    ) {
+      return best;
+    }
+    const closes = Math.min(request.deadline, request.createdAt + MAX_EXPECTATION_MS);
+    if (closes <= now) return best;
+    return best === null || closes > best ? closes : best;
+  }, null);
 }
 
 /**

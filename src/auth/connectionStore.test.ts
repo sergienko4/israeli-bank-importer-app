@@ -64,6 +64,11 @@ describe('connectionStore', () => {
     await expect(loadConnection()).resolves.toBeNull();
   });
 
+  it('reads a legacy connection that has no connection id', async () => {
+    store[V2_KEY] = JSON.stringify(CONNECTION);
+    await expect(loadConnection()).resolves.toEqual(CONNECTION);
+  });
+
   it.each([
     ['a corrupt entry', 'not-json'],
     ['an empty entry', ''],

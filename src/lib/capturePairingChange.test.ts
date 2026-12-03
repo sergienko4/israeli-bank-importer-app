@@ -22,7 +22,14 @@ import { forgetHeldMessages } from './otpStashGate';
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
-jest.mock('./otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
+jest.mock('./otpStashGate', () => ({
+  applyStashGate: jest.fn(),
+  forgetHeldMessages: jest.fn(),
+}));
+jest.mock('./otpChannelStore', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./otpChannelStore'),
+  clearOtpChannel: jest.fn(),
+}));
 
 const mockedGet = jest.mocked(SecureStore.getItemAsync);
 const mockedSet = jest.mocked(SecureStore.setItemAsync);
@@ -60,6 +67,7 @@ function message(id: string, code: string): StashedMessage {
  */
 function pairFor(baseUrl: string): Connection {
   return {
+    connectionId: baseUrl,
     baseUrl,
     accessToken: `access-${baseUrl}`,
     refreshToken: `refresh-${baseUrl}`,
@@ -91,8 +99,33 @@ function loadSession(): ReturnType<ReturnType<typeof createUnattendedSession>> {
   })();
 }
 
+/** Claims already taken in this test, keyed as the real ledger keys them. */
+let claims: Set<string>;
+
+/**
+ * The ledger ports the send now requires, in memory.
+ * @returns Claim, release and spent ports for one test.
+ */
+function ledgerPorts() {
+  return {
+    claim: (connectionId: string, requestId: string) => {
+      const key = `${connectionId}:${requestId}`;
+      if (claims.has(key)) return Promise.resolve(false);
+      claims.add(key);
+      return Promise.resolve(true);
+    },
+    release: (connectionId: string, requestId: string) => {
+      claims.delete(`${connectionId}:${requestId}`);
+      return Promise.resolve();
+    },
+    isSpent: () => Promise.resolve(false),
+    markSpent: () => Promise.resolve(),
+  };
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
+  claims = new Set();
   processLedger.forget();
   storage = new Map([
     ['otp.autoRead.v1', 'true'],
@@ -126,6 +159,7 @@ describe('a drain that loaded the session before the user moved away', () => {
         loadSession,
         getPending: () => Promise.resolve([LIVE]),
         submit: submitWhileAllowed,
+        ...ledgerPorts(),
         now: () => NOW,
         list: async () => {
           reads += 1;
@@ -167,6 +201,7 @@ describe('a capture from the waking message that loaded the session first', () =
           return [LIVE];
         },
         submit: submitWhileAllowed,
+        ...ledgerPorts(),
         now: () => NOW,
         remainingMs: () => 60_000,
       });

@@ -12,6 +12,7 @@ import { refreshTokens, SessionEndedError } from '../api/appTokens';
 import type { Session } from '../api/importerClient';
 import { answerInTime } from '../api/timedFetch';
 import { authenticateBiometric } from '../lib/biometrics';
+import { closeAutoReadWindow } from '../lib/otpAutoReadWindow';
 import { clearOtpChannel, markOtpChannelStale } from '../lib/otpChannelStore';
 import { applyStashGate, forgetHeldMessages } from '../lib/otpStashGate';
 import {
@@ -274,6 +275,7 @@ export async function restoreConnection(): Promise<Connection | null> {
  * screen disagreeing with storage.
  */
 async function clearPairingArtifacts(): Promise<void> {
+  closeAutoReadWindow();
   await forgetHeldMessages();
   try {
     await clearOtpChannel();

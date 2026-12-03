@@ -58,6 +58,19 @@ export function autoReadWindowDeadline(
 }
 
 /**
+ * Closes the native window immediately, even if no request was ever read.
+ *
+ * A pairing change forgets the messages held for the old one, so the window it
+ * opened must close in the same step rather than wait for the next poll.
+ *
+ * @returns Nothing.
+ */
+export function closeAutoReadWindow(): void {
+  generation += 1;
+  OtpSmsConsentModule?.closeAutoReadWindow();
+}
+
+/**
  * Writes the current window where the native receiver will find it.
  *
  * Does nothing on a build or platform without the native module, which is the
@@ -83,13 +96,13 @@ export async function syncAutoReadWindow(
   const mine = generation;
   const deadline = autoReadWindowDeadline(pending, now);
   if (deadline === null) {
-    OtpSmsConsentModule?.closeAutoReadWindow();
+    closeAutoReadWindow();
     return;
   }
   const allowed = await loadBackgroundCaptureAllowed();
   if (mine !== generation) return;
   if (!allowed) {
-    OtpSmsConsentModule?.closeAutoReadWindow();
+    closeAutoReadWindow();
     return;
   }
   OtpSmsConsentModule?.openAutoReadWindow(deadline);

@@ -26,7 +26,7 @@ export interface StashBinding {
   /** Forgets every held message. */
   clearStash: () => Promise<void>;
   /** Mirrors the user's auto-read preference and pairing where the receiver can read them. */
-  setStashEnabled: (enabled: boolean, connectionId: string) => void;
+  setStashEnabled: (enabled: boolean, connectionId?: string) => void;
 }
 
 /** The stash half of what {@link drainStash} needs. */
@@ -63,7 +63,12 @@ export function createStashAccess(binding: StashBinding | null): StashAccess {
     markAttempt: (id, requestId) => binding.markStashAttempt(id, requestId),
     clear: () => binding.clearStash(),
     setEnabled: (enabled, connectionId) => {
-      binding.setStashEnabled(enabled, connectionId);
+      try {
+        binding.setStashEnabled(enabled, connectionId);
+      } catch {
+        // A binary built before the pairing-aware receiver takes one argument.
+        binding.setStashEnabled(enabled);
+      }
     },
   };
 }

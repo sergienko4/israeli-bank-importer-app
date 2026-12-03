@@ -101,6 +101,19 @@ describe('syncAutoReadWindow', () => {
     expect(mockOpenWindow).toHaveBeenCalledWith(NOW + 60_000, 'pair-1');
   });
 
+  it('falls back to a one-argument open on a binary built before pairing', async () => {
+    const calls: number[] = [];
+    mockOpenWindow.mockImplementation((deadline: number, connectionId?: string) => {
+      if (connectionId !== undefined) throw new Error('too many arguments');
+      calls.push(deadline);
+    });
+    mockAllowed.mockResolvedValue(true);
+
+    await syncAutoReadWindow([request('a', 60_000)], NOW, 'pair-1');
+
+    expect(calls).toEqual([NOW + 60_000]);
+  });
+
   it('closes the window when the pairing has no id', async () => {
     mockAllowed.mockResolvedValue(true);
     await syncAutoReadWindow([request('a', 60_000)], NOW, '');

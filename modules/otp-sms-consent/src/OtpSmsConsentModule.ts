@@ -26,7 +26,7 @@ declare class OtpSmsConsentNativeModule extends NativeModule<{
    * reads. Synchronous because it must be durable before the request that
    * provokes the code is sent.
    */
-  openAutoReadWindow(expiresAtMillis: number, connectionId: string): void;
+  openAutoReadWindow(expiresAtMillis: number, connectionId?: string): void;
   /** Stops the auto-read receiver examining messages. Safe to call when idle. */
   closeAutoReadWindow(): void;
   /**
@@ -56,7 +56,7 @@ declare class OtpSmsConsentNativeModule extends NativeModule<{
    * and forgets the pairing. Synchronous because it must be durable before the
    * next message can arrive.
    */
-  setStashEnabled(enabled: boolean, connectionId: string): void;
+  setStashEnabled(enabled: boolean, connectionId?: string): void;
 }
 
 /** One held message, exactly as the native record delivers it. */

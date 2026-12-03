@@ -35,6 +35,31 @@ private const val TASK_NAME = "OtpSmsAutoRead"
  */
 private const val TASK_TIMEOUT_MS = 120_000L
 
+/**
+ * What one start of the service must do.
+ *
+ * A second start merged into a running task still has to answer a foreground
+ * start, because Android records that debt on the service even when the start
+ * is coalesced. The running instance may be ordinary after an earlier
+ * promotion failed, and Android ends the process at the deadline if the debt is
+ * never paid.
+ */
+internal enum class CaptureStart { RUN, COALESCE, COALESCE_PROMOTE }
+
+/**
+ * Chooses what a start must do.
+ *
+ * @param claimed whether this start won the one-task slot.
+ * @param owesForeground whether Android accepted it as a foreground start.
+ * @return the action for this start.
+ */
+internal fun captureStart(claimed: Boolean, owesForeground: Boolean): CaptureStart =
+  when {
+    claimed -> CaptureStart.RUN
+    owesForeground -> CaptureStart.COALESCE_PROMOTE
+    else -> CaptureStart.COALESCE
+  }
+
 /** Identifies this service's notification; any stable non-zero value works. */
 private const val NOTIFICATION_ID = 0x07B5
 
@@ -64,15 +89,21 @@ class OtpSmsAutoReadService : HeadlessJsTaskService() {
   private var ownsWake = false
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val owesForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) == true
     // One task at a time. A message arriving mid-run is already held, and the
     // running task drains the stash before it returns; the pending marker gives
     // it one follow-up for anything that landed after that drain.
     if (!CaptureWakes.tryStart()) {
       Log.i(LOG_TAG, "coalesced")
+      // The running instance may be ordinary after an earlier promotion failed,
+      // while Android still records this start's foreground debt. Pay it here;
+      // the running task releases the wake when it finishes.
+      if (captureStart(false, owesForeground) == CaptureStart.COALESCE_PROMOTE) {
+        promote()
+      }
       return START_NOT_STICKY
     }
     ownsWake = true
-    val owesForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) == true
     intent?.removeExtra(EXTRA_FOREGROUND_START)
     if (!promote() && owesForeground) {
       // Android accepted a foreground start, so it ends this process once the

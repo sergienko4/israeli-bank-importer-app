@@ -117,7 +117,12 @@ export async function syncAutoReadWindow(
     closeWindow();
     return;
   }
-  OtpSmsConsentModule?.openAutoReadWindow(deadline, owner);
+  try {
+    OtpSmsConsentModule?.openAutoReadWindow(deadline, owner);
+  } catch {
+    // A binary built before the pairing-aware receiver takes one argument.
+    OtpSmsConsentModule?.openAutoReadWindow(deadline);
+  }
 }
 
 /**

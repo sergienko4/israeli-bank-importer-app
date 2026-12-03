@@ -45,7 +45,7 @@ function binding(overrides: Partial<StashBinding> = {}) {
       return Promise.resolve();
     },
     setStashEnabled: (value, connectionId) => {
-      enabled.push({ on: value, connectionId });
+      enabled.push({ on: value, connectionId: connectionId ?? '' });
     },
     ...overrides,
   };
@@ -80,6 +80,19 @@ describe('createStashAccess with a native module', () => {
 
     await createStashAccess(b).markAttempt('msg-1', 'req-1');
     expect(attempts).toEqual([{ id: 'msg-1', requestId: 'req-1' }]);
+  });
+
+  it('falls back to the one-argument call on a binary built before pairing', () => {
+    const calls: { on: boolean }[] = [];
+    const { binding: b } = binding({
+      setStashEnabled: (on, connectionId) => {
+        if (connectionId !== undefined) throw new Error('too many arguments');
+        calls.push({ on });
+      },
+    });
+
+    createStashAccess(b).setEnabled(true, 'pair-1');
+    expect(calls).toEqual([{ on: true }]);
   });
 
   it('forwards the preference mirror both ways', () => {

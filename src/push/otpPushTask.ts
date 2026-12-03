@@ -61,7 +61,7 @@ async function wakeAndDrain(left: () => number): Promise<void> {
   const outcome = await wakeAutoReadWindow({
     loadSession: () => loadUnattendedSession(left),
     getPending: getPendingOtpUnattended,
-    syncWindow: syncAutoReadWindow,
+    syncWindow: (pending, connectionId) => syncAutoReadWindow(pending, Date.now(), connectionId),
     now: Date.now,
   });
   if (outcome === 'window-open') await drainHeldMessages(left);

@@ -50,6 +50,11 @@ the importer you point it at. Relevant concerns include:
   scrape is waiting for a code, or to reach it from another app.
   `READ_SMS` is blocked in every build.
 - Any leakage of credentials/tokens to logs, crash reports, or third parties.
+- **Push registration revocation.** Disconnecting asks the importer to forget
+  this device's push token, but that request is best-effort and signed with the
+  session being closed. If the session has already expired, the importer cannot
+  authenticate the request and keeps the stale registration until the device is
+  removed there; local credentials are erased regardless.
 
 ## Supported versions
 

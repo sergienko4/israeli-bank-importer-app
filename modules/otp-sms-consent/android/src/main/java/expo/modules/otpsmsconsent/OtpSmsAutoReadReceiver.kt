@@ -9,8 +9,8 @@ import android.telephony.SmsMessage
 import android.util.Log
 import com.facebook.react.HeadlessJsTaskService
 
-/** The key the message body travels under. The JavaScript task reads the same one. */
-internal const val EXTRA_MESSAGE_BODY = "body"
+/** The pairing the message was captured under; JavaScript refuses a mismatch. */
+internal const val EXTRA_CONNECTION_ID = "connectionId"
 
 /**
  * Set when Android accepted a foreground start, which the service then owes it.
@@ -41,14 +41,6 @@ private const val MAX_HELD_LENGTH = 640
 private val DIGIT_RUN = Regex("\\d{4,8}")
 
 /**
- * The body passed when the message was held rather than handed over.
- *
- * An empty payload is what tells the task to look at what is being held instead
- * of at this message, and the task already treats an absent body that way.
- */
-private const val HELD_RATHER_THAN_PASSED = ""
-
-/**
  * Hands an arriving one-time code to JavaScript with the user doing nothing.
  *
  * This receiver is present only in a build made with `OTP_SMS_AUTOREAD=1`; the
@@ -74,10 +66,12 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
       return
     }
     // The containment gate. A code is being waited for right now, so the
-    // message goes straight to JavaScript, exactly as it always has.
-    if (SmsExpectation.isLive(context)) {
+    // message goes straight to JavaScript, exactly as it always has, carrying
+    // the pairing the window was opened for.
+    val connectionId = SmsExpectation.current(context)
+    if (connectionId != null) {
       val body = readBody(intent) ?: return
-      deliver(context, body)
+      deliver(context, body, connectionId)
       return
     }
     // Nothing is waiting yet. Hold the message, then start JavaScript anyway so
@@ -88,7 +82,7 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
     // a receiver that only held the message would leave the code on disk until
     // the user next opened the app.
     if (hold(context, intent)) {
-      deliver(context, HELD_RATHER_THAN_PASSED)
+      deliver(context, HELD_RATHER_THAN_PASSED, null)
     } else {
       Log.i(LOG_TAG, "not-held")
     }
@@ -112,13 +106,12 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
     val first = parts.firstOrNull() ?: return false
     val body = bodyOf(parts) ?: return false
     if (body.length > MAX_HELD_LENGTH || !DIGIT_RUN.containsMatchIn(body)) return false
-    SmsStash.put(
+    return SmsStash.put(
       context,
       first.displayOriginatingAddress.orEmpty(),
       first.timestampMillis,
       body,
     )
-    return true
   }
 
   /**
@@ -134,10 +127,13 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
    * @param context used to start the service.
    * @param body the message to submit, or [HELD_RATHER_THAN_PASSED] to send the
    *   task to the stash instead.
+   * @param connectionId the pairing the body was captured under, or null when
+   *   the task is being sent to the stash.
    */
-  private fun deliver(context: Context, body: String) {
+  private fun deliver(context: Context, body: String, connectionId: String?) {
     val service = Intent(context, OtpSmsAutoReadService::class.java)
       .putExtra(EXTRA_MESSAGE_BODY, body)
+    if (connectionId != null) service.putExtra(EXTRA_CONNECTION_ID, connectionId)
     // A refusal here costs the user nothing beyond typing the code themselves,
     // which is exactly what happens in a build without this feature. Crashing
     // their phone over it would be a far worse trade.

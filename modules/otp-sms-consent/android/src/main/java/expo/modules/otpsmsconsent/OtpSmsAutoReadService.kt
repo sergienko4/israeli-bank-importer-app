@@ -35,6 +35,31 @@ private const val TASK_NAME = "OtpSmsAutoRead"
  */
 private const val TASK_TIMEOUT_MS = 120_000L
 
+/**
+ * What one start of the service must do.
+ *
+ * A second start merged into a running task still has to answer a foreground
+ * start, because Android records that debt on the service even when the start
+ * is coalesced. The running instance may be ordinary after an earlier
+ * promotion failed, and Android ends the process at the deadline if the debt is
+ * never paid.
+ */
+internal enum class CaptureStart { RUN, COALESCE, COALESCE_PROMOTE }
+
+/**
+ * Chooses what a start must do.
+ *
+ * @param claimed whether this start won the one-task slot.
+ * @param owesForeground whether Android accepted it as a foreground start.
+ * @return the action for this start.
+ */
+internal fun captureStart(claimed: Boolean, owesForeground: Boolean): CaptureStart =
+  when {
+    claimed -> CaptureStart.RUN
+    owesForeground -> CaptureStart.COALESCE_PROMOTE
+    else -> CaptureStart.COALESCE
+  }
+
 /** Identifies this service's notification; any stable non-zero value works. */
 private const val NOTIFICATION_ID = 0x07B5
 
@@ -60,8 +85,25 @@ internal const val LOG_TAG = "OtpSmsAutoRead"
  * finishes within ten seconds, which an ordinary capture does.
  */
 class OtpSmsAutoReadService : HeadlessJsTaskService() {
+  /** Whether this instance holds the one capture wake. */
+  private var ownsWake = false
+
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val owesForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) == true
+    // One task at a time. A message arriving mid-run is already held, and the
+    // running task drains the stash before it returns; the pending marker gives
+    // it one follow-up for anything that landed after that drain.
+    if (!CaptureWakes.tryStart()) {
+      Log.i(LOG_TAG, "coalesced")
+      // The running instance may be ordinary after an earlier promotion failed,
+      // while Android still records this start's foreground debt. Pay it here;
+      // the running task releases the wake when it finishes.
+      if (captureStart(false, owesForeground) == CaptureStart.COALESCE_PROMOTE) {
+        promote()
+      }
+      return START_NOT_STICKY
+    }
+    ownsWake = true
     intent?.removeExtra(EXTRA_FOREGROUND_START)
     if (!promote() && owesForeground) {
       // Android accepted a foreground start, so it ends this process once the
@@ -70,15 +112,54 @@ class OtpSmsAutoReadService : HeadlessJsTaskService() {
       // it, and a task cut short between spending a refresh token and saving
       // the next one would end the user's session. Stopping now costs only this
       // attempt, which the user covers by typing the code.
+      releaseWake()
       stopSelf(startId)
       return START_NOT_STICKY
     }
     val result = super.onStartCommand(intent, flags, startId)
     if (result == START_NOT_STICKY) {
       // No task was started, so nothing would ever stop this service.
+      releaseWake()
       stopSelf(startId)
     }
     return result
+  }
+
+  override fun onDestroy() {
+    // Release only after this service's own task set has emptied: the base
+    // class stops the service then, and a foreign task finishing (the push
+    // task shares this JavaScript context) must not hand the wake to another
+    // service while this one is still working.
+    releaseWake()
+    super.onDestroy()
+  }
+
+  /**
+   * Releases this instance's wake and starts the one follow-up it queued.
+   *
+   * The follow-up carries an empty body, which both tells the task to drain the
+   * stash and keeps the intent's extras non-empty so the base class builds a
+   * task config. It is best effort: if Android refuses the start, the message
+   * is still held and the next message or poll picks it up. Losing the wake
+   * costs latency, not the code.
+   */
+  private fun releaseWake() {
+    if (!ownsWake) return
+    ownsWake = false
+    if (!CaptureWakes.finish()) return
+    val next = Intent(this, OtpSmsAutoReadService::class.java)
+    followUpExtras().forEach { (key, value) -> next.putExtra(key, value) }
+    // Mirror the receiver's start: a foreground start must be answered, or
+    // Android ends the process for never calling startForeground. If that start
+    // is refused, an ordinary service can still finish before a freeze.
+    val foreground =
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        runCatching {
+          startForegroundService(next.putExtra(EXTRA_FOREGROUND_START, true))
+        }.isSuccess
+    if (foreground) return
+    next.removeExtra(EXTRA_FOREGROUND_START)
+    if (runCatching { startService(next) }.isFailure) Log.i(LOG_TAG, "follow-up-refused")
   }
 
   override fun getTaskConfig(intent: Intent?): HeadlessJsTaskConfig? {

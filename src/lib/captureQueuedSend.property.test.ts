@@ -16,7 +16,7 @@ import type { Connection } from '../auth/connectionStore';
 import { loadConnection, saveConnection } from '../auth/connectionStore';
 import { currentPairing } from '../auth/pairingGeneration';
 import { processLedger } from '../auth/tokenLedger';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import { captureSendAllowed, submitWhileAllowed } from './otpBackgroundGate';
 import { createUnattendedSession } from './otpBackgroundSession';
 import { writeSwitch } from './otpCaptureSwitch';
 import { ACK_MARGIN_MS, MIN_SEND_MS, SUBMIT_DEADLINE_MS, TASK_BUDGET_MS } from './otpDeadline';
@@ -24,6 +24,10 @@ import type { StashedMessage } from './otpStash';
 import { drainStash } from './otpStashDrain';
 import { createSerialDrain } from './otpStashRunner';
 
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn().mockResolvedValue(true),
+  isAutoReadBuild: () => true,
+}));
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
@@ -34,6 +38,7 @@ const mockedSubmit = jest.mocked(submitOtpUnattended);
 const NOW = 1_700_000_000_000;
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 600_000 };
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://a.example.ts.net',
   accessToken: 'access',
   refreshToken: 'refresh',
@@ -110,9 +115,11 @@ describe('a held code sent against its deadline (property)', () => {
               sender: 'BANK',
               receivedAt: NOW,
               attempted: [],
+              connectionId: 'pair-1',
             },
           ];
           let acknowledged = false;
+          const claims = new Set<string>();
           mockedSubmit.mockReset();
           mockedSubmit.mockImplementation(() => {
             events.push('sent');
@@ -124,7 +131,7 @@ describe('a held code sent against its deadline (property)', () => {
             drainStash({
               loadSession: () =>
                 createUnattendedSession({
-                  allowed: loadBackgroundCaptureAllowed,
+                  allowed: captureSendAllowed,
                   load: loadConnection,
                   save: saveConnection,
                   refresh: () => Promise.reject(new Error('a live token needs no renewal')),
@@ -134,6 +141,18 @@ describe('a held code sent against its deadline (property)', () => {
                 })(),
               getPending: () => Promise.resolve([live]),
               submit: submitWhileAllowed,
+              claim: (connectionId, requestId) => {
+                const key = `${connectionId}:${requestId}`;
+                if (claims.has(key)) return Promise.resolve(false);
+                claims.add(key);
+                return Promise.resolve(true);
+              },
+              release: (connectionId, requestId) => {
+                claims.delete(`${connectionId}:${requestId}`);
+                return Promise.resolve();
+              },
+              isSpent: () => Promise.resolve(false),
+              markSpent: () => Promise.resolve(),
               now: Date.now,
               list: () => Promise.resolve([...held]),
               consume: (id) => {

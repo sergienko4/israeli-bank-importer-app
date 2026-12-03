@@ -13,7 +13,7 @@ import { submitOtpUnattended } from '../api/importerClient';
 import { type Connection, loadConnection, saveConnection } from '../auth/connectionStore';
 import { currentPairing } from '../auth/pairingGeneration';
 import { processLedger } from '../auth/tokenLedger';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import { captureSendAllowed, submitWhileAllowed } from './otpBackgroundGate';
 import { createUnattendedSession } from './otpBackgroundSession';
 import { writeSwitch } from './otpCaptureSwitch';
 import { ACK_MARGIN_MS } from './otpDeadline';
@@ -21,6 +21,10 @@ import type { StashedMessage } from './otpStash';
 import { drainStash } from './otpStashDrain';
 import { createSerialDrain } from './otpStashRunner';
 
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn().mockResolvedValue(true),
+  isAutoReadBuild: () => true,
+}));
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
@@ -34,6 +38,7 @@ const LEASE_MS = 20_000;
 const ALLOWANCE_MS = LEASE_MS - ACK_MARGIN_MS;
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 120_000 };
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://a.example.ts.net',
   accessToken: 'access',
   refreshToken: 'refresh',
@@ -42,6 +47,7 @@ const CONNECTION: Connection = {
 
 let held: StashedMessage[];
 let spent: string[];
+let claims: Set<string>;
 let drainHeld: ReturnType<typeof createSerialDrain>;
 /** Frees every queue a test held, so one failing test cannot stall the next. */
 let releases: (() => void)[];
@@ -52,7 +58,7 @@ let releases: (() => void)[];
  */
 function loadSession(): ReturnType<ReturnType<typeof createUnattendedSession>> {
   return createUnattendedSession({
-    allowed: loadBackgroundCaptureAllowed,
+    allowed: captureSendAllowed,
     load: loadConnection,
     save: saveConnection,
     refresh: () => Promise.reject(new Error('a live token needs no renewal')),
@@ -72,6 +78,18 @@ function serialDrain(): ReturnType<typeof createSerialDrain> {
       loadSession,
       getPending: () => Promise.resolve([LIVE]),
       submit: submitWhileAllowed,
+      claim: (connectionId, requestId) => {
+        const key = `${connectionId}:${requestId}`;
+        if (claims.has(key)) return Promise.resolve(false);
+        claims.add(key);
+        return Promise.resolve(true);
+      },
+      release: (connectionId, requestId) => {
+        claims.delete(`${connectionId}:${requestId}`);
+        return Promise.resolve();
+      },
+      isSpent: () => Promise.resolve(false),
+      markSpent: () => Promise.resolve(),
       now: Date.now,
       list: () => Promise.resolve([...held]),
       consume: (id) => {
@@ -122,9 +140,17 @@ beforeEach(() => {
   mockedGet.mockImplementation((key) => Promise.resolve(storage.get(key) ?? null));
   mockedSubmit.mockResolvedValue({ ok: true });
   held = [
-    { id: 'msg-1', body: 'Your code is 481920', sender: 'BANK', receivedAt: NOW, attempted: [] },
+    {
+      id: 'msg-1',
+      body: 'Your code is 481920',
+      sender: 'BANK',
+      receivedAt: NOW,
+      attempted: [],
+      connectionId: 'pair-1',
+    },
   ];
   spent = [];
+  claims = new Set();
   releases = [];
   drainHeld = serialDrain();
 });

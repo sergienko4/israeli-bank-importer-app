@@ -1,6 +1,8 @@
 import {
   getConfig,
   getStatus,
+  removeBank,
+  saveConfig,
   type Session,
   setReauthHandler,
   setSessionGuard,
@@ -157,5 +159,78 @@ describe('concurrent requests that all expire at once', () => {
     await Promise.all([getStatus(session), getStatus(session), getStatus(session)]);
     expect(reauths).toBe(1);
     expect(seen.filter((header) => header === 'Bearer fresh')).toHaveLength(3);
+  });
+});
+
+describe('a replacement session from another origin', () => {
+  beforeEach(() => {
+    authHeaders = [];
+  });
+
+  it('sends the request to the original origin when the guard moved', async () => {
+    const urls: string[] = [];
+    globalThis.fetch = jest.fn((url: string, init?: RequestInit) => {
+      urls.push(String(url));
+      authHeaders.push(authOf(init));
+      return Promise.resolve(fakeResponse(200, { ok: true }));
+    }) as unknown as typeof fetch;
+    setSessionGuard(async () => ({ baseUrl: 'https://other:8080', token: 'other' }));
+
+    await expect(getConfig(session)).resolves.toEqual({ ok: true });
+
+    expect(urls).toEqual(['https://host:8080/api/config']);
+    expect(authHeaders).toEqual(['Bearer old']);
+  });
+
+  it('does not spend a re-auth when the guard already moved', async () => {
+    const reauth = jest.fn();
+    setSessionGuard(async () => ({ baseUrl: 'https://other:8080', token: 'other' }));
+    setReauthHandler(reauth);
+    globalThis.fetch = jest.fn(() => Promise.resolve(fakeResponse(401, {})));
+
+    await expect(getConfig(session)).rejects.toThrow('session has ended');
+    expect(reauth).not.toHaveBeenCalled();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a second origin after a 401', async () => {
+    let calls = 0;
+    globalThis.fetch = jest.fn(() => {
+      calls += 1;
+      return Promise.resolve(fakeResponse(401, {}));
+    });
+    setReauthHandler(async () => ({ baseUrl: 'https://other:8080', token: 'fresh' }));
+
+    await expect(getConfig(session)).rejects.toThrow('session has ended');
+    expect(calls).toBe(1);
+  });
+
+  it('does not retry a different pairing at the same address', async () => {
+    const paired: Session = { ...session, connectionId: 'pair-1' };
+    let calls = 0;
+    globalThis.fetch = jest.fn(() => {
+      calls += 1;
+      return Promise.resolve(fakeResponse(401, {}));
+    });
+    setReauthHandler(async () => ({ ...paired, connectionId: 'pair-2' }));
+
+    await expect(getConfig(paired)).rejects.toThrow('session has ended');
+    expect(calls).toBe(1);
+  });
+
+  it('keeps a queued save on the original origin', async () => {
+    const urls: string[] = [];
+    globalThis.fetch = jest.fn((url: string, init?: RequestInit) => {
+      urls.push(String(url));
+      authHeaders.push(authOf(init));
+      return Promise.resolve(fakeResponse(200, { ok: true }));
+    }) as unknown as typeof fetch;
+    setSessionGuard(async () => ({ baseUrl: 'https://other:8080', token: 'other' }));
+
+    await saveConfig(session, { banks: [] });
+    await removeBank(session, 'onezero');
+
+    expect(urls).toEqual(['https://host:8080/api/config', 'https://host:8080/api/banks/onezero']);
+    expect(authHeaders).toEqual(['Bearer old', 'Bearer old']);
   });
 });

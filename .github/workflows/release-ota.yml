@@ -60,6 +60,11 @@ jobs:
     name: Publish over-the-air update (${{ matrix.channel }})
     needs: verify
     runs-on: ubuntu-latest
+    # Publishing sits behind an owner-configured environment, separate from the
+    # signing one. Until that environment is protected and a publish-only token
+    # lives there, the repository EXPO_TOKEN remains reachable from other jobs;
+    # this is a boundary, not yet a secret split.
+    environment: release-publishing
     strategy:
       # Each leg feeds its own channel, so one failing must not cancel the other.
       fail-fast: false
@@ -95,10 +100,14 @@ jobs:
           persist-credentials: false
       - if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/setup-node
+        with:
+          cache: 'false'
       - if: steps.guard.outputs.run == 'true'
         uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
         with:
-          eas-version: latest
+          eas-version: 27.11.0
+          eas-cache: false
+          packager: npm
       - if: steps.guard.outputs.run == 'true'
         name: Point the bundle at this account's update server
         # `updates.url` is derived from the committed project id rather than

@@ -4,6 +4,11 @@ name: Release APK
 # sideload it without the Play Store. There is no iOS equivalent: iOS cannot be
 # sideloaded from a web link, and no distribution channel is set up for it.
 #
+# The build and the publish are separate jobs. The build job runs the EAS CLI
+# and holds `EXPO_TOKEN` but no write token; the publish job holds
+# `contents: write` and runs no EAS command. A run-time-resolved CLI therefore
+# cannot rewrite the workspace that later executes with release authority.
+#
 # This is a reusable workflow rather than a `release: published` listener.
 # release-please tags and publishes with the default GITHUB_TOKEN, and GitHub
 # deliberately does not start new workflow runs from GITHUB_TOKEN events, so a
@@ -30,8 +35,8 @@ on:
         required: true
         type: string
 
-# Least privilege: the workflow token is read-only by default and only the build
-# job opts in to the write it needs to attach the APK asset.
+# Least privilege: the workflow token is read-only by default and only the
+# publish job opts in to the write it needs to attach the APK asset.
 permissions:
   contents: read
 
@@ -54,11 +59,13 @@ jobs:
       tag: ${{ inputs.tag }}
 
   build-apk:
-    name: Build & attach Android APK
+    name: Build Android APK
     needs: verify
     runs-on: ubuntu-latest
     permissions:
-      contents: write # `gh release upload` attaches the APK to the release
+      contents: read
+    outputs:
+      run: ${{ steps.guard.outputs.run }}
     steps:
       - name: Gate on EXPO_TOKEN
         id: guard
@@ -80,10 +87,14 @@ jobs:
           persist-credentials: false
       - if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/setup-node
+        with:
+          cache: 'false'
       - if: steps.guard.outputs.run == 'true'
         uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
         with:
-          eas-version: latest
+          eas-version: 27.11.0
+          eas-cache: false
+          packager: npm
       - if: steps.guard.outputs.run == 'true'
         name: Point the build at this account's update server
         # `updates.url` is derived from the committed project id. It is
@@ -106,7 +117,6 @@ jobs:
         run: |
           URL=$(jq -r '.[0].artifacts.applicationArchiveUrl // .[0].artifacts.buildUrl' \
             "$RUNNER_TEMP/eas-build.json")
-          rm -f "$RUNNER_TEMP/eas-build.json"
           case "$URL" in
             https://*) : ;;
             *) echo "::error::Unexpected APK artifact URL"; exit 1 ;;
@@ -118,27 +128,140 @@ jobs:
           APK_URL: ${{ steps.build.outputs.url }}
         run: curl -fL -o israeli-bank-importer.apk "$APK_URL"
       - if: steps.guard.outputs.run == 'true'
-        name: Preserve and withdraw the SMS APK
+        name: Stage the APK and EAS metadata
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-apk"
+          cp israeli-bank-importer.apk "$RUNNER_TEMP/release-apk/"
+          cp "$RUNNER_TEMP/eas-build.json" "$RUNNER_TEMP/release-apk/"
+      - if: steps.guard.outputs.run == 'true'
+        name: Upload the APK and EAS metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-apk
+          path: ${{ runner.temp }}/release-apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-apk:
+    name: Verify & attach Android APK
+    needs: [verify, build-apk]
+    if: needs.build-apk.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # `gh release upload` attaches the APK to the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - name: Ensure the APK tools
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            echo "::error::ANDROID_HOME is not set"
+            exit 1
+          fi
+          if ! find "$ANDROID_HOME/build-tools" -maxdepth 2 -name aapt2 -print -quit | grep -q .; then
+            echo "::error::aapt2 is missing from the runner"
+            exit 1
+          fi
+          if ! find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner -print -quit | grep -q .; then
+            echo "::error::apksigner is missing from the runner"
+            exit 1
+          fi
+      - name: Download the APK and EAS metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-apk
+          path: ${{ runner.temp }}/release-apk
+      - name: Download the previous release anchor
+        # The current tag has no asset yet, so the signer anchor is the newest
+        # earlier release, or an owner-provided committed digest.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/anchor"
+          if [ -f security/apk-signer.sha256 ]; then
+            exit 0
+          fi
+          PREVIOUS_TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 \
+            --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName' | grep -Fvx "$RELEASE_TAG" | head -1)
+          if [ -z "$PREVIOUS_TAG" ]; then
+            echo "::error::No previous release APK and no security/apk-signer.sha256; add the committed signer digest (owner Q9)."
+            exit 1
+          fi
+          gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/anchor"
+      - name: Verify the standard APK identity
+        # The artifact URL is whatever EAS printed. Verify the package, version,
+        # tag version and signer before the SMS APK is withdrawn. The verifier
+        # runs without GH_TOKEN so the APK parsers do not inherit write access.
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          APK="$RUNNER_TEMP/release-apk/israeli-bank-importer.apk"
+          METADATA="$RUNNER_TEMP/release-apk/eas-build.json"
+          APP_VERSION="${RELEASE_TAG#israeli-bank-importer-app-v}"
+          if [ -f security/apk-signer.sha256 ]; then
+            node scripts/verify-standard-apk.mjs \
+              --apk "$APK" --metadata "$METADATA" \
+              --expected-version-name "$APP_VERSION" \
+              --expected-signer-sha256 "$(cat security/apk-signer.sha256)"
+          else
+            node scripts/verify-standard-apk.mjs \
+              --apk "$APK" --metadata "$METADATA" \
+              --expected-version-name "$APP_VERSION" \
+              --anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"
+          fi
+      - name: Preserve and withdraw the SMS APK
         id: prepare-upload
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: node scripts/standard-apk-replacement.mjs --prepare
-      - if: steps.guard.outputs.run == 'true'
-        name: Attach APK to the GitHub Release
+      - name: Attach APK to the GitHub Release
         id: upload
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
-        run: gh release upload "$RELEASE_TAG" israeli-bank-importer.apk --clobber
+        run: |
+          cd "$RUNNER_TEMP/release-apk"
+          gh release upload "$RELEASE_TAG" israeli-bank-importer.apk \
+            --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Check the standard APK is present
+        id: standard-present
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          ASSET=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets \
+            --jq '.assets[] | select(.name=="israeli-bank-importer.apk") | "\(.state) \(.size)"')
+          STATE=${ASSET%% *}
+          SIZE=${ASSET#* }
+          if [ "$STATE" != "uploaded" ] || [ -z "$SIZE" ] || [ "$SIZE" -le 0 ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/present"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/present"
+          if cmp -s "$RUNNER_TEMP/present/israeli-bank-importer.apk" \
+            "$RUNNER_TEMP/release-apk/israeli-bank-importer.apk"; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Restore the SMS APK after standard replacement
-        if: success() && steps.prepare-upload.outputs.restore_sms == 'true'
+        if: always() && steps.prepare-upload.outputs.restore_sms == 'true' && steps.standard-present.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: node scripts/standard-apk-replacement.mjs --restore
-      - if: always() && steps.guard.outputs.run == 'true' && steps.upload.outcome == 'success'
-        name: Keep the standard APK first for older apps
+      - name: Keep the standard APK first for older apps
+        if: always()
         uses: ./.github/actions/guard-apk-order
         with:
           release_tag: ${{ inputs.tag }}
@@ -166,5 +289,5 @@ jobs:
             echo "2. Run **Release SMS APK** for \`$RELEASE_TAG\`."
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Remove the preserved SMS APK
-        if: always() && steps.guard.outputs.run == 'true'
+        if: always()
         run: rm -rf "$RUNNER_TEMP/release-asset-backup"

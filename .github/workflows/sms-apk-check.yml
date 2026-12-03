@@ -28,6 +28,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'patches/**'
+      - 'plugins/**'
       - 'modules/**'
       - 'assets/**'
       - 'scripts/apk-signature-profile.mjs'
@@ -41,6 +42,11 @@ on:
         description: Commit or branch to check.
         required: false
         type: string
+      cache:
+        description: Whether to restore the npm cache.
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -65,6 +71,8 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref || github.sha }}
       - uses: ./.github/actions/setup-node
+        with:
+          cache: ${{ inputs.cache }}
       - uses: ./.github/actions/setup-android-build
       - name: Build with a throwaway key
         # There is no release APK to match here, so --self-reference takes the
@@ -163,6 +171,8 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref || github.sha }}
       - uses: ./.github/actions/setup-node
+        with:
+          cache: ${{ inputs.cache }}
       - uses: ./.github/actions/setup-android-build
       - name: Generate the Android project
         run: npx expo prebuild --platform android --clean --no-install

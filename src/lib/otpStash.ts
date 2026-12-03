@@ -56,6 +56,8 @@ export interface StashedMessage {
   readonly receivedAt: number;
   /** Requests this message has already been submitted against. */
   readonly attempted: readonly string[];
+  /** The pairing the message was captured under. Legacy entries have none. */
+  readonly connectionId?: string;
 }
 
 /** A held message and the code it turned out to contain. */
@@ -67,17 +69,23 @@ export interface StashedCode {
 }
 
 /**
- * Discards held messages that have aged out.
+ * Discards held messages that have aged out or are dated in the future.
+ *
+ * The timestamp comes from the network, so a future value would otherwise stay
+ * live until the device clock caught up. The native stash drops the same
+ * entries; this check keeps the JS-only release from selecting one first.
  *
  * @param entries - Everything currently held.
  * @param now - Current time in epoch milliseconds.
- * @returns Only those still inside {@link STASH_TTL_MS}.
+ * @returns Only those dated at or before now and inside {@link STASH_TTL_MS}.
  */
 export function liveStashEntries(
   entries: readonly StashedMessage[],
   now: number,
 ): StashedMessage[] {
-  return entries.filter((entry) => now - entry.receivedAt < STASH_TTL_MS);
+  return entries.filter(
+    (entry) => entry.receivedAt <= now && now - entry.receivedAt < STASH_TTL_MS,
+  );
 }
 
 /**
@@ -95,16 +103,37 @@ export function liveStashEntries(
  * the device. Filtering here would strand that body for the rest of the hold.
  *
  * @param entries - Everything currently held.
- * @param code - The code that was submitted.
- * @param now - Current time in epoch milliseconds.
+ * @param query - The submitted code, the clock and the pairing it belongs to.
  * @returns Every live message whose body carries that code.
  */
 export function stashedCopiesOf(
   entries: readonly StashedMessage[],
-  code: string,
-  now: number,
+  query: CopyQuery,
 ): StashedMessage[] {
-  return liveStashEntries(entries, now).filter((entry) => extractOtpCode(entry.body) === code);
+  return liveStashEntries(entries, query.now).filter(
+    (entry) =>
+      entry.connectionId === query.connectionId && extractOtpCode(entry.body) === query.code,
+  );
+}
+
+/** What {@link stashedCopiesOf} needs to identify every live copy. */
+export interface CopyQuery {
+  /** The code that was submitted. */
+  readonly code: string;
+  /** Current time in epoch milliseconds. */
+  readonly now: number;
+  /** The pairing every acknowledged copy must belong to. */
+  readonly connectionId: string;
+}
+
+/** What {@link selectStashedCode} needs to answer one request. */
+export interface SelectionQuery {
+  /** The request a code would be submitted against. */
+  readonly requestId: string;
+  /** Current time in epoch milliseconds. */
+  readonly now: number;
+  /** The pairing the code must have been captured under. */
+  readonly connectionId: string;
 }
 
 function spent(entry: StashedMessage): boolean {
@@ -124,17 +153,21 @@ function spent(entry: StashedMessage): boolean {
  * A message marked {@link STASH_SPENT} is skipped whoever is asking.
  *
  * @param entries - Everything currently held.
- * @param requestId - The request a code would be submitted against.
- * @param now - Current time in epoch milliseconds.
+ * @param query - The request, the clock and the pairing it may answer for.
  * @returns The code and the message it came from, or null when none qualifies.
  */
 export function selectStashedCode(
   entries: readonly StashedMessage[],
-  requestId: string,
-  now: number,
+  query: SelectionQuery,
 ): StashedCode | null {
-  const candidates = liveStashEntries(entries, now)
-    .filter((entry) => !spent(entry) && !entry.attempted.includes(requestId))
+  if (query.connectionId === '') return null;
+  const candidates = liveStashEntries(entries, query.now)
+    .filter(
+      (entry) =>
+        entry.connectionId === query.connectionId &&
+        !spent(entry) &&
+        !entry.attempted.includes(query.requestId),
+    )
     .map((entry) => ({ entry, code: extractOtpCode(entry.body) }))
     .filter((candidate): candidate is StashedCode => candidate.code !== null);
   if (new Set(candidates.map((candidate) => candidate.code)).size !== 1) {

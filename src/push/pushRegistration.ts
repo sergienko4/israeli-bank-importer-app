@@ -16,22 +16,39 @@ function projectId(): string | undefined {
   return extra?.eas?.projectId;
 }
 
+/** How to mint the token: a sign-in may prompt, a disconnect must not. */
+export interface PushTokenOptions {
+  /**
+   * Whether a missing notification permission may be requested.
+   *
+   * A sign-in may show the prompt; a disconnect only needs the token the device
+   * already registered, and must not ask the user for anything on the way out.
+   */
+  readonly requestPermission?: boolean;
+}
+
 /**
- * Requests notification permission and resolves this device's Expo push token.
+ * Resolves this device's Expo push token.
+ *
+ * @param options - Whether a missing permission may be requested.
  * @returns The Expo push token, or null when unavailable or permission is denied.
  */
-export async function getPushToken(): Promise<string | null> {
+export async function getPushToken({ requestPermission = true }: PushTokenOptions = {}): Promise<
+  string | null
+> {
   if (!Device.isDevice) {
     return null;
   }
-  const current = await Notifications.getPermissionsAsync();
-  let granted = current.granted;
-  if (!granted) {
-    const requested = await Notifications.requestPermissionsAsync();
-    granted = requested.granted;
-  }
-  if (!granted) {
-    return null;
+  if (requestPermission) {
+    const current = await Notifications.getPermissionsAsync();
+    let granted = current.granted;
+    if (!granted) {
+      const requested = await Notifications.requestPermissionsAsync();
+      granted = requested.granted;
+    }
+    if (!granted) {
+      return null;
+    }
   }
   const id = projectId();
   const token = await Notifications.getExpoPushTokenAsync(id ? { projectId: id } : undefined);

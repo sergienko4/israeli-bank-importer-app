@@ -16,7 +16,7 @@ import type { Session } from '../api/importerClient';
 import { getOtpSettings } from '../api/importerClient';
 import type { OtpChannel } from '../api/otp';
 import { currentPairing } from '../auth/pairingGeneration';
-import { saveOtpChannel, StaleChannelOwnerError } from './otpChannelStore';
+import { markOtpChannelStale, saveOtpChannel, StaleChannelOwnerError } from './otpChannelStore';
 import { applyStashGate } from './otpStashGate';
 
 /** Bumped for every channel publication, so stale reads can be discarded. */
@@ -87,7 +87,10 @@ export async function cacheOtpChannel(
     }
     dirty = true;
     dirtyRevision += 1;
-    await applyStashGate();
+    // The stored value still names the channel that was replaced. Until a
+    // successful publication replaces it, no unforced gate read may trust it.
+    markOtpChannelStale();
+    await applyStashGate(true);
     return false;
   }
 }

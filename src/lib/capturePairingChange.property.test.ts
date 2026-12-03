@@ -17,7 +17,7 @@ import { adoptConnection, dropConnection } from '../auth/appSession';
 import { type Connection, loadConnection, saveConnection } from '../auth/connectionStore';
 import { currentPairing } from '../auth/pairingGeneration';
 import { processLedger } from '../auth/tokenLedger';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import { captureSendAllowed, submitWhileAllowed } from './otpBackgroundGate';
 import { createUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage } from './otpBackgroundSubmit';
 import { SendRefusedError } from './otpCaptureSwitch';
@@ -25,10 +25,21 @@ import type { StashedMessage } from './otpStash';
 import { drainStash } from './otpStashDrain';
 import { forgetHeldMessages } from './otpStashGate';
 
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn().mockResolvedValue(true),
+  isAutoReadBuild: () => true,
+}));
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
-jest.mock('./otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
+jest.mock('./otpStashGate', () => ({
+  applyStashGate: jest.fn(),
+  forgetHeldMessages: jest.fn(),
+}));
+jest.mock('./otpChannelStore', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./otpChannelStore'),
+  clearOtpChannel: jest.fn(),
+}));
 
 const mockedGet = jest.mocked(SecureStore.getItemAsync);
 const mockedSet = jest.mocked(SecureStore.setItemAsync);
@@ -53,15 +64,17 @@ type Path = 'from-message' | 'from-held';
  * A held message carrying one code.
  * @param id - The message's identity.
  * @param code - The code in its body.
+ * @param connectionId - The pairing the message was captured under.
  * @returns The message as the native side would hold it.
  */
-function message(id: string, code: string): StashedMessage {
+function message(id: string, code: string, connectionId: string): StashedMessage {
   return {
     id,
     body: `Your code is ${code}`,
     sender: 'BANK',
     receivedAt: NOW - 1_000,
     attempted: [],
+    connectionId,
   };
 }
 
@@ -73,6 +86,7 @@ function message(id: string, code: string): StashedMessage {
  */
 function pairFor(baseUrl: string, expiresAt: number): Connection {
   return {
+    connectionId: baseUrl,
     baseUrl,
     accessToken: `access-${baseUrl}`,
     refreshToken: `refresh-${baseUrl}`,
@@ -123,7 +137,7 @@ describe('changing the pairing while capture runs (property)', () => {
               JSON.stringify(pairFor(IMPORTER_A, expired ? NOW - 1 : NOW + TOKEN_TTL)),
             ],
           ]);
-          let held: StashedMessage[] = [message('old', '481920')];
+          let held: StashedMessage[] = [message('old', '481920', IMPORTER_A)];
           const events: string[] = [];
           const later = <T>(effect: () => T): Promise<T> =>
             s.schedule(Promise.resolve()).then(effect);
@@ -161,13 +175,13 @@ describe('changing the pairing while capture runs (property)', () => {
               held = [];
             }),
           );
-          mockedSubmit.mockImplementation((session) => {
-            events.push(`sent to ${session.baseUrl}`);
+          mockedSubmit.mockImplementation((session, requestId, code) => {
+            events.push(`sent ${code}/${requestId} to ${session.baseUrl}`);
             return later(() => ({ ok: true }));
           });
 
           const loader = createUnattendedSession({
-            allowed: loadBackgroundCaptureAllowed,
+            allowed: captureSendAllowed,
             load: loadConnection,
             save: saveConnection,
             refresh: (baseUrl) =>
@@ -191,6 +205,11 @@ describe('changing the pairing while capture runs (property)', () => {
                 throw error;
               }
             },
+            capturedConnectionId: IMPORTER_A,
+            claim: () => Promise.resolve(true),
+            release: () => Promise.resolve(),
+            isSpent: () => Promise.resolve(false),
+            markSpent: () => Promise.resolve(),
             now: () => NOW,
             remainingMs: () => 60_000,
           };
@@ -215,9 +234,15 @@ describe('changing the pairing while capture runs (property)', () => {
                       }),
                     stillOwned: () => true,
                   }),
-            ).catch(() => 'threw');
+            )
+              .then((outcome) => outcome)
+              .then((outcome) => {
+                if (outcome === 'not-allowed') events.push('refused');
+                return outcome;
+              })
+              .catch(() => 'threw');
           const arrival = after(arrivalAfter, () => {
-            held = [...held, message('new', '735102')];
+            held = [...held, message('new', '735102', IMPORTER_B)];
           });
           // Each capture starts at a moment the scheduler picks, and the change
           // and the new message after a generated number of turns, so the change
@@ -236,10 +261,13 @@ describe('changing the pairing while capture runs (property)', () => {
           const changed = events.findIndex(
             (event) => event === 'B stored' || event === 'A cleared',
           );
-          if (events.includes(`sent to ${IMPORTER_A}`)) reached[path].sentToA += 1;
+          if (events.some((event) => event.endsWith(`to ${IMPORTER_A}`)))
+            reached[path].sentToA += 1;
           if (events.includes('refused')) reached[path].refused += 1;
           expect(changed).toBeGreaterThanOrEqual(0);
-          expect(events.slice(changed + 1)).not.toContain(`sent to ${IMPORTER_A}`);
+          expect(
+            events.slice(changed + 1).some((event) => event.endsWith(`to ${IMPORTER_A}`)),
+          ).toBe(false);
         },
       ),
       { numRuns: 1000 },

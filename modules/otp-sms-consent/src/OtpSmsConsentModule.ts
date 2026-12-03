@@ -20,11 +20,13 @@ declare class OtpSmsConsentNativeModule extends NativeModule<{
   /**
    * Lets the auto-read receiver examine messages until `expiresAtMillis`.
    *
-   * Only meaningful in a build carrying the auto-read receiver; elsewhere it
-   * writes a value nothing reads. Synchronous because it must be durable
-   * before the request that provokes the code is sent.
+   * The connection id travels with the window so a message handed straight to
+   * JavaScript records the pairing it was captured under. Only meaningful in a
+   * build carrying the auto-read receiver; elsewhere it writes values nothing
+   * reads. Synchronous because it must be durable before the request that
+   * provokes the code is sent.
    */
-  openAutoReadWindow(expiresAtMillis: number): void;
+  openAutoReadWindow(expiresAtMillis: number, connectionId?: string): void;
   /** Stops the auto-read receiver examining messages. Safe to call when idle. */
   closeAutoReadWindow(): void;
   /**
@@ -49,10 +51,12 @@ declare class OtpSmsConsentNativeModule extends NativeModule<{
    * Mirrors the user's auto-read preference natively.
    *
    * The receiver consults this before holding anything, so a refusal costs no
-   * JavaScript at all. Passing false also empties the stash. Synchronous
-   * because it must be durable before the next message can arrive.
+   * JavaScript at all. The connection id is written beside the flag and copied
+   * onto every message the receiver holds; passing false also empties the stash
+   * and forgets the pairing. Synchronous because it must be durable before the
+   * next message can arrive.
    */
-  setStashEnabled(enabled: boolean): void;
+  setStashEnabled(enabled: boolean, connectionId?: string): void;
 }
 
 /** One held message, exactly as the native record delivers it. */
@@ -67,6 +71,8 @@ export interface NativeStashedMessage {
   receivedAt: number;
   /** Requests this message has already been submitted against. */
   attempted: string[];
+  /** The pairing the message was captured under. Empty only on legacy data. */
+  connectionId: string;
 }
 
 /**

@@ -16,6 +16,7 @@ const NATIVE = {
   sender: '+972500000000',
   receivedAt: 1_700_000_000_000,
   attempted: ['req-0'],
+  connectionId: 'pair-1',
 };
 
 /**
@@ -27,7 +28,7 @@ const NATIVE = {
 function binding(overrides: Partial<StashBinding> = {}) {
   const consumed: string[] = [];
   const attempts: { id: string; requestId: string }[] = [];
-  const enabled: boolean[] = [];
+  const enabled: { on: boolean; connectionId: string }[] = [];
   let cleared = 0;
   const base: StashBinding = {
     listStashedMessages: () => Promise.resolve([NATIVE]),
@@ -43,8 +44,8 @@ function binding(overrides: Partial<StashBinding> = {}) {
       cleared += 1;
       return Promise.resolve();
     },
-    setStashEnabled: (value) => {
-      enabled.push(value);
+    setStashEnabled: (value, connectionId) => {
+      enabled.push({ on: value, connectionId: connectionId ?? '' });
     },
     ...overrides,
   };
@@ -62,6 +63,7 @@ describe('createStashAccess with a native module', () => {
         sender: '+972500000000',
         receivedAt: 1_700_000_000_000,
         attempted: ['req-0'],
+        connectionId: 'pair-1',
       },
     ]);
   });
@@ -80,13 +82,29 @@ describe('createStashAccess with a native module', () => {
     expect(attempts).toEqual([{ id: 'msg-1', requestId: 'req-1' }]);
   });
 
+  it('falls back to the one-argument call on a binary built before pairing', () => {
+    const calls: { on: boolean }[] = [];
+    const { binding: b } = binding({
+      setStashEnabled: (on, connectionId) => {
+        if (connectionId !== undefined) throw new Error('too many arguments');
+        calls.push({ on });
+      },
+    });
+
+    createStashAccess(b).setEnabled(true, 'pair-1');
+    expect(calls).toEqual([{ on: true }]);
+  });
+
   it('forwards the preference mirror both ways', () => {
     const { binding: b, enabled } = binding();
     const access = createStashAccess(b);
 
-    access.setEnabled(true);
-    access.setEnabled(false);
-    expect(enabled).toEqual([true, false]);
+    access.setEnabled(true, 'pair-1');
+    access.setEnabled(false, '');
+    expect(enabled).toEqual([
+      { on: true, connectionId: 'pair-1' },
+      { on: false, connectionId: '' },
+    ]);
   });
 
   it('forwards a clear', async () => {
@@ -109,7 +127,7 @@ describe('createStashAccess without a native module', () => {
     await expect(access.markAttempt('msg-1', 'req-1')).resolves.toBeUndefined();
     await expect(access.clear()).resolves.toBeUndefined();
     expect(() => {
-      access.setEnabled(true);
+      access.setEnabled(true, 'pair-1');
     }).not.toThrow();
   });
 });

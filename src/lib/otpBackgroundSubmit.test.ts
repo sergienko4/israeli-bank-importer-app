@@ -1,5 +1,5 @@
 import type { BackgroundSubmitPorts } from './otpBackgroundSubmit';
-import { autoSubmitFromMessage } from './otpBackgroundSubmit';
+import { autoSubmitFromMessage, ledgerClaim, SendClaimedError } from './otpBackgroundSubmit';
 import { SendRefusedError } from './otpCaptureSwitch';
 import { MIN_SEND_MS, TASK_BUDGET_MS } from './otpDeadline';
 
@@ -13,7 +13,12 @@ import { MIN_SEND_MS, TASK_BUDGET_MS } from './otpDeadline';
  */
 
 const NOW = 1_700_000_000_000;
-const SESSION = { baseUrl: 'https://importer.local', token: 't', pairing: 0 };
+const SESSION = {
+  baseUrl: 'https://importer.local',
+  token: 't',
+  pairing: 0,
+  connectionId: 'pair-1',
+};
 
 /** A pending request, live at {@link NOW}. */
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 60_000 };
@@ -29,11 +34,20 @@ function ports(overrides: Partial<BackgroundSubmitPorts> = {}) {
   const base: BackgroundSubmitPorts = {
     loadSession: () => Promise.resolve(SESSION),
     getPending: () => Promise.resolve([LIVE]),
-    submit: ({ requestId, code, claim }) => {
-      if (!claim()) return Promise.reject(new SendRefusedError());
-      submitted.push({ id: requestId, code });
-      return Promise.resolve({ ok: true });
-    },
+    capturedConnectionId: 'pair-1',
+    submit: ({ requestId, code, claim, reserve, releaseClaim }) =>
+      reserve().then((reserved) => {
+        if (!reserved) return Promise.reject(new SendClaimedError());
+        if (!claim()) {
+          return releaseClaim().then(() => Promise.reject(new SendRefusedError()));
+        }
+        submitted.push({ id: requestId, code });
+        return Promise.resolve({ ok: true });
+      }),
+    claim: () => Promise.resolve(true),
+    release: () => Promise.resolve(),
+    isSpent: () => Promise.resolve(false),
+    markSpent: () => Promise.resolve(),
     now: () => NOW,
     remainingMs: () => TASK_BUDGET_MS,
     ...overrides,
@@ -72,6 +86,20 @@ describe('the claim on a send start', () => {
 });
 
 describe('autoSubmitFromMessage', () => {
+  it('refuses a body captured under another pairing', async () => {
+    const { ports: p, submitted } = ports({ capturedConnectionId: 'pair-2' });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(submitted).toEqual([]);
+  });
+
+  it('refuses a body with no captured pairing', async () => {
+    const { ports: p, submitted } = ports({ capturedConnectionId: '' });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(submitted).toEqual([]);
+  });
+
   it('submits the code against the pending request', async () => {
     const { ports: p, submitted } = ports();
 
@@ -159,15 +187,19 @@ describe('autoSubmitFromMessage', () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a code the importer never judged, rather than calling it refused', async () => {
-    // A 503 says the code was not looked at. Reporting it as a refusal would
-    // stop the retry above it and strand an unspent code over an outage that
-    // clears in seconds.
+  it('reports an outage apart from a refusal, and still spends the code', async () => {
+    // A 503 means the importer did not judge the code, so it must not be
+    // reported as a refusal. The request did reach the importer, though, and a
+    // proxy error says nothing about whether the code was forwarded first, so
+    // the code is spent and the user types it again if the door is still open.
+    const markSpent = jest.fn().mockResolvedValue(undefined);
     const { ports: p } = ports({
+      markSpent,
       submit: () => Promise.resolve({ ok: false, error: 'bad gateway', status: 503 }),
     });
 
     await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('failed');
+    expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
   });
 
   it('tells a lost send apart from never having sent at all', async () => {
@@ -183,5 +215,70 @@ describe('autoSubmitFromMessage', () => {
     ]);
     expect(a).toBe('unknown');
     expect(b).toBe('failed');
+  });
+});
+
+describe('the persisted one-shot ledger', () => {
+  it('refuses a request already claimed by another process', async () => {
+    const claim = jest.fn().mockResolvedValue(false);
+    const { ports: p, submitted } = ports({ claim });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(claim).toHaveBeenCalledWith('pair-1', 'req-1', LIVE.deadline);
+    expect(submitted).toEqual([]);
+  });
+
+  it('does not release a claim another process already holds', async () => {
+    const release = jest.fn().mockResolvedValue(undefined);
+    const { ports: p, submitted } = ports({
+      claim: jest.fn().mockResolvedValue(false),
+      release,
+    });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(release).not.toHaveBeenCalled();
+    expect(submitted).toEqual([]);
+  });
+
+  it('marks an accepted code spent for later requests', async () => {
+    const markSpent = jest.fn().mockResolvedValue(undefined);
+    const { ports: p } = ports({ claim: jest.fn().mockResolvedValue(true), markSpent });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('submitted');
+    expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
+  });
+});
+
+describe('ledgerClaim', () => {
+  it('refuses to reserve when a ledger port is missing', async () => {
+    const claim = jest.fn().mockResolvedValue(true);
+    const { reserve } = ledgerClaim(
+      {
+        claim,
+        isSpent: () => Promise.resolve(false),
+        markSpent: () => Promise.resolve(),
+      },
+      { connectionId: 'pair-1', requestId: 'req-1', code: '481920', expiresAt: NOW + 60_000 },
+    );
+
+    await expect(reserve()).resolves.toBe(false);
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it('does not release a claim it did not take', async () => {
+    const release = jest.fn().mockResolvedValue(undefined);
+    const { reserve, releaseClaim } = ledgerClaim(
+      {
+        claim: () => Promise.resolve(false),
+        isSpent: () => Promise.resolve(false),
+        markSpent: () => Promise.resolve(),
+        release,
+      },
+      { connectionId: 'pair-1', requestId: 'req-1', code: '481920', expiresAt: NOW + 60_000 },
+    );
+
+    await expect(reserve()).resolves.toBe(false);
+    await releaseClaim();
+    expect(release).not.toHaveBeenCalled();
   });
 });

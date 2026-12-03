@@ -44,10 +44,14 @@ jobs:
           persist-credentials: false
       - if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/setup-node
+        with:
+          cache: 'false'
       - if: steps.guard.outputs.run == 'true'
         uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
         with:
-          eas-version: latest
+          eas-version: 27.11.0
+          eas-cache: false
+          packager: npm
       - if: steps.guard.outputs.run == 'true'
         name: Point the bundle at this account's update server
         env:
@@ -61,7 +65,10 @@ jobs:
           # Read through the environment, never interpolated into the script: a
           # commit message is attacker-controlled text on a public repository.
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        # One namespace for previews, so branch cleanup can never delete a
+        # release or another workflow's branch. The branch name is a git ref
+        # and cannot contain a slash at the start, so preview/ is unambiguous.
         run: |
           MESSAGE=${HEAD_MESSAGE%%$'\n'*}
-          eas update --branch "$BRANCH" --message "${MESSAGE:-$GITHUB_SHA}" \
+          eas update --branch "preview/$BRANCH" --message "${MESSAGE:-$GITHUB_SHA}" \
             --platform android --environment preview --non-interactive

@@ -3,7 +3,11 @@ import type { PendingOtpRequest } from '../api/otp';
 import { type PushWakePorts, wakeAutoReadWindow } from './otpPushWake';
 
 const NOW = 1_700_000_000_000;
-const session: Session = { baseUrl: 'https://importer.local', token: 'tok' };
+const session: Session = {
+  baseUrl: 'https://importer.local',
+  token: 'tok',
+  connectionId: 'pair-1',
+};
 
 function request(id: string, msFromNow: number): PendingOtpRequest {
   return { id, bankId: 'onezero', createdAt: NOW, deadline: NOW + msFromNow };
@@ -26,7 +30,7 @@ describe('wakeAutoReadWindow', () => {
 
     await expect(wakeAutoReadWindow(deps)).resolves.toBe('window-open');
 
-    expect(deps.syncWindow).toHaveBeenCalledWith(pending);
+    expect(deps.syncWindow).toHaveBeenCalledWith(pending, 'pair-1');
   });
 
   it('closes the window when the importer is waiting for nothing', async () => {
@@ -34,7 +38,7 @@ describe('wakeAutoReadWindow', () => {
 
     await expect(wakeAutoReadWindow(deps)).resolves.toBe('nothing-pending');
 
-    expect(deps.syncWindow).toHaveBeenCalledWith([]);
+    expect(deps.syncWindow).toHaveBeenCalledWith([], 'pair-1');
   });
 
   it('closes the window when every reported request has already expired', async () => {
@@ -49,7 +53,7 @@ describe('wakeAutoReadWindow', () => {
     await expect(wakeAutoReadWindow(deps)).resolves.toBe('no-session');
 
     expect(deps.getPending).not.toHaveBeenCalled();
-    expect(deps.syncWindow).toHaveBeenCalledWith([]);
+    expect(deps.syncWindow).toHaveBeenCalledWith([], '');
   });
 
   it('leaves an already-open window alone when the importer cannot be reached', async () => {

@@ -11,15 +11,19 @@
 import { refreshTokens, SESSION_ENDED, SessionEndedError } from '../api/appTokens';
 import { NO_RESPONSE } from '../api/timedFetch';
 import { authenticateBiometric } from '../lib/biometrics';
-import { forgetHeldMessages } from '../lib/otpStashGate';
+import { closeAutoReadWindow } from '../lib/otpAutoReadWindow';
+import { clearOtpChannel, markOtpChannelStale } from '../lib/otpChannelStore';
+import { applyStashGate, forgetHeldMessages } from '../lib/otpStashGate';
 import {
   adoptConnection,
   dropConnection,
+  ensureConnectionId,
   isExpiring,
   NO_LONGER_PAIRED,
   REFRESH_MARGIN_MS,
   refreshConnection,
   type RefreshOutcome,
+  restoreConnection,
   STORAGE_DAMAGED,
   STORAGE_UNREADABLE,
   toSession,
@@ -39,7 +43,17 @@ jest.mock('../api/appTokens', () => ({
   refreshTokens: jest.fn(),
 }));
 jest.mock('../lib/biometrics', () => ({ authenticateBiometric: jest.fn() }));
-jest.mock('../lib/otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'generated-id' }));
+jest.mock('../lib/otpAutoReadWindow', () => ({ closeAutoReadWindow: jest.fn() }));
+jest.mock('../lib/otpStashGate', () => ({
+  applyStashGate: jest.fn(),
+  forgetHeldMessages: jest.fn(),
+}));
+jest.mock('../lib/otpChannelStore', () => ({
+  ...jest.requireActual<Record<string, unknown>>('../lib/otpChannelStore'),
+  clearOtpChannel: jest.fn(),
+  markOtpChannelStale: jest.fn(),
+}));
 jest.mock('./connectionStore', () => ({
   clearConnection: jest.fn(),
   readConnection: jest.fn(),
@@ -52,8 +66,13 @@ const mockedRead = readConnection as jest.MockedFunction<typeof readConnection>;
 const mockedSave = saveConnection as jest.MockedFunction<typeof saveConnection>;
 const mockedClear = clearConnection as jest.MockedFunction<typeof clearConnection>;
 const mockedForgetHeld = forgetHeldMessages as jest.MockedFunction<typeof forgetHeldMessages>;
+const mockedGate = applyStashGate as jest.MockedFunction<typeof applyStashGate>;
+const mockedClearChannel = clearOtpChannel as jest.MockedFunction<typeof clearOtpChannel>;
+const mockedStale = markOtpChannelStale as jest.MockedFunction<typeof markOtpChannelStale>;
+const mockedCloseWindow = closeAutoReadWindow as jest.MockedFunction<typeof closeAutoReadWindow>;
 
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://importer.example.ts.net',
   accessToken: 'access-1',
   refreshToken: 'refresh-1',
@@ -61,6 +80,7 @@ const CONNECTION: Connection = {
 };
 
 const ROTATED: Connection = {
+  connectionId: CONNECTION.connectionId,
   baseUrl: CONNECTION.baseUrl,
   accessToken: 'access-2',
   refreshToken: 'refresh-2',
@@ -77,6 +97,8 @@ beforeEach(() => {
   mockedSave.mockResolvedValue();
   mockedClear.mockResolvedValue();
   mockedForgetHeld.mockResolvedValue();
+  mockedGate.mockResolvedValue({ allowed: false, pushed: true });
+  mockedClearChannel.mockResolvedValue();
   mockedRefresh.mockResolvedValue({
     accessToken: 'access-2',
     refreshToken: 'refresh-2',
@@ -89,6 +111,7 @@ describe('toSession', () => {
     expect(toSession(CONNECTION)).toEqual({
       baseUrl: CONNECTION.baseUrl,
       token: CONNECTION.accessToken,
+      connectionId: 'pair-1',
     });
   });
 });
@@ -226,6 +249,53 @@ describe('refreshConnection when the user unlocks', () => {
   });
 });
 
+describe('restoreConnection', () => {
+  it('returns a stored pairing with its id without writing', async () => {
+    await expect(restoreConnection()).resolves.toEqual(CONNECTION);
+    expect(mockedSave).not.toHaveBeenCalled();
+    expect(mockedForgetHeld).not.toHaveBeenCalled();
+  });
+
+  it('gives a legacy pairing an id and drops the stash it cannot attribute', async () => {
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
+    await expect(restoreConnection()).resolves.toEqual({
+      ...legacy,
+      connectionId: 'generated-id',
+    });
+    expect(mockedSave).toHaveBeenCalledWith({ ...legacy, connectionId: 'generated-id' });
+    expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
+    expect(mockedGate).toHaveBeenCalled();
+  });
+
+  it('mints one id for two restore calls that start together', async () => {
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
+    mockedSave.mockImplementation((next) => {
+      mockedRead.mockResolvedValue({ state: 'paired', connection: next });
+      return Promise.resolve();
+    });
+
+    const [first, second] = await Promise.all([restoreConnection(), restoreConnection()]);
+
+    expect(first?.connectionId).toBe('generated-id');
+    expect(second?.connectionId).toBe('generated-id');
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+    expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a paired user signed in when the id cannot be saved', async () => {
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
+    mockedSave.mockRejectedValue(new Error('Keychain unavailable.'));
+    await expect(restoreConnection()).resolves.toEqual({
+      ...legacy,
+      connectionId: 'generated-id',
+    });
+    expect(processLedger.current(legacy)).toEqual({ ...legacy, connectionId: 'generated-id' });
+  });
+});
+
 describe('adoptConnection and dropConnection', () => {
   it('stores a new sign-in and forgets renewals of the old pairing', async () => {
     processLedger.record(CONNECTION, ROTATED);
@@ -240,6 +310,53 @@ describe('adoptConnection and dropConnection', () => {
     await dropConnection();
     expect(mockedClear).toHaveBeenCalledTimes(1);
     expect(processLedger.current(CONNECTION)).toEqual(CONNECTION);
+  });
+
+  it('clears the OTP channel and forces the stash off on a sign-in', async () => {
+    await adoptConnection(CONNECTION);
+    expect(mockedClearChannel).toHaveBeenCalledTimes(1);
+    expect(mockedStale).not.toHaveBeenCalled();
+    expect(mockedGate).toHaveBeenCalledWith(true);
+    expect(mockedCloseWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the OTP channel and forces the stash off on disconnect', async () => {
+    await dropConnection();
+    expect(mockedClearChannel).toHaveBeenCalledTimes(1);
+    expect(mockedStale).not.toHaveBeenCalled();
+    expect(mockedGate).toHaveBeenCalledWith(true);
+    expect(mockedCloseWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the gate even when the channel key cannot be deleted on sign-in', async () => {
+    mockedClearChannel.mockRejectedValue(new Error('Keychain unavailable.'));
+    await expect(adoptConnection(CONNECTION)).resolves.toBeUndefined();
+    expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
+    expect(mockedStale).toHaveBeenCalledTimes(1);
+    expect(mockedGate).toHaveBeenCalledWith(true);
+  });
+
+  it('closes the gate even when the channel key cannot be deleted on disconnect', async () => {
+    mockedClearChannel.mockRejectedValue(new Error('Keychain unavailable.'));
+    await expect(dropConnection()).resolves.toBe(true);
+    expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
+    expect(mockedStale).toHaveBeenCalledTimes(1);
+    expect(mockedGate).toHaveBeenCalledWith(true);
+  });
+
+  it('still forgets held messages when the stored pairing cannot be removed', async () => {
+    mockedClear.mockRejectedValue(new Error('Keychain unavailable.'));
+    await expect(dropConnection()).rejects.toThrow('Keychain unavailable.');
+    expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
+    expect(mockedGate).toHaveBeenCalledWith(true);
+  });
+
+  it('mints a connection id for a legacy pairing and keeps an existing one', () => {
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    const minted = ensureConnectionId(legacy);
+    expect(minted.connectionId).toEqual(expect.any(String));
+    expect(minted.connectionId).not.toBe('');
+    expect(ensureConnectionId(CONNECTION)).toBe(CONNECTION);
   });
 
   it.each([

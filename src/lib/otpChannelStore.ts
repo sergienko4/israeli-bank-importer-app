@@ -23,19 +23,47 @@ const CHANNEL_KEY = 'otp.channel.v1';
 const APP = 'app';
 
 /**
+ * True once a delete failed, so the key still names a pairing that is gone.
+ *
+ * In memory on purpose: the store is exactly what could not be written, so a
+ * durable marker is not available. Until a later publication succeeds, no read
+ * may answer "app" from the stale key.
+ */
+let stale = false;
+
+/** Marks the cached channel unusable after its delete failed. */
+export function markOtpChannelStale(): void {
+  stale = true;
+}
+
+/**
  * Reads whether the importer was last known to collect codes in this app.
  *
- * Defaults to false, and stays false for an absent, corrupt, or unreadable
- * entry, so capture stops rather than continuing on a stale assumption.
+ * Defaults to false, and stays false for an absent, corrupt, unreadable, or
+ * stale entry, so capture stops rather than continuing on a stale assumption.
  * @returns True only when the cached channel is the app channel.
  */
 export async function loadOtpChannelIsApp(): Promise<boolean> {
+  if (stale) return false;
   try {
     return (await SecureStore.getItemAsync(CHANNEL_KEY)) === APP;
   } catch {
     // A locked or corrupt keystore must not leave an SMS-reading path enabled.
     return false;
   }
+}
+
+/**
+ * Removes the cached channel, so a pairing change cannot leave capture armed.
+ *
+ * Runs in the same turn as the switch writes: a channel save that already
+ * passed its owner check must not publish the old pairing's answer after this.
+ */
+export async function clearOtpChannel(): Promise<void> {
+  await writeSwitch(async () => {
+    await SecureStore.deleteItemAsync(CHANNEL_KEY);
+    stale = false;
+  });
 }
 
 /** Thrown when the pairing changed before a queued channel write ran. */
@@ -71,5 +99,6 @@ export async function saveOtpChannel(
     }
     onConfirmed();
     await SecureStore.setItemAsync(CHANNEL_KEY, channel);
+    stale = false;
   });
 }

@@ -25,8 +25,8 @@ export interface StashBinding {
   markStashAttempt: (id: string, requestId: string) => Promise<void>;
   /** Forgets every held message. */
   clearStash: () => Promise<void>;
-  /** Mirrors the user's auto-read preference where the receiver can read it. */
-  setStashEnabled: (enabled: boolean) => void;
+  /** Mirrors the user's auto-read preference and pairing where the receiver can read them. */
+  setStashEnabled: (enabled: boolean, connectionId?: string) => void;
 }
 
 /** The stash half of what {@link drainStash} needs. */
@@ -35,7 +35,7 @@ export type StashPorts = Pick<StashDrainPorts, 'list' | 'consume' | 'markAttempt
 /** The drain's ports plus the two lifecycle controls the rest of the app uses. */
 export interface StashAccess extends StashPorts {
   /** Allows or forbids holding messages. Forbidding also empties the stash. */
-  readonly setEnabled: (enabled: boolean) => void;
+  readonly setEnabled: (enabled: boolean, connectionId: string) => void;
   /** Empties the stash without changing whether holding is allowed. */
   readonly clear: () => Promise<void>;
 }
@@ -62,8 +62,13 @@ export function createStashAccess(binding: StashBinding | null): StashAccess {
     consume: (id) => binding.consumeStashedMessage(id),
     markAttempt: (id, requestId) => binding.markStashAttempt(id, requestId),
     clear: () => binding.clearStash(),
-    setEnabled: (enabled) => {
-      binding.setStashEnabled(enabled);
+    setEnabled: (enabled, connectionId) => {
+      try {
+        binding.setStashEnabled(enabled, connectionId);
+      } catch {
+        // A binary built before the pairing-aware receiver takes one argument.
+        binding.setStashEnabled(enabled);
+      }
     },
   };
 }

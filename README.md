@@ -249,6 +249,12 @@ what is outstanding, because anyone holding this device's push token could forge
 one. It runs under the same limits as the message task, including the wait for a
 renewal to be saved.
 
+Disconnecting erases the pairing on this device and asks the importer to forget
+its push token. That last call is best-effort: it uses the session being closed,
+and an already-expired session cannot authorize it, so the importer keeps the
+old registration until you remove the device there. Local credentials are
+erased either way.
+
 **What still needs you.** Auto-read has to be switched on, and a phone whose app
 was force-stopped from Android's settings receives no broadcast at all until it
 is opened once by hand. Both cases end with you typing the code, as does having
@@ -464,6 +470,9 @@ user cannot act on.
   release.
 - Secret-gated jobs self-skip until `EXPO_TOKEN` / `SONAR_TOKEN` are set, so CI
   stays green without them.
+
+Each branch publishes to the `preview/<branch>` update branch, and the cleanup
+workflow only deletes that namespace.
 
 ## Roadmap
 

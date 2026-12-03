@@ -371,4 +371,12 @@ export default tseslint.config(
     files: ['scripts/**/*.mjs'],
     languageOptions: { globals: { ...globals.node } },
   },
+
+  // 8. Expo config plugins are CommonJS by contract: Expo requires the file
+  //    directly, so they cannot use ESM imports.
+  {
+    files: ['plugins/**/*.js'],
+    languageOptions: { globals: { ...globals.node } },
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
 );

@@ -15,6 +15,7 @@ function entry(over: Partial<StashedMessage> = {}): StashedMessage {
     sender: '+972500000000',
     receivedAt: NOW - 1000,
     attempted: [],
+    connectionId: 'pair-1',
     ...over,
   };
 }
@@ -38,6 +39,10 @@ describe('liveStashEntries', () => {
     expect(liveStashEntries([entry({ receivedAt: NOW - STASH_TTL_MS - 1 })], NOW)).toHaveLength(0);
   });
 
+  it('drops an entry dated in the future', () => {
+    expect(liveStashEntries([entry({ receivedAt: NOW + 1 })], NOW)).toHaveLength(0);
+  });
+
   it('returns nothing for an empty stash', () => {
     expect(liveStashEntries([], NOW)).toEqual([]);
   });
@@ -47,26 +52,46 @@ describe('selectStashedCode', () => {
   // The one marker that outlives the request it was written for: a code the
   // importer has accepted is spent for every request, not only that one.
   it('skips a message marked spent, whichever request is asking', () => {
-    expect(selectStashedCode([entry({ attempted: [STASH_SPENT] })], 'req-9', NOW)).toBeNull();
+    expect(
+      selectStashedCode([entry({ attempted: [STASH_SPENT] })], {
+        requestId: 'req-9',
+        now: NOW,
+        connectionId: 'pair-1',
+      }),
+    ).toBeNull();
   });
 
   it('returns the code when exactly one message carries one', () => {
-    const found = selectStashedCode([entry()], 'req-1', NOW);
+    const found = selectStashedCode([entry()], {
+      requestId: 'req-1',
+      now: NOW,
+      connectionId: 'pair-1',
+    });
     expect(found?.code).toBe('482913');
     expect(found?.entry.id).toBe('a1');
   });
 
   it('returns nothing when the stash is empty', () => {
-    expect(selectStashedCode([], 'req-1', NOW)).toBeNull();
+    expect(
+      selectStashedCode([], { requestId: 'req-1', now: NOW, connectionId: 'pair-1' }),
+    ).toBeNull();
   });
 
   it('ignores a message that carries no unambiguous code', () => {
-    expect(selectStashedCode([entry({ body: 'no digits here' })], 'req-1', NOW)).toBeNull();
+    expect(
+      selectStashedCode([entry({ body: 'no digits here' })], {
+        requestId: 'req-1',
+        now: NOW,
+        connectionId: 'pair-1',
+      }),
+    ).toBeNull();
   });
 
   it('ignores an expired message even though it carries a code', () => {
     const stale = entry({ receivedAt: NOW - STASH_TTL_MS - 1 });
-    expect(selectStashedCode([stale], 'req-1', NOW)).toBeNull();
+    expect(
+      selectStashedCode([stale], { requestId: 'req-1', now: NOW, connectionId: 'pair-1' }),
+    ).toBeNull();
   });
 
   // The security rule. An unrelated service's one-time code parses exactly as
@@ -77,7 +102,9 @@ describe('selectStashedCode', () => {
       entry({ id: 'a1', body: 'code 482913' }),
       entry({ id: 'a2', body: 'code 111222' }),
     ];
-    expect(selectStashedCode(two, 'req-1', NOW)).toBeNull();
+    expect(
+      selectStashedCode(two, { requestId: 'req-1', now: NOW, connectionId: 'pair-1' }),
+    ).toBeNull();
   });
 
   it('still submits when two messages carry the same code, as a resend does', () => {
@@ -85,7 +112,9 @@ describe('selectStashedCode', () => {
       entry({ id: 'a1', body: 'code 482913', receivedAt: NOW - 2000 }),
       entry({ id: 'a2', body: 'Your code is 482913', receivedAt: NOW - 1000 }),
     ];
-    expect(selectStashedCode(twice, 'req-1', NOW)?.code).toBe('482913');
+    expect(
+      selectStashedCode(twice, { requestId: 'req-1', now: NOW, connectionId: 'pair-1' })?.code,
+    ).toBe('482913');
   });
 
   it('prefers the newest message when several carry the same code', () => {
@@ -93,7 +122,9 @@ describe('selectStashedCode', () => {
       entry({ id: 'old', receivedAt: NOW - 5000 }),
       entry({ id: 'new', receivedAt: NOW - 1000 }),
     ];
-    expect(selectStashedCode(twice, 'req-1', NOW)?.entry.id).toBe('new');
+    expect(
+      selectStashedCode(twice, { requestId: 'req-1', now: NOW, connectionId: 'pair-1' })?.entry.id,
+    ).toBe('new');
   });
 
   it('prefers the newest message whichever order they are held in', () => {
@@ -101,19 +132,25 @@ describe('selectStashedCode', () => {
       entry({ id: 'new', receivedAt: NOW - 1000 }),
       entry({ id: 'old', receivedAt: NOW - 5000 }),
     ];
-    expect(selectStashedCode(twice, 'req-1', NOW)?.entry.id).toBe('new');
+    expect(
+      selectStashedCode(twice, { requestId: 'req-1', now: NOW, connectionId: 'pair-1' })?.entry.id,
+    ).toBe('new');
   });
 
   // Without this a code the importer already rejected would be resubmitted on
   // every drain, spending the bank's few attempts on an answer known to be wrong.
   it('ignores a message already attempted against this request', () => {
     const tried = entry({ attempted: ['req-1'] });
-    expect(selectStashedCode([tried], 'req-1', NOW)).toBeNull();
+    expect(
+      selectStashedCode([tried], { requestId: 'req-1', now: NOW, connectionId: 'pair-1' }),
+    ).toBeNull();
   });
 
   it('still offers a message attempted against a different request', () => {
     const tried = entry({ attempted: ['req-other'] });
-    expect(selectStashedCode([tried], 'req-1', NOW)?.code).toBe('482913');
+    expect(
+      selectStashedCode([tried], { requestId: 'req-1', now: NOW, connectionId: 'pair-1' })?.code,
+    ).toBe('482913');
   });
 
   it('treats an exhausted candidate as absent rather than falling back', () => {
@@ -121,6 +158,42 @@ describe('selectStashedCode', () => {
       entry({ id: 'a1', body: 'code 482913', attempted: ['req-1'] }),
       entry({ id: 'a2', body: 'code 111222' }),
     ];
-    expect(selectStashedCode(entries, 'req-1', NOW)?.code).toBe('111222');
+    expect(
+      selectStashedCode(entries, { requestId: 'req-1', now: NOW, connectionId: 'pair-1' })?.code,
+    ).toBe('111222');
+  });
+});
+
+describe('selectStashedCode pairing provenance', () => {
+  it('ignores a message captured under another pairing', () => {
+    const other = entry({ connectionId: 'pair-2' });
+
+    expect(
+      selectStashedCode([other], { requestId: 'req-1', now: NOW, connectionId: 'pair-1' }),
+    ).toBeNull();
+  });
+
+  it('ignores a legacy message with no pairing at all', () => {
+    const legacy = entry({ connectionId: undefined });
+
+    expect(
+      selectStashedCode([legacy], { requestId: 'req-1', now: NOW, connectionId: 'pair-1' }),
+    ).toBeNull();
+  });
+
+  it('refuses to choose anything without a pairing', () => {
+    expect(
+      selectStashedCode([entry()], { requestId: 'req-1', now: NOW, connectionId: '' }),
+    ).toBeNull();
+  });
+
+  it('chooses a message captured under the requesting pairing', () => {
+    const found = selectStashedCode([entry({ connectionId: 'pair-2' })], {
+      requestId: 'req-1',
+      now: NOW,
+      connectionId: 'pair-2',
+    });
+
+    expect(found?.code).toBe('482913');
   });
 });

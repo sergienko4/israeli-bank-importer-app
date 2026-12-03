@@ -1,6 +1,7 @@
 import type { PendingOtpRequest } from '../api/otp';
+import { loadConnection } from '../auth/connectionStore';
 import { autoReadWindowDeadline, syncAutoReadWindow } from './otpAutoReadWindow';
-import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 
 // Named `mock*` so Jest allows the hoisted factory below to close over them.
 // The factory delegates through arrows because it runs during the import phase,
@@ -8,12 +9,13 @@ import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
 const mockOpenWindow = jest.fn();
 const mockCloseWindow = jest.fn();
 
-jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
+jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureHoldAllowed: jest.fn() }));
+jest.mock('../auth/connectionStore', () => ({ loadConnection: jest.fn() }));
 jest.mock('../../modules/otp-sms-consent/src/OtpSmsConsentModule', () => ({
   __esModule: true,
   default: {
-    openAutoReadWindow: (deadline: number) => {
-      mockOpenWindow(deadline);
+    openAutoReadWindow: (deadline: number, connectionId: string) => {
+      mockOpenWindow(deadline, connectionId);
     },
     closeAutoReadWindow: () => {
       mockCloseWindow();
@@ -21,7 +23,8 @@ jest.mock('../../modules/otp-sms-consent/src/OtpSmsConsentModule', () => ({
   },
 }));
 
-const mockAllowed = jest.mocked(loadBackgroundCaptureAllowed);
+const mockAllowed = jest.mocked(loadBackgroundCaptureHoldAllowed);
+const mockLoadConnection = jest.mocked(loadConnection);
 
 const NOW = 1_700_000_000_000;
 
@@ -56,6 +59,35 @@ describe('autoReadWindowDeadline', () => {
     const deadline = autoReadWindowDeadline([request('a', 48 * 60 * 60 * 1000)], NOW);
     expect(deadline).toBe(NOW + 10 * 60 * 1000);
   });
+
+  it('stays closed on a poll after the request stopped being answerable', () => {
+    const later = NOW + 11 * 60 * 1000;
+
+    expect(autoReadWindowDeadline([request('a', 48 * 60 * 60 * 1000)], later)).toBeNull();
+  });
+
+  it('ignores a request the importer says was raised in the future', () => {
+    const future = {
+      ...request('a', 48 * 60 * 60 * 1000),
+      createdAt: NOW + 5 * 60 * 1000,
+    };
+
+    expect(autoReadWindowDeadline([future], NOW)).toBeNull();
+  });
+
+  it('ignores a request with a non-finite time', () => {
+    const broken = { ...request('a', 60_000), createdAt: Number.NaN };
+    const noDeadline = { ...request('a', 60_000), deadline: Number.POSITIVE_INFINITY };
+
+    expect(autoReadWindowDeadline([broken], NOW)).toBeNull();
+    expect(autoReadWindowDeadline([noDeadline], NOW)).toBeNull();
+  });
+
+  it('closes exactly at createdAt + the cap', () => {
+    const atCap = { ...request('a', 48 * 60 * 60 * 1000), createdAt: NOW - 10 * 60 * 1000 };
+
+    expect(autoReadWindowDeadline([atCap], NOW)).toBeNull();
+  });
 });
 
 describe('syncAutoReadWindow', () => {
@@ -65,15 +97,53 @@ describe('syncAutoReadWindow', () => {
 
   it('opens the window when a code is expected and both switches are on', async () => {
     mockAllowed.mockResolvedValue(true);
-    await syncAutoReadWindow([request('a', 60_000)], NOW);
-    expect(mockOpenWindow).toHaveBeenCalledWith(NOW + 60_000);
+    await syncAutoReadWindow([request('a', 60_000)], NOW, 'pair-1');
+    expect(mockOpenWindow).toHaveBeenCalledWith(NOW + 60_000, 'pair-1');
+  });
+
+  it('falls back to a one-argument open on a binary built before pairing', async () => {
+    const calls: number[] = [];
+    mockOpenWindow.mockImplementation((deadline: number, connectionId?: string) => {
+      if (connectionId !== undefined) throw new Error('too many arguments');
+      calls.push(deadline);
+    });
+    mockAllowed.mockResolvedValue(true);
+
+    await syncAutoReadWindow([request('a', 60_000)], NOW, 'pair-1');
+
+    expect(calls).toEqual([NOW + 60_000]);
+  });
+
+  it('closes the window when the pairing has no id', async () => {
+    mockAllowed.mockResolvedValue(true);
+    await syncAutoReadWindow([request('a', 60_000)], NOW, '');
+    expect(mockOpenWindow).not.toHaveBeenCalled();
+    expect(mockCloseWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a stale close override a newer open', async () => {
+    let release: (value: null) => void = () => undefined;
+    mockLoadConnection.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    mockAllowed.mockResolvedValue(true);
+
+    const stale = syncAutoReadWindow([request('a', 60_000)], NOW);
+    await syncAutoReadWindow([request('a', 60_000)], NOW, 'pair-1');
+    release(null);
+    await stale;
+
+    expect(mockOpenWindow).toHaveBeenCalledWith(NOW + 60_000, 'pair-1');
+    expect(mockCloseWindow).not.toHaveBeenCalled();
   });
 
   it('keeps the window shut while the user has a switch off', async () => {
     // Android leaves RECEIVE_SMS granted once answered, so this preference is
     // the only thing that can stop the receiver examining messages.
     mockAllowed.mockResolvedValue(false);
-    await syncAutoReadWindow([request('a', 60_000)], NOW);
+    await syncAutoReadWindow([request('a', 60_000)], NOW, 'pair-1');
     expect(mockOpenWindow).not.toHaveBeenCalled();
     expect(mockCloseWindow).toHaveBeenCalledTimes(1);
   });
@@ -96,7 +166,7 @@ describe('syncAutoReadWindow', () => {
       }),
     );
 
-    const stale = syncAutoReadWindow([request('a', 60_000)], NOW);
+    const stale = syncAutoReadWindow([request('a', 60_000)], NOW, 'pair-1');
     await syncAutoReadWindow([], NOW);
     allow(true);
     await stale;

@@ -78,6 +78,23 @@ override. Prefer making the test deterministic over raising the budget.
   merges `main` and normally switches auto-merge off, so use it only when a
   human will merge. Never push a human commit: `dependabot-gate` rejects it.
 
+## EAS CLI pin
+
+Every `expo/expo-github-action` step pins `eas-version: 27.11.0`,
+`eas-cache: false`, and `packager: npm`. The release workflows are split so no
+job mixes the EAS CLI with signing secrets or `contents: write`: `prepare` and
+`verify-update` run EAS read-only, `build` and `publish` run no EAS.
+`check:release` fails on `latest`, a range, an enabled cache, a missing packager, or
+an `eas` command in a job that holds release write authority, the signing
+environment, or signing secrets. The EAS env is sanitized in prepare and
+re-sanitized in build; the signer loads only `eas-production.resanitized.env`.
+
+`eas-cli` is not a dependency, so Dependabot does not manage this pin and a
+change to it must not be auto-merged. The exact version has no committed
+lockfile; its transitive tree resolves at install time. Owner: the maintainer.
+Lift: evaluate a new release, bump every workflow, run `npm run check:release`,
+and land the change as one reviewed commit.
+
 ## CI ownership
 
 Every job runs in GitHub Actions. Each job has exactly one owner — do not add a
@@ -116,13 +133,24 @@ Every workflow that touches EAS starts with the same `EXPO_TOKEN` guard step, so
 a fork without an Expo account gets a green skip instead of a red run. Keep that
 shape when adding one.
 
-`expo-sdk-refresh.yml` owns the Expo SDK 57 patch line. It runs weekly, applies
-`npx expo install --fix`, proves the result with every CI gate that needs no
-secret (including Expo Doctor and the importer contract), and calls
-`sms-apk-check.yml` for the APK build and JVM tests before it opens a pull
-request. It uses `GITHUB_TOKEN`, so that pull request normally starts no
+`expo-sdk-refresh.yml` owns the Expo SDK 57 patch line. It runs weekly. The
+`refresh` job is read-only and installs with `npm ci --ignore-scripts`;
+`expo install --fix` runs with `npm_config_ignore_scripts=true`. It proves the
+result with every CI gate that needs no secret (including Expo Doctor and the
+importer contract), runs `scripts/check-refresh-diff.mjs` (only existing
+dependency versions may move), and uploads a two-file patch. A read-only
+`verify` job applies that patch to the base commit and runs the committed copy
+of the checker. A `push` job with write access and no Node/npm applies the
+verified patch, asserts exactly `package.json` and `package-lock.json` are
+regular 100644 text files, disables hooks, and pushes a run-scoped branch. It
+then calls `sms-apk-check.yml` for the APK build and JVM tests before opening
+the pull request with `GITHUB_TOKEN`, so that pull request normally starts no
 workflows: the gates run inside the workflow. If GitHub offers "Approve
 workflows to run", approve it and wait for the required checks before merging.
+The GitHub App token (or a maintainer close/reopen) that would make normal
+`pull_request` CI run remains owner-gated. The accepted residual is that a
+normal `pull_request` run executes refreshed dependency install scripts with
+`SONAR_TOKEN` available, as any dependency PR does.
 Do not hand this line back to Dependabot — an expo patch can move a native pin,
 and Dependabot resolves to npm `latest` instead of the SDK's
 `bundledNativeModules`.

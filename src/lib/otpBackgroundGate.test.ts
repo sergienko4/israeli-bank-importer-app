@@ -2,7 +2,7 @@ import { submitOtpUnattended } from '../api/importerClient';
 import { withOtpLane } from '../api/writeQueue';
 import { changePairing, currentPairing } from '../auth/pairingGeneration';
 import { checkReceiveSms } from './otpAutoReadPermission';
-import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
+import { loadOtpAutoRead, revokeOtpAutoRead } from './otpAutoReadStore';
 import { loadOtpAutoSubmit } from './otpAutoSubmitStore';
 import {
   backgroundCaptureAllowed,
@@ -16,6 +16,7 @@ import type { CodeSend, PairedSession } from './otpBackgroundSubmit';
 import { SendClaimedError } from './otpBackgroundSubmit';
 import { SendRefusedError, writeSwitch } from './otpCaptureSwitch';
 import { loadOtpChannelIsApp } from './otpChannelStore';
+import { applyStashGate, reconcileCapturePermission } from './otpStashGate';
 import { stash } from './otpStashSource';
 
 // Named `mock*` so Jest allows the hoisted factory below to read it.
@@ -24,7 +25,7 @@ let mockAutoReadBuild = true;
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./otpAutoReadStore', () => ({
   loadOtpAutoRead: jest.fn(),
-  saveOtpAutoRead: jest.fn(),
+  revokeOtpAutoRead: jest.fn(),
 }));
 jest.mock('./otpAutoSubmitStore', () => ({ loadOtpAutoSubmit: jest.fn() }));
 jest.mock('./otpChannelStore', () => ({ loadOtpChannelIsApp: jest.fn() }));
@@ -73,7 +74,7 @@ const mockAutoRead = jest.mocked(loadOtpAutoRead);
 const mockAutoSubmit = jest.mocked(loadOtpAutoSubmit);
 const mockChannelIsApp = jest.mocked(loadOtpChannelIsApp);
 const mockCheck = jest.mocked(checkReceiveSms);
-const mockSaveAutoRead = jest.mocked(saveOtpAutoRead);
+const mockRevokeAutoRead = jest.mocked(revokeOtpAutoRead);
 const mockStash = jest.mocked(stash);
 
 describe('backgroundCaptureAllowed', () => {
@@ -188,6 +189,19 @@ describe('loadBackgroundCaptureHoldAllowed', () => {
     await expect(loadBackgroundCaptureHoldAllowed()).resolves.toBe(false);
   });
 
+  it('stays shut after a startup repair whose setting could not be saved', async () => {
+    // The next sync re-reads the switches; with the save lost they still say
+    // on, and only the grant can keep the flag closed.
+    mockCheck.mockResolvedValue(false);
+    mockRevokeAutoRead.mockRejectedValue(new Error('disk full'));
+
+    await reconcileCapturePermission();
+    await applyStashGate();
+
+    expect(mockRevokeAutoRead).toHaveBeenCalledTimes(1);
+    expect(mockStash.setEnabled.mock.calls).toEqual([[false], [false]]);
+  });
+
   it.each([
     ['auto-read is off', mockAutoRead],
     ['auto-submit is off', mockAutoSubmit],
@@ -259,13 +273,14 @@ describe('submitWhileAllowed', () => {
     expect(mockSubmit).toHaveBeenCalledWith(loaded, 'req-1', '481920');
   });
 
-  it('refuses a revoked grant without rewriting any setting', async () => {
+  it('refuses a revoked grant and leaves the repair to the caller that woke', async () => {
+    // The repair saves a switch, which waits on the turn this check runs in.
     switches(true);
     mockCheck.mockResolvedValue(false);
 
     await expect(submitWhileAllowed(send(session()))).rejects.toBeInstanceOf(SendRefusedError);
 
-    expect(mockSaveAutoRead).not.toHaveBeenCalled();
+    expect(mockRevokeAutoRead).not.toHaveBeenCalled();
     expect(mockSubmit).not.toHaveBeenCalled();
   });
 
@@ -275,7 +290,7 @@ describe('submitWhileAllowed', () => {
 
     await expect(submitWhileAllowed(send(session()))).rejects.toBeInstanceOf(SendRefusedError);
 
-    expect(mockSaveAutoRead).not.toHaveBeenCalled();
+    expect(mockRevokeAutoRead).not.toHaveBeenCalled();
     expect(mockStash.clear).not.toHaveBeenCalled();
     expect(mockStash.setEnabled).not.toHaveBeenCalled();
     expect(mockSubmit).not.toHaveBeenCalled();

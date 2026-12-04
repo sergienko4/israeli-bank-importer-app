@@ -2,7 +2,7 @@ import { registerRootComponent } from 'expo';
 
 import App from './App';
 import { registerOtpSmsTask } from './src/lib/otpHeadlessTask';
-import { applyStashGate } from './src/lib/otpStashGate';
+import { reconcileCapturePermission } from './src/lib/otpStashGate';
 import { registerOtpPushTask } from './src/push/otpPushTask';
 
 // Registered before the root component so the tasks exist even when the process
@@ -12,8 +12,11 @@ registerOtpSmsTask();
 registerOtpPushTask();
 
 // The receiver decides whether to hold a message with no JavaScript alive, so
-// the flag it reads is refreshed at every start the app does get.
-void applyStashGate();
+// the flag it reads is refreshed at every start the app does get. A grant
+// revoked in Android Settings while the app was not running is repaired instead
+// of synced, so no sync can re-arm from the setting just repaired. An
+// unreadable grant is left alone: only an explicit refusal tears the stash down.
+void reconcileCapturePermission();
 
 // registerRootComponent calls AppRegistry.registerComponent('main', () => App);
 // It also ensures that whether you load the app in Expo Go or in a native build,

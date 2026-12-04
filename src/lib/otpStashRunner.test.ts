@@ -13,6 +13,7 @@ import {
 import { loadUnattendedSession } from './otpBackgroundSession';
 import { TASK_BUDGET_MS } from './otpDeadline';
 import { drainStash, type StashDrainOutcome } from './otpStashDrain';
+import { revokeCapture } from './otpStashGate';
 import {
   createSerialDrain,
   drainHeldMessages,
@@ -27,16 +28,19 @@ jest.mock('./otpBackgroundGate', () => ({
 }));
 jest.mock('./otpBackgroundSession', () => ({ loadUnattendedSession: jest.fn() }));
 jest.mock('./otpStashDrain', () => ({ drainStash: jest.fn() }));
+jest.mock('./otpStashGate', () => ({ revokeCapture: jest.fn() }));
 
 function ports(
   state: CaptureState,
   outcome: StashDrainOutcome = 'submitted',
 ): {
   capture: jest.Mock<Promise<CaptureState>, []>;
+  revoke: jest.Mock<Promise<void>, []>;
   drain: jest.Mock<Promise<StashDrainOutcome>, []>;
 } {
   return {
     capture: jest.fn<Promise<CaptureState>, []>().mockResolvedValue(state),
+    revoke: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
     drain: jest.fn<Promise<StashDrainOutcome>, []>().mockResolvedValue(outcome),
   };
 }
@@ -58,9 +62,17 @@ describe('runStashDrain', () => {
     expect(p.drain).not.toHaveBeenCalled();
   });
 
-  it('does not look at held messages once Android refuses the grant', async () => {
+  it('repairs a revoked grant and does not look at held messages', async () => {
     const p = ports('revoked');
     await expect(runStashDrain(p)).resolves.toBe('not-allowed');
+    expect(p.revoke).toHaveBeenCalledTimes(1);
+    expect(p.drain).not.toHaveBeenCalled();
+  });
+
+  it('leaves the store alone when the grant could not be read', async () => {
+    const p = ports('unknown');
+    await expect(runStashDrain(p)).resolves.toBe('not-allowed');
+    expect(p.revoke).not.toHaveBeenCalled();
     expect(p.drain).not.toHaveBeenCalled();
   });
 
@@ -308,5 +320,18 @@ describe('drainHeldMessages', () => {
     await drainHeldMessages(() => 10_000);
 
     expect(submit).toBe(submitWhileAllowed);
+  });
+
+  it('repairs the device through the shared revoke once the grant is gone', async () => {
+    // Only the shared revoke turns the setting off, drops what is held and
+    // closes the flag, so a runner wired to anything else leaves all three.
+    jest.mocked(loadBackgroundCaptureAllowed).mockResolvedValue('revoked');
+    jest.mocked(revokeCapture).mockResolvedValue(undefined);
+    jest.mocked(drainStash).mockClear();
+
+    await expect(drainHeldMessages(() => 10_000)).resolves.toBe('not-allowed');
+
+    expect(revokeCapture).toHaveBeenCalledTimes(1);
+    expect(drainStash).not.toHaveBeenCalled();
   });
 });

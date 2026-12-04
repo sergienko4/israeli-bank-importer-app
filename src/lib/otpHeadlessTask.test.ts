@@ -10,12 +10,14 @@ import { RENEWAL_GRACE_MS, TASK_BUDGET_MS } from './otpDeadline';
 import { OTP_SMS_TASK_NAME, runOtpSmsTask } from './otpHeadlessTask';
 import { RETRY_INTERVAL_MS, RETRY_WINDOW_MS } from './otpRetry';
 import { deviceSendLedger } from './otpSendLedger';
+import { revokeCapture } from './otpStashGate';
 import { drainHeldMessages } from './otpStashRunner';
 
 jest.mock('./otpBackgroundGate', () => ({
   loadBackgroundCaptureAllowed: jest.fn(),
   submitWhileAllowed: jest.fn(),
 }));
+jest.mock('./otpStashGate', () => ({ revokeCapture: jest.fn() }));
 jest.mock('./otpBackgroundSession', () => ({ loadUnattendedSession: jest.fn() }));
 jest.mock('./otpBackgroundSubmit', () => ({ autoSubmitFromMessage: jest.fn() }));
 jest.mock('./otpStashRunner', () => ({ drainHeldMessages: jest.fn() }));
@@ -24,6 +26,7 @@ const mockAllowed = jest.mocked(loadBackgroundCaptureAllowed);
 const mockSubmit = jest.mocked(autoSubmitFromMessage);
 const mockDrain = jest.mocked(drainHeldMessages);
 const mockLoadSession = jest.mocked(loadUnattendedSession);
+const mockRevoke = jest.mocked(revokeCapture);
 
 /**
  * Holds the refresh lock the way a renewal whose reply is late does.
@@ -74,13 +77,15 @@ describe('runOtpSmsTask', () => {
     mockAllowed.mockResolvedValue('unknown');
     await runOtpSmsTask({});
     expect(mockDrain).not.toHaveBeenCalled();
+    expect(mockRevoke).not.toHaveBeenCalled();
   });
 
-  it('sends nothing once Android refuses the grant', async () => {
+  it('repairs a revoked grant and sends nothing', async () => {
     mockAllowed.mockResolvedValue('revoked');
 
     await runOtpSmsTask({ body: 'Your code is 123456' });
 
+    expect(mockRevoke).toHaveBeenCalledTimes(1);
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(mockDrain).not.toHaveBeenCalled();
   });
@@ -88,6 +93,7 @@ describe('runOtpSmsTask', () => {
   it('submits when the user has enabled both switches', async () => {
     await runOtpSmsTask({ body: 'Your code is 123456' });
     expect(mockSubmit).toHaveBeenCalledTimes(1);
+    expect(mockRevoke).not.toHaveBeenCalled();
   });
 
   it('sends the code only through the submit that re-reads the switches', async () => {
@@ -171,6 +177,7 @@ describe('runOtpSmsTask', () => {
     await expect(runOtpSmsTask({ body: 'Your code is 123456' })).resolves.toBeUndefined();
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(mockDrain).not.toHaveBeenCalled();
+    expect(mockRevoke).not.toHaveBeenCalled();
   });
 
   it('leaves held messages alone once a switch is off', async () => {

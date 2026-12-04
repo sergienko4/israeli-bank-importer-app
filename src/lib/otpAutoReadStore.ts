@@ -54,3 +54,27 @@ export async function loadOtpAutoRead(): Promise<boolean> {
 export async function saveOtpAutoRead(enabled: boolean): Promise<void> {
   await writeSwitch(() => SecureStore.setItemAsync(AUTO_READ_KEY, enabled ? ENABLED : DISABLED));
 }
+
+/**
+ * Stores auto-read off because Android withdrew the SMS grant behind it.
+ *
+ * Unlike a save, this decides inside the switch turn. The stored value and the
+ * grant are both re-read there, so a user who restored the grant and turned
+ * auto-read back on while this waited is not overruled by a stale refusal, and
+ * a setting that is already off is not rewritten on every drain.
+ *
+ * @param stillRevoked - Re-reads whether the grant is still withdrawn.
+ * @returns True when the setting was on and is now stored off.
+ * @throws When the secure store cannot be read or written; the caller cannot
+ *   tell the setting is off, so it must repair as though it were on.
+ */
+export async function revokeOtpAutoRead(stillRevoked: () => Promise<boolean>): Promise<boolean> {
+  const outcome = { revoked: false };
+  await writeSwitch(async () => {
+    if ((await SecureStore.getItemAsync(AUTO_READ_KEY)) !== ENABLED) return;
+    if (!(await stillRevoked())) return;
+    await SecureStore.setItemAsync(AUTO_READ_KEY, DISABLED);
+    outcome.revoked = true;
+  });
+  return outcome.revoked;
+}

@@ -7,7 +7,7 @@
  */
 import * as SecureStore from 'expo-secure-store';
 
-import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
+import { loadOtpAutoRead, revokeOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
 
 jest.mock('expo-secure-store');
 
@@ -27,6 +27,18 @@ function wireSecureStore(): Record<string, string> {
   });
   mocked.getItemAsync.mockImplementation((key: string) => Promise.resolve(store[key] ?? null));
   return store;
+}
+
+/**
+ * Waits for the event loop's next turn, past every queued promise callback.
+ * @returns A promise resolving on that turn.
+ */
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(() => {
+      resolve();
+    });
+  });
 }
 
 beforeEach(() => {
@@ -74,5 +86,63 @@ describe('saveOtpAutoRead', () => {
     mocked.setItemAsync.mockRejectedValue(new Error('keystore locked'));
 
     await expect(saveOtpAutoRead(true)).rejects.toThrow('keystore locked');
+  });
+});
+
+describe('revokeOtpAutoRead', () => {
+  it('stores an enabled setting off while the grant is still withdrawn', async () => {
+    const store = wireSecureStore();
+    store[KEY] = 'true';
+
+    await expect(revokeOtpAutoRead(() => Promise.resolve(true))).resolves.toBe(true);
+    expect(store[KEY]).toBe('false');
+  });
+
+  it('writes nothing, and asks nothing, when the setting is already off', async () => {
+    // A user who never turned auto-read on has nothing to repair, and every
+    // drain would otherwise rewrite the keystore for them.
+    wireSecureStore();
+    const stillRevoked = jest.fn(() => Promise.resolve(true));
+
+    await expect(revokeOtpAutoRead(stillRevoked)).resolves.toBe(false);
+    expect(stillRevoked).not.toHaveBeenCalled();
+    expect(mocked.setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing once the grant is back', async () => {
+    const store = wireSecureStore();
+    store[KEY] = 'true';
+
+    await expect(revokeOtpAutoRead(() => Promise.resolve(false))).resolves.toBe(false);
+    expect(store[KEY]).toBe('true');
+  });
+
+  it('holds the switch turn while it decides, so a fresh enable lands after it', async () => {
+    // The user restores the grant and turns auto-read on while a drain that
+    // read the old refusal is still asking. Deciding outside the turn would let
+    // that stale answer overwrite the enable.
+    const store = wireSecureStore();
+    store[KEY] = 'true';
+    let answer: (still: boolean) => void = () => undefined;
+    const revoke = revokeOtpAutoRead(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await nextTurn();
+    const enable = saveOtpAutoRead(true);
+    await nextTurn();
+    answer(true);
+    await Promise.all([revoke, enable]);
+
+    expect(store[KEY]).toBe('true');
+  });
+
+  it('lets a store that cannot be read reach the caller', async () => {
+    // The caller cannot tell whether the setting is on, so it repairs anyway.
+    mocked.getItemAsync.mockRejectedValue(new Error('keystore locked'));
+
+    await expect(revokeOtpAutoRead(() => Promise.resolve(true))).rejects.toThrow('keystore locked');
   });
 });

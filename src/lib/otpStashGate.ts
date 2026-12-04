@@ -10,11 +10,16 @@
  * code the user types by hand, against the alternative of a receiver quietly
  * collecting messages after the user has said no.
  *
+ * The hold flag reads the Android grant only for an explicit refusal. A
+ * permission check that cannot run is not evidence the user withdrew anything,
+ * so the send gate refuses while this keeps holding; only an explicit
+ * revocation closes the flag and tears the stash down.
+ *
  * Turning the flag off also empties the stash, in the same native write, so
  * "not allowed to hold" and "still holding" cannot both be true.
  */
 import { supersedeAutoReadWindow } from './otpAutoReadWindow';
-import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { duringPairingChange, pairingChangeUnderway } from './otpPairingHold';
 import { stash } from './otpStashSource';
 
@@ -120,7 +125,7 @@ export function applyStashGate(forcedOff = false): Promise<StashGateResult> {
   const predecessor = announce;
   const successor = overtaken();
   const own = syncStashGate({
-    isAllowed: closing ? () => Promise.resolve(false) : loadBackgroundCaptureAllowed,
+    isAllowed: closing ? () => Promise.resolve(false) : loadBackgroundCaptureHoldAllowed,
     setEnabled: (enabled) => {
       if (!closing && syncs !== mine) return;
       if (!enabled) supersedeAutoReadWindow();

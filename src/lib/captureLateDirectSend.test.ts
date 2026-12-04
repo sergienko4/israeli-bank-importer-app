@@ -13,11 +13,16 @@ import * as SecureStore from 'expo-secure-store';
 import { getPendingOtpUnattended, submitOtpUnattended } from '../api/importerClient';
 import type { Connection } from '../auth/connectionStore';
 import { processLedger } from '../auth/tokenLedger';
+import { checkReceiveSms } from './otpAutoReadPermission';
 import { writeSwitch } from './otpCaptureSwitch';
 import { RENEWAL_GRACE_MS, TASK_BUDGET_MS } from './otpDeadline';
 import { runOtpSmsTask } from './otpHeadlessTask';
 import { drainHeldMessages } from './otpStashRunner';
 
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn().mockResolvedValue(true),
+  isAutoReadBuild: () => true,
+}));
 jest.mock('expo-secure-store');
 // The native digest is an automock that resets to undefined, which would give
 // every request and code the same ledger key; each value needs its own.
@@ -35,6 +40,7 @@ jest.mock('./otpStashRunner', () => ({ drainHeldMessages: jest.fn() }));
 const mockedGet = jest.mocked(SecureStore.getItemAsync);
 const mockedPending = jest.mocked(getPendingOtpUnattended);
 const mockedSubmit = jest.mocked(submitOtpUnattended);
+const mockCheck = jest.mocked(checkReceiveSms);
 
 // The real session loader captured the real clock when it was imported, before
 // any fake timers, so the fake clock starts at the real time to agree with it.
@@ -101,6 +107,7 @@ async function runTaskToReturn(): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers({ now: NOW });
   jest.resetAllMocks();
+  mockCheck.mockResolvedValue(true);
   processLedger.forget();
   storage = new Map([
     ['otp.autoRead.v1', 'true'],

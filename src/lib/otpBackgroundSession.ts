@@ -30,7 +30,7 @@ import { type Connection, loadConnection, saveConnection } from '../auth/connect
 import { currentPairing } from '../auth/pairingGeneration';
 import { withRefreshLock } from '../auth/refreshLock';
 import { processLedger, type TokenLedger } from '../auth/tokenLedger';
-import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { captureSendAllowed } from './otpBackgroundGate';
 import type { PairedSession } from './otpBackgroundSubmit';
 import { startIfAllowed } from './otpCaptureSwitch';
 import { forgetHeldMessages } from './otpStashGate';
@@ -222,7 +222,7 @@ async function renew(ports: UnattendedSessionPorts, pair: Connection): Promise<C
  *   attempt.
  */
 export const loadUnattendedSession: UnattendedSessionLoader = createUnattendedSession({
-  allowed: loadBackgroundCaptureAllowed,
+  allowed: captureSendAllowed,
   load: loadConnection,
   save: saveConnection,
   refresh: refreshTokens,

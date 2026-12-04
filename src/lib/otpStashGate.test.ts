@@ -5,7 +5,7 @@
  * still wants messages held. It reads a flag instead, and this keeps that flag
  * honest.
  */
-import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import {
   applyStashGate,
   forgetHeldMessages,
@@ -14,7 +14,7 @@ import {
 } from './otpStashGate';
 import { stash } from './otpStashSource';
 
-jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
+jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureHoldAllowed: jest.fn() }));
 jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn(), clear: jest.fn() } }));
 
 function ports(allowed: boolean): {
@@ -78,7 +78,7 @@ describe('applyStashGate', () => {
   it('closes the flag without reading the stores when forced off', async () => {
     // A failed channel clear leaves the old importer's "app" value behind, so
     // the gate must not ask the stores what they say: they would re-arm it.
-    const mockAllowed = jest.mocked(loadBackgroundCaptureAllowed);
+    const mockAllowed = jest.mocked(loadBackgroundCaptureHoldAllowed);
     const mockSet = jest.mocked(stash.setEnabled);
     mockAllowed.mockResolvedValue(true);
 
@@ -93,7 +93,7 @@ describe('applyStashGate', () => {
    */
   function heldRead(): (allowed: boolean) => void {
     let answer: (allowed: boolean) => void = () => undefined;
-    jest.mocked(loadBackgroundCaptureAllowed).mockReturnValueOnce(
+    jest.mocked(loadBackgroundCaptureHoldAllowed).mockReturnValueOnce(
       new Promise<boolean>((resolve) => {
         answer = resolve;
       }),
@@ -184,14 +184,14 @@ describe('keepStashGateClosed', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(loadBackgroundCaptureAllowed).mockResolvedValue(true);
+    jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
   });
 
   it('closes a sync that starts while a pairing change is under way', async () => {
     // The stores still name the outgoing pairing, so reading them could
     // re-open the flag the change has just closed.
     await expect(keepStashGateClosed(() => applyStashGate())).resolves.toEqual(closed);
-    expect(loadBackgroundCaptureAllowed).not.toHaveBeenCalled();
+    expect(loadBackgroundCaptureHoldAllowed).not.toHaveBeenCalled();
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
   });
 

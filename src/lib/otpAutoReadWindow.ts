@@ -13,7 +13,7 @@
  */
 import OtpSmsConsentModule from '../../modules/otp-sms-consent/src/OtpSmsConsentModule';
 import type { PendingOtpRequest } from '../api/otp';
-import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { MAX_EXPECTATION_MS } from './otpExpectedWindow';
 import { pairingChangeUnderway } from './otpPairingHold';
 
@@ -113,7 +113,7 @@ export async function syncAutoReadWindow(
     closeAutoReadWindow();
     return;
   }
-  const allowed = await loadBackgroundCaptureAllowed();
+  const allowed = await loadBackgroundCaptureHoldAllowed();
   if (mine !== generation) return;
   if (!allowed || pairingChangeUnderway()) {
     closeAutoReadWindow();

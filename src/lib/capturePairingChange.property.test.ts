@@ -17,7 +17,7 @@ import { adoptConnection, dropConnection } from '../auth/appSession';
 import { type Connection, loadConnection, saveConnection } from '../auth/connectionStore';
 import { currentPairing } from '../auth/pairingGeneration';
 import { processLedger } from '../auth/tokenLedger';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import { captureSendAllowed, submitWhileAllowed } from './otpBackgroundGate';
 import { createUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage } from './otpBackgroundSubmit';
 import { SendRefusedError } from './otpCaptureSwitch';
@@ -25,6 +25,10 @@ import type { StashedMessage } from './otpStash';
 import { drainStash } from './otpStashDrain';
 import { forgetHeldMessages } from './otpStashGate';
 
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn().mockResolvedValue(true),
+  isAutoReadBuild: () => true,
+}));
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
@@ -178,7 +182,7 @@ describe('changing the pairing while capture runs (property)', () => {
           });
 
           const loader = createUnattendedSession({
-            allowed: loadBackgroundCaptureAllowed,
+            allowed: captureSendAllowed,
             load: loadConnection,
             save: saveConnection,
             refresh: (baseUrl) =>

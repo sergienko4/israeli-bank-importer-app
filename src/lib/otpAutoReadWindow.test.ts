@@ -1,6 +1,6 @@
 import type { PendingOtpRequest } from '../api/otp';
 import { autoReadWindowDeadline, syncAutoReadWindow } from './otpAutoReadWindow';
-import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { applyStashGate, keepStashGateClosed } from './otpStashGate';
 
 // Named `mock*` so Jest allows the hoisted factory below to close over them.
@@ -9,7 +9,7 @@ import { applyStashGate, keepStashGateClosed } from './otpStashGate';
 const mockOpenWindow = jest.fn();
 const mockCloseWindow = jest.fn();
 
-jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
+jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureHoldAllowed: jest.fn() }));
 jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn() } }));
 jest.mock('../../modules/otp-sms-consent/src/OtpSmsConsentModule', () => ({
   __esModule: true,
@@ -23,7 +23,7 @@ jest.mock('../../modules/otp-sms-consent/src/OtpSmsConsentModule', () => ({
   },
 }));
 
-const mockAllowed = jest.mocked(loadBackgroundCaptureAllowed);
+const mockAllowed = jest.mocked(loadBackgroundCaptureHoldAllowed);
 
 const NOW = 1_700_000_000_000;
 

@@ -32,11 +32,12 @@ export function toPermissionOutcome(status: string): PermissionOutcome {
  *
  * Reads the flag the app config wrote at build time. A released build has no SMS
  * permission in its manifest at all, so the feature must stay hidden there
- * rather than offering a switch that could never work.
- * @returns True only when the build opted in with `OTP_SMS_AUTOREAD=1`.
+ * rather than offering a switch that could never work. The same holds on any
+ * platform other than Android, which has no SMS receiver whatever the flag says.
+ * @returns True only on Android, when the build opted in with `OTP_SMS_AUTOREAD=1`.
  */
 export function isAutoReadBuild(): boolean {
-  return Constants.expoConfig?.extra?.otpSmsAutoRead === true;
+  return Platform.OS === 'android' && Constants.expoConfig?.extra?.otpSmsAutoRead === true;
 }
 
 /**

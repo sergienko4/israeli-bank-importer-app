@@ -178,13 +178,13 @@ describe('createSendLedger', () => {
       ledger.claim({
         connectionId: 'pair-1',
         requestId: 'req-1',
-        code: CODE,
+        code: OTHER_CODE,
         expiresAt: now + MINUTE,
       }),
     ).resolves.toBe(true);
   });
 
-  it('holds a reservation until one millisecond before its cap', async () => {
+  it('holds a reservation until one millisecond before the cap past its deadline', async () => {
     await expect(
       ledger.claim({
         connectionId: 'pair-1',
@@ -193,13 +193,13 @@ describe('createSendLedger', () => {
         expiresAt: NOW + 10 * MINUTE,
       }),
     ).resolves.toBe(true);
-    now += 10 * MINUTE - 1;
+    now += 20 * MINUTE - 1;
     await expect(
       ledger.claim({
         connectionId: 'pair-1',
         requestId: 'req-1',
-        code: CODE,
-        expiresAt: NOW + 10 * MINUTE,
+        code: OTHER_CODE,
+        expiresAt: now + MINUTE,
       }),
     ).resolves.toBe(false);
     now += 1;
@@ -209,7 +209,7 @@ describe('createSendLedger', () => {
       ledger.claim({
         connectionId: 'pair-1',
         requestId: 'req-1',
-        code: CODE,
+        code: OTHER_CODE,
         expiresAt: now + MINUTE,
       }),
     ).resolves.toBe(true);
@@ -232,31 +232,66 @@ describe('createSendLedger', () => {
       ledger.claim({
         connectionId: 'pair-1',
         requestId: 'req-1',
-        code: CODE,
-        expiresAt: NOW + 15 * MINUTE,
+        code: OTHER_CODE,
+        expiresAt: NOW + 9 * MINUTE,
       }),
     ).resolves.toBe(false);
   });
 
-  it('bounds a reservation even when the importer deadline is far away', async () => {
-    const far = 24 * 60 * MINUTE;
+  it('covers a deadline extended after the clock stepped back', async () => {
+    // The request opened at NOW + 1 minute with a two-minute deadline, and the
+    // clock stepped back a minute before the reservation. The importer may
+    // still extend the deadline to ten minutes after opening.
+    const reserve = (code: string, expiresAt: number): Promise<boolean> =>
+      ledger.claim({ connectionId: 'pair-1', requestId: 'req-1', code, expiresAt });
+    await expect(reserve(CODE, NOW + 3 * MINUTE)).resolves.toBe(true);
+    now = NOW + 10 * MINUTE + 30_000;
+    await expect(reserve(OTHER_CODE, NOW + 11 * MINUTE)).resolves.toBe(false);
+  });
+
+  it.each([
+    ['a clock stepped back a minute since the window was read', NOW + 11 * MINUTE],
+    ['a deadline far away', NOW + 24 * 60 * MINUTE],
+  ])('refuses a deadline its hold cannot cover: %s', async (_label, expiresAt) => {
+    // The request hold ends ten minutes after the reservation. A send still
+    // allowed after that could take a second reservation for the same request.
+    await expect(
+      ledger.claim({ connectionId: 'pair-1', requestId: 'req-1', code: CODE, expiresAt }),
+    ).resolves.toBe(false);
     await expect(
       ledger.claim({
         connectionId: 'pair-1',
         requestId: 'req-1',
         code: CODE,
-        expiresAt: NOW + far,
+        expiresAt: NOW + 10 * MINUTE,
       }),
     ).resolves.toBe(true);
-    now += 11 * MINUTE;
-    await expect(
-      ledger.claim({
-        connectionId: 'pair-1',
-        requestId: 'req-1',
-        code: CODE,
-        expiresAt: NOW + far,
-      }),
-    ).resolves.toBe(true);
+  });
+
+  it('holds the code a spent period past the latest moment its POST can start', async () => {
+    // A process can die after the POST and before markSpent. The reservation
+    // is then the only record that the code was offered, and the POST may have
+    // started as late as the end of the ten-minute cap, so it must cover the
+    // code for a recorded spend's twenty minutes after that.
+    const reserve = (requestId: string): Promise<boolean> =>
+      ledger.claim({ connectionId: 'pair-1', requestId, code: CODE, expiresAt: now + MINUTE });
+    await expect(reserve('req-1')).resolves.toBe(true);
+    now = NOW + 30 * MINUTE - 1;
+    await expect(reserve('req-2')).resolves.toBe(false);
+    now += 1;
+    await expect(reserve('req-2')).resolves.toBe(true);
+  });
+
+  it('releases nothing once its request hold has lapsed', async () => {
+    // The code key names no owner. After the first hold lapses, a later send
+    // may own the code, and a late release must not hand it to a third.
+    const reserve = (requestId: string): Promise<boolean> =>
+      ledger.claim({ connectionId: 'pair-1', requestId, code: CODE, expiresAt: now + MINUTE });
+    await expect(reserve('req-1')).resolves.toBe(true);
+    now = NOW + 30 * MINUTE;
+    await expect(reserve('req-2')).resolves.toBe(true);
+    await ledger.release({ connectionId: 'pair-1', requestId: 'req-1', code: CODE });
+    await expect(reserve('req-3')).resolves.toBe(false);
   });
 
   it('remembers a spent code without storing it verbatim', async () => {
@@ -273,6 +308,43 @@ describe('createSendLedger', () => {
     await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
     now += 10 * MINUTE;
     await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(false);
+  });
+
+  it('refuses a claim while the clock is behind an expiry a prune dropped', async () => {
+    // A later claim pruned req-1's holds. With the clock back at a time they
+    // covered, req-1 is open again and the file no longer remembers it.
+    const claim = (requestId: string, code: string): Promise<boolean> =>
+      ledger.claim({ connectionId: 'pair-1', requestId, code, expiresAt: now + 5 * MINUTE });
+    await expect(claim('req-1', CODE)).resolves.toBe(true);
+    now = NOW + 31 * MINUTE;
+    await expect(claim('req-2', OTHER_CODE)).resolves.toBe(true);
+    now = NOW + MINUTE;
+    await expect(claim('req-1', '111111')).resolves.toBe(false);
+    now = NOW + 30 * MINUTE - 1;
+    await expect(claim('req-3', '222222')).resolves.toBe(false);
+    now += 1;
+    await expect(claim('req-3', '222222')).resolves.toBe(true);
+  });
+
+  it('reads the spent record as unknown while the clock is behind a dropped code', async () => {
+    const among = (): Promise<ReadonlySet<string> | null> =>
+      ledger.spentAmong({ connectionId: 'pair-1', codes: [CODE] });
+    await ledger.markSpent({ connectionId: 'pair-1', code: CODE });
+    now = NOW + 21 * MINUTE;
+    await ledger.markSpent({ connectionId: 'pair-1', code: OTHER_CODE });
+    now = NOW + 5 * MINUTE;
+    await expect(among()).resolves.toBeNull();
+    now = NOW + 20 * MINUTE;
+    await expect(among()).resolves.toEqual(new Set());
+  });
+
+  it('keeps the later expiry when a code is spent again after the clock stepped back', async () => {
+    now = NOW + 10 * MINUTE;
+    await ledger.markSpent({ connectionId: 'pair-1', code: CODE });
+    now = NOW;
+    await ledger.markSpent({ connectionId: 'pair-1', code: CODE });
+    now = NOW + 30 * MINUTE - 1;
+    await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
   });
 
   it('keeps both reservations across a process restart', async () => {
@@ -366,6 +438,21 @@ describe('createSendLedger', () => {
     ).resolves.toBe(false);
   });
 
+  it('fails closed when the dropped expiry is corrupt', async () => {
+    const stored = JSON.stringify({ entries: {}, codes: {}, forgotten: 'soon' });
+    storage.values.set('otp.autoSend.claims.v1', stored);
+    storage.values.set('otp.spentCodes.v1', stored);
+    await expect(
+      ledger.claim({
+        connectionId: 'pair-1',
+        requestId: 'req-1',
+        code: CODE,
+        expiresAt: NOW + MINUTE,
+      }),
+    ).resolves.toBe(false);
+    await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
+  });
+
   it('reads a file written before code reservations as an empty code map', async () => {
     // An older version stored only request claims. It still has to block that
     // request after the upgrade.
@@ -394,6 +481,46 @@ describe('createSendLedger', () => {
   it('fails closed when the spent file is corrupt', async () => {
     storage.values.set('otp.spentCodes.v1', '[]');
     await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
+  });
+
+  it('refuses a claim when the claims file is empty text', async () => {
+    // The ledger never writes empty text, so it cannot prove nothing was sent.
+    storage.values.set('otp.autoSend.claims.v1', '');
+    await expect(
+      ledger.claim({
+        connectionId: 'pair-1',
+        requestId: 'req-1',
+        code: CODE,
+        expiresAt: NOW + MINUTE,
+      }),
+    ).resolves.toBe(false);
+  });
+
+  it('treats a code as spent when the spent file is empty text', async () => {
+    storage.values.set('otp.spentCodes.v1', '');
+    await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
+  });
+
+  it('reads the spent subset of a batch in one pass', async () => {
+    await ledger.markSpent({ connectionId: 'pair-1', code: CODE });
+    const read = jest.spyOn(storage, 'read');
+    const spent = await ledger.spentAmong({ connectionId: 'pair-1', codes: [CODE, OTHER_CODE] });
+    expect(spent).toEqual(new Set([CODE]));
+    expect(read.mock.calls.filter(([key]) => key === 'otp.spentCodes.v1')).toHaveLength(1);
+    await expect(ledger.spentAmong({ connectionId: 'pair-2', codes: [CODE] })).resolves.toEqual(
+      new Set(),
+    );
+  });
+
+  it.each([
+    ['the record is corrupt', 'pair-1', '[]'],
+    ['the record is empty text', 'pair-1', ''],
+    ['the pairing is unknown', '', null],
+  ])('answers a batch with null when %s', async (_label, connectionId, stored) => {
+    // Null, not "all spent": a caller choosing between codes must not rule
+    // out a code it knows nothing about.
+    if (stored !== null) storage.values.set('otp.spentCodes.v1', stored);
+    await expect(ledger.spentAmong({ connectionId, codes: [CODE] })).resolves.toBeNull();
   });
 
   it('refuses an automatic send it cannot attribute to a pairing', async () => {

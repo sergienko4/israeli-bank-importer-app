@@ -43,6 +43,7 @@ import { ACK_MARGIN_MS, MIN_SEND_MS, settleWithin, SUBMIT_DEADLINE_MS } from './
 import { pickExpectation } from './otpExpectedWindow';
 import { extractOtpCode } from './otpMessage';
 import {
+  isHeldFor,
   liveStashEntries,
   selectStashedCode,
   STASH_SPENT,
@@ -143,14 +144,16 @@ export async function drainStash(ports: StashDrainPorts): Promise<StashDrainOutc
     // forgot every code held for the pairing it replaced. A code from the first
     // read would go to the new pairing's importer.
     const live = liveStashEntries(await ports.list(), ports.now());
-    if (live.length === 0) return 'empty';
+    const connectionId = session.connectionId ?? '';
+    const owned = live.filter((entry) => isHeldFor(entry, connectionId));
+    if (owned.length === 0) return 'empty';
 
     const expectation = pickExpectation(await ports.getPending(session), ports.now());
     if (expectation === null) return 'no-pending';
 
     // A spent copy that survived in the stash must not make a fresh code look
     // ambiguous: it cannot be sent again, so it is not a competing answer.
-    const selectable = await withoutSpent(ports, session.connectionId ?? '', live);
+    const selectable = await withoutSpent(ports, connectionId, owned);
     const choice = eligibleChoice({ ports, live: selectable, expectation, session });
     return choice === null ? 'ambiguous' : await spendChoice(ports, choice);
   } catch {
@@ -221,15 +224,20 @@ interface EligibleChoiceInput {
  * @returns The choice, or null when no code qualifies.
  */
 function eligibleChoice({ ports, live, expectation, session }: EligibleChoiceInput): Choice | null {
-  const found = selectStashedCode(live, expectation.requestId, ports.now());
+  const connectionId = session.connectionId ?? '';
+  const found = selectStashedCode(live, {
+    requestId: expectation.requestId,
+    now: ports.now(),
+    connectionId,
+  });
   if (found === null) return null;
   return {
     session,
-    connectionId: session.connectionId ?? '',
+    connectionId,
     requestId: expectation.requestId,
     expiresAt: expectation.expiresAt,
     code: found.code,
-    copies: stashedCopiesOf(live, found.code, ports.now()),
+    copies: stashedCopiesOf(live, { code: found.code, now: ports.now(), connectionId }),
   };
 }
 
@@ -495,7 +503,7 @@ async function freshCopies(
   ports: StashDrainPorts,
   choice: Choice,
 ): Promise<readonly StashedMessage[]> {
-  const { code, copies, session } = choice;
+  const { code, copies, session, connectionId } = choice;
   const room = ports.remainingMs() - ACK_MARGIN_MS;
   if (room <= 0 || currentPairing() !== session.pairing) return copies;
   let listed: StashedMessage[] | undefined;
@@ -508,7 +516,11 @@ async function freshCopies(
   })();
   await settleWithin(reading, room);
   if (listed === undefined || currentPairing() !== session.pairing) return copies;
-  return stashedCopiesOf(liveStashEntries(listed, ports.now()), code, ports.now());
+  return stashedCopiesOf(liveStashEntries(listed, ports.now()), {
+    code,
+    now: ports.now(),
+    connectionId,
+  });
 }
 
 /**

@@ -117,6 +117,7 @@ function held(code: string): StashedMessage {
     sender: 'BANK',
     receivedAt: NOW - 1000,
     attempted: [],
+    connectionId: 'pair-1',
   };
 }
 

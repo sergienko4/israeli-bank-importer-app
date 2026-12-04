@@ -3592,6 +3592,19 @@ const FIXTURES = [
     },
   },
   {
+    name: 'decoy id without the present step name',
+    rule: 'asset safety',
+    message: /exactly one standard-present check/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '      - name: Check the standard APK is present\n        id: standard-present\n',
+        '      - name: Decoy present check\n        id: standard-present\n        run: echo present=true >> "$GITHUB_OUTPUT"\n      - name: Check the standard APK is present\n',
+      );
+    },
+  },
+  {
     name: 'decoy standard-present id',
     rule: 'asset safety',
     message: /exactly one standard-present check/u,
@@ -4330,7 +4343,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 104;
+const MIN_FIXTURES = 105;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

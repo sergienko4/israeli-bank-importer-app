@@ -75,6 +75,15 @@ describe('cacheOtpChannel', () => {
     expect(mockGate).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['forces the close for another channel', 'telegram', true],
+    ['lets the stores decide for this app', 'app', false],
+  ] as const)('%s', async (_label, channel, forced) => {
+    await cacheOtpChannel(channel, session.baseUrl);
+
+    expect(mockGate).toHaveBeenCalledWith(forced);
+  });
+
   it('keeps the dirty marker when a marker lands while the write waits', async () => {
     const { release, blocker } = holdQueue();
     const write = cacheOtpChannel('app', session.baseUrl);
@@ -95,6 +104,7 @@ describe('cacheOtpChannel', () => {
     await expect(cacheOtpChannel('app', session.baseUrl)).resolves.toBe(false);
     expect(isChannelCacheDirty()).toBe(true);
     expect(mockGate).toHaveBeenCalledTimes(1);
+    expect(mockGate).toHaveBeenCalledWith(true);
   });
 });
 

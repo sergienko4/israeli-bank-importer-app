@@ -60,6 +60,7 @@ function message(id: string, code: string): StashedMessage {
  */
 function pairFor(baseUrl: string): Connection {
   return {
+    connectionId: baseUrl,
     baseUrl,
     accessToken: `access-${baseUrl}`,
     refreshToken: `refresh-${baseUrl}`,
@@ -97,7 +98,8 @@ beforeEach(() => {
   storage = new Map([
     ['otp.autoRead.v1', 'true'],
     ['otp.autoSubmit.v1', 'true'],
-    ['otp.channel.v1', 'app'],
+    // The cached channel is bound to the pairing that confirmed it.
+    ['otp.channel.v1', JSON.stringify({ connectionId: IMPORTER_A, channel: 'app' })],
     [CONNECTION_KEY, JSON.stringify(pairFor(IMPORTER_A))],
   ]);
   held = [message('old', '481920')];

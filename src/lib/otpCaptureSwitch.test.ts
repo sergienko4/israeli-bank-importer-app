@@ -186,7 +186,7 @@ describe('every capture switch', () => {
   it.each<[string, () => Promise<void>]>([
     ['auto-read', () => saveOtpAutoRead(false)],
     ['auto-submit', () => saveOtpAutoSubmit(false)],
-    ['channel', () => saveOtpChannel('telegram')],
+    ['channel', () => saveOtpChannel({ channel: 'telegram', connectionId: 'pair-1' })],
   ])(
     'stores the %s switch only after a decision already reading has started its act',
     async (_name, save) => {

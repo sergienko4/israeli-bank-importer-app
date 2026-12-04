@@ -34,6 +34,7 @@ const mockedSubmit = jest.mocked(submitOtpUnattended);
 const NOW = 1_700_000_000_000;
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 600_000 };
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://a.example.ts.net',
   accessToken: 'access',
   refreshToken: 'refresh',
@@ -42,7 +43,8 @@ const CONNECTION: Connection = {
 const STORAGE = new Map([
   ['otp.autoRead.v1', 'true'],
   ['otp.autoSubmit.v1', 'true'],
-  ['otp.channel.v1', 'app'],
+  // The cached channel is bound to the pairing that confirmed it.
+  ['otp.channel.v1', JSON.stringify({ connectionId: 'pair-1', channel: 'app' })],
   ['importer.connection.v2', JSON.stringify(CONNECTION)],
 ]);
 /** A wait that is usually short, and sometimes long enough to outlast a send. */

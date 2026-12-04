@@ -1,5 +1,6 @@
 import type { PendingOtpRequest } from '../api/otp';
-import { autoReadWindowDeadline, syncAutoReadWindow } from './otpAutoReadWindow';
+import { changePairing, currentPairing } from '../auth/pairingGeneration';
+import { autoReadWindowDeadline, syncAutoReadWindow, type WindowOwner } from './otpAutoReadWindow';
 import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { applyStashGate, keepStashGateClosed } from './otpStashGate';
 
@@ -14,8 +15,8 @@ jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn() } }));
 jest.mock('../../modules/otp-sms-consent/src/OtpSmsConsentModule', () => ({
   __esModule: true,
   default: {
-    openAutoReadWindow: (deadline: number) => {
-      mockOpenWindow(deadline);
+    openAutoReadWindow: (deadline: number, connectionId: string) => {
+      mockOpenWindow(deadline, connectionId);
     },
     closeAutoReadWindow: () => {
       mockCloseWindow();
@@ -29,6 +30,15 @@ const NOW = 1_700_000_000_000;
 
 function request(id: string, msFromNow: number): PendingOtpRequest {
   return { id, bankId: 'onezero', createdAt: NOW, deadline: NOW + msFromNow };
+}
+
+/**
+ * The pairing in force now, as a poll under it would name it.
+ * @param connectionId - The stored pairing id.
+ * @returns The owner a window sync takes.
+ */
+function owner(connectionId = 'pair-1'): WindowOwner {
+  return { connectionId, pairing: currentPairing() };
 }
 
 describe('autoReadWindowDeadline', () => {
@@ -96,22 +106,104 @@ describe('syncAutoReadWindow', () => {
 
   it('opens the window when a code is expected and both switches are on', async () => {
     mockAllowed.mockResolvedValue(true);
-    await syncAutoReadWindow([request('a', 60_000)], NOW);
-    expect(mockOpenWindow).toHaveBeenCalledWith(NOW + 60_000);
+    await syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
+    expect(mockOpenWindow).toHaveBeenCalledWith(NOW + 60_000, 'pair-1');
+  });
+
+  it('keeps the window shut on a binary that cannot record its pairing', async () => {
+    // Such a binary would pass messages on with no owner, which no send may use.
+    const calls: number[] = [];
+    mockOpenWindow.mockImplementation((deadline: number, connectionId?: string) => {
+      if (connectionId !== undefined) throw new Error('too many arguments');
+      calls.push(deadline);
+    });
+    mockAllowed.mockResolvedValue(true);
+
+    await syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
+
+    expect(calls).toEqual([]);
+    expect(mockCloseWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the window when the pairing has no id', async () => {
+    mockAllowed.mockResolvedValue(true);
+    await syncAutoReadWindow([request('a', 60_000)], owner(''), NOW);
+    expect(mockOpenWindow).not.toHaveBeenCalled();
+    expect(mockCloseWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a stale close override a newer open', async () => {
+    let refuse: (value: boolean) => void = () => undefined;
+    mockAllowed.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        refuse = resolve;
+      }),
+    );
+    mockAllowed.mockResolvedValueOnce(true);
+
+    const stale = syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
+    await syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
+    refuse(false);
+    await stale;
+
+    expect(mockOpenWindow).toHaveBeenCalledWith(NOW + 60_000, 'pair-1');
+    expect(mockCloseWindow).not.toHaveBeenCalled();
+  });
+
+  it('closes the window when no pairing owns the requests', async () => {
+    mockAllowed.mockResolvedValue(true);
+
+    await syncAutoReadWindow([request('a', 60_000)], null, NOW);
+
+    expect(mockOpenWindow).not.toHaveBeenCalled();
+    expect(mockCloseWindow).toHaveBeenCalledTimes(1);
+    expect(mockAllowed).not.toHaveBeenCalled();
+  });
+
+  it('keeps the window shut for requests read under a pairing since replaced', async () => {
+    // The stored pairing may already be the new one; binding the old pairing's
+    // requests to it would let its messages answer a scrape it never ran.
+    mockAllowed.mockResolvedValue(true);
+    const polled = owner();
+    changePairing();
+
+    await syncAutoReadWindow([request('a', 60_000)], polled, NOW);
+
+    expect(mockOpenWindow).not.toHaveBeenCalled();
+    expect(mockCloseWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the window shut when the pairing changes while the switches are read', async () => {
+    // The poll that read these requests landed before the change; by the time
+    // the switches answer, opening would bind its requests to the new pairing.
+    let answer: (value: boolean) => void = () => undefined;
+    mockAllowed.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      }),
+    );
+
+    const sync = syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
+    changePairing();
+    answer(true);
+    await sync;
+
+    expect(mockOpenWindow).not.toHaveBeenCalled();
+    expect(mockCloseWindow).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the window shut while the user has a switch off', async () => {
     // Android leaves RECEIVE_SMS granted once answered, so this preference is
     // the only thing that can stop the receiver examining messages.
     mockAllowed.mockResolvedValue(false);
-    await syncAutoReadWindow([request('a', 60_000)], NOW);
+    await syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
     expect(mockOpenWindow).not.toHaveBeenCalled();
     expect(mockCloseWindow).toHaveBeenCalledTimes(1);
   });
 
   it('closes the window when nothing is pending, without consulting the switches', async () => {
     mockAllowed.mockResolvedValue(true);
-    await syncAutoReadWindow([], NOW);
+    await syncAutoReadWindow([], owner(), NOW);
     expect(mockCloseWindow).toHaveBeenCalledTimes(1);
     expect(mockAllowed).not.toHaveBeenCalled();
   });
@@ -127,8 +219,8 @@ describe('syncAutoReadWindow', () => {
       }),
     );
 
-    const stale = syncAutoReadWindow([request('a', 60_000)], NOW);
-    await syncAutoReadWindow([], NOW);
+    const stale = syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
+    await syncAutoReadWindow([], null, NOW);
     allow(true);
     await stale;
 
@@ -146,7 +238,7 @@ describe('syncAutoReadWindow', () => {
       }),
     );
 
-    const stale = syncAutoReadWindow([request('a', 60_000)], NOW);
+    const stale = syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
     await applyStashGate(true);
     allow(true);
     await stale;
@@ -165,7 +257,7 @@ describe('syncAutoReadWindow', () => {
     );
     mockAllowed.mockResolvedValueOnce(false);
 
-    const stale = syncAutoReadWindow([request('a', 60_000)], NOW);
+    const stale = syncAutoReadWindow([request('a', 60_000)], owner(), NOW);
     await applyStashGate();
     allow(true);
     await stale;
@@ -178,7 +270,7 @@ describe('syncAutoReadWindow', () => {
     // switches can still name the outgoing importer's channel.
     mockAllowed.mockResolvedValueOnce(true);
 
-    await keepStashGateClosed(() => syncAutoReadWindow([request('a', 60_000)], NOW));
+    await keepStashGateClosed(() => syncAutoReadWindow([request('a', 60_000)], owner(), NOW));
 
     expect(mockOpenWindow).not.toHaveBeenCalled();
     expect(mockCloseWindow).toHaveBeenCalledTimes(1);

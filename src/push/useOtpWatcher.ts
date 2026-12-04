@@ -20,7 +20,7 @@ import {
 import { getPendingOtp, type Session } from '../api/importerClient';
 import type { PendingOtpRequest } from '../api/otp';
 import { useAuth } from '../auth/AuthContext';
-import { syncAutoReadWindow } from '../lib/otpAutoReadWindow';
+import { syncAutoReadWindow, type WindowOwner } from '../lib/otpAutoReadWindow';
 import { TASK_BUDGET_MS } from '../lib/otpDeadline';
 import {
   keepThroughGap,
@@ -69,11 +69,12 @@ function createPoll(
  * Reacts to one successful read of the importer's outstanding requests.
  *
  * @param requests - Everything the importer currently wants a code for.
+ * @param owner - The pairing whose session read them.
  */
-function handleRequests(requests: PendingOtpRequest[]): void {
+function handleRequests(requests: PendingOtpRequest[], owner: WindowOwner): void {
   // Tracks every pending request, not just the one shown: the native receiver
   // has to stay open as long as any code could still arrive.
-  void syncAutoReadWindow(requests);
+  void syncAutoReadWindow(requests, owner);
   if (requests.length > 0) {
     // A code that arrived before the importer asked for it is being held
     // natively; this is the moment it becomes answerable. Nothing is holding
@@ -105,13 +106,13 @@ function runPoll(
  * silent token refresh replaces it without changing the base URL.
  * @param getConnection - Reads the current session, or null when signed out.
  * @param pairing - The pairing that owns the polling connection.
- * @param onRequests - Receives each successful read with its pairing.
+ * @param onRequests - Receives each successful read with the pairing that read it.
  * @returns A cleanup that stops the loop and closes SMS capture.
  */
 function startOtpPolling(
   getConnection: () => Session | null,
   pairing: number,
-  onRequests: (requests: PendingOtpRequest[], pairing: number) => void,
+  onRequests: (requests: PendingOtpRequest[], owner: WindowOwner) => void,
 ): () => void {
   const state = { active: true, pollToken: 0, polling: false };
   const refreshChannel = createChannelRefresh(getConnection, () => state.active);
@@ -124,8 +125,9 @@ function startOtpPolling(
     refreshChannel();
     state.polling = true;
     const token = ++state.pollToken;
+    const owner = { connectionId: connection.connectionId ?? '', pairing };
     const work = runPoll(connection, (requests) => {
-      if (state.active && token === state.pollToken) onRequests(requests, pairing);
+      if (state.active && token === state.pollToken) onRequests(requests, owner);
     });
     try {
       await withRequestTimeout(work, POLL_TIMEOUT_MS);
@@ -149,7 +151,7 @@ function startOtpPolling(
     sub.remove();
     // Leaving the window open past the screen that opened it would let the
     // receiver examine messages for a scrape nobody is watching any more.
-    void syncAutoReadWindow([]);
+    void syncAutoReadWindow([], null);
   };
 }
 
@@ -160,7 +162,7 @@ interface OtpQueue {
   snoozedUntil: RefObject<Map<string, number>>;
   setPending: Dispatch<SetStateAction<OwnedPendingOtpRequest | null>>;
   autoSubmitted: ReadonlyMap<string, number>;
-  applyRequests: (requests: PendingOtpRequest[], pairing: number) => void;
+  applyRequests: (requests: PendingOtpRequest[], owner: WindowOwner) => void;
   markAutoSubmitted: (id: string, deadline: number) => void;
   reset: () => void;
 }
@@ -186,12 +188,12 @@ interface SnapshotTargets {
 /**
  * Applies one successful poll to the queue.
  * @param requests - The importer's pending requests.
- * @param pairing - The pairing that owns the polling connection.
+ * @param owner - The pairing whose session read them.
  * @param targets - The queue refs and setters.
  */
 function applySnapshot(
   requests: PendingOtpRequest[],
-  pairing: number,
+  owner: WindowOwner,
   targets: SnapshotTargets,
 ): void {
   const { pendingRef, snoozedUntil, missingPolls, setAutoSubmitted, setPending } = targets;
@@ -207,7 +209,7 @@ function applySnapshot(
     misses: missingPolls.current,
   });
   // Keep SMS capture open for the request shown through a transient gap.
-  handleRequests(keep && current ? [...requests, current] : requests);
+  handleRequests(keep && current ? [...requests, current] : requests, owner);
   snoozedUntil.current = pruneSnoozed(snoozedUntil.current);
   setAutoSubmitted((markers) => {
     const pruned = pruneUsed(markers);
@@ -218,7 +220,7 @@ function applySnapshot(
     return;
   }
   missingPolls.current = 0;
-  const owned = next === null ? null : { ...next, pairing };
+  const owned = next === null ? null : { ...next, pairing: owner.pairing };
   pendingRef.current = owned;
   setPending(owned);
 }
@@ -255,8 +257,8 @@ function useOtpQueue(): OtpQueue {
   const snoozedUntil = useRef<Map<string, number>>(new Map());
   const missingPolls = useRef(0);
 
-  const applyRequests = useCallback((requests: PendingOtpRequest[], pairing: number) => {
-    applySnapshot(requests, pairing, {
+  const applyRequests = useCallback((requests: PendingOtpRequest[], owner: WindowOwner) => {
+    applySnapshot(requests, owner, {
       pendingRef,
       snoozedUntil,
       missingPolls,
@@ -293,8 +295,8 @@ interface OtpPolling {
   readonly connection: Session | null;
   /** The pairing that owns the session. */
   readonly pairing: number;
-  /** Applies one successful poll with its pairing. */
-  readonly applyRequests: (requests: PendingOtpRequest[], pairing: number) => void;
+  /** Applies one successful poll with the pairing that read it. */
+  readonly applyRequests: (requests: PendingOtpRequest[], owner: WindowOwner) => void;
   /** Clears the previous importer's queue before the first poll. */
   readonly reset: () => void;
 }
@@ -315,7 +317,7 @@ function useOtpPolling({ connection, pairing, applyRequests, reset }: OtpPolling
     reset();
     const activeConnection = connectionRef.current;
     if (!activeConnection) {
-      applyRequests([], pairing);
+      applyRequests([], { connectionId: '', pairing });
       return undefined;
     }
     return startOtpPolling(() => connectionRef.current, pairing, applyRequests);

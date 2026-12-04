@@ -35,7 +35,7 @@ const mockGetPending = jest.mocked(getPendingOtp);
 const mockAuth = jest.mocked(useAuth);
 const mockSms = jest.mocked(syncAutoReadWindow);
 const mockTimeout = jest.mocked(withRequestTimeout);
-const SESSION = { baseUrl: 'https://host:8080', token: 'tok' };
+const SESSION = { baseUrl: 'https://host:8080', token: 'tok', connectionId: 'pair-1' };
 
 /**
  * Builds one pending request.
@@ -88,6 +88,7 @@ describe('useOtpWatcher pairing ownership', () => {
     } as ReturnType<typeof useAuth>);
     mockGetPending.mockReset().mockResolvedValue([request('r1')]);
     mockTimeout.mockReset().mockImplementation((work: Promise<unknown>) => work);
+    mockSms.mockReset();
   });
 
   it('carries the connection pairing instead of the global generation', async () => {
@@ -99,6 +100,53 @@ describe('useOtpWatcher pairing ownership', () => {
     expect(result.current.pending).toMatchObject({ id: 'r1', pairing: 777 });
 
     await unmount();
+  });
+
+  it('opens the window for the pairing whose session polled', async () => {
+    // The stored pairing can already be a newer one by the time this poll
+    // lands, so the window must name the pairing that read these requests.
+    const { unmount } = await renderHook(() => useOtpWatcher());
+
+    await waitFor(() => {
+      expect(mockSms).toHaveBeenCalledWith([expect.objectContaining({ id: 'r1' })], {
+        connectionId: 'pair-1',
+        pairing: 777,
+      });
+    });
+
+    await unmount();
+  });
+
+  it('names no pairing id for a connection paired before ids were recorded', async () => {
+    mockAuth.mockReturnValue({
+      connection: { baseUrl: SESSION.baseUrl, token: SESSION.token },
+      pairing: 777,
+    } as ReturnType<typeof useAuth>);
+    const { unmount } = await renderHook(() => useOtpWatcher());
+
+    await waitFor(() => {
+      expect(mockSms).toHaveBeenCalledWith([expect.objectContaining({ id: 'r1' })], {
+        connectionId: '',
+        pairing: 777,
+      });
+    });
+
+    await unmount();
+  });
+
+  it('closes the window for no pairing when the screen leaves', async () => {
+    const { unmount } = await renderHook(() => useOtpWatcher());
+    await waitFor(() => {
+      expect(mockSms).toHaveBeenCalledWith([expect.objectContaining({ id: 'r1' })], {
+        connectionId: 'pair-1',
+        pairing: 777,
+      });
+    });
+    const before = mockSms.mock.calls.length;
+
+    await unmount();
+
+    expect(mockSms.mock.calls.slice(before)).toEqual([[[], null]]);
   });
 
   it('suppresses the request the prompt showed, not the one pending now', async () => {

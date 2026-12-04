@@ -13,6 +13,7 @@
  */
 import OtpSmsConsentModule from '../../modules/otp-sms-consent/src/OtpSmsConsentModule';
 import type { PendingOtpRequest } from '../api/otp';
+import { currentPairing } from '../auth/pairingGeneration';
 import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { MAX_EXPECTATION_MS } from './otpExpectedWindow';
 import { pairingChangeUnderway } from './otpPairingHold';
@@ -24,6 +25,20 @@ import { pairingChangeUnderway } from './otpPairingHold';
  * every caller is writing that same one.
  */
 let generation = 0;
+
+/**
+ * The pairing whose session read the requests a window is opened for.
+ *
+ * Named by the caller rather than read from storage: by the time a poll lands,
+ * the stored pairing can already be a newer one, and its id would bind the old
+ * pairing's requests to messages the new one is waiting for.
+ */
+export interface WindowOwner {
+  /** The stored pairing id native capture tags each held message with. */
+  readonly connectionId: string;
+  /** The pairing number in force when the session was read. */
+  readonly pairing: number;
+}
 
 /**
  * The moment after which arriving messages should be ignored again.
@@ -96,28 +111,62 @@ export function supersedeAutoReadWindow(): void {
  * shut the window — the poll and the screen teardown both call this. The newest
  * call therefore wins: an older one that was still reading gives up rather than
  * reopening a window nobody is watching any more. Nor does a call open it
- * while a pairing change is under way: the switches it read may still be the
+ * while a pairing change is under way, or once one has replaced the pairing
+ * that read these requests: the switches and the requests may both be the
  * outgoing pairing's.
  *
  * @param pending - Requests the importer reports as awaiting a code.
+ * @param owner - The pairing whose session read them. None, or one without an
+ *   id, closes the window, because a message it captured could not be
+ *   attributed.
  * @param now - Current time in epoch milliseconds.
  */
 export async function syncAutoReadWindow(
   pending: readonly PendingOtpRequest[],
+  owner: WindowOwner | null,
   now: number = Date.now(),
 ): Promise<void> {
   generation += 1;
   const mine = generation;
   const deadline = autoReadWindowDeadline(pending, now);
-  if (deadline === null) {
+  if (deadline === null || owner === null || owner.connectionId === '') {
     closeAutoReadWindow();
     return;
   }
   const allowed = await loadBackgroundCaptureHoldAllowed();
+  // A close that waited for storage must not override a newer open.
   if (mine !== generation) return;
-  if (!allowed || pairingChangeUnderway()) {
+  if (!allowed || !ownsCurrentPairing(owner)) {
     closeAutoReadWindow();
     return;
   }
-  OtpSmsConsentModule?.openAutoReadWindow(deadline);
+  openAutoReadWindow(deadline, owner.connectionId);
+}
+
+/**
+ * Whether the pairing that read the requests is still the one in force.
+ *
+ * @param owner - The pairing whose session read the requests.
+ * @returns False while a pairing change is under way or once one replaced it.
+ */
+function ownsCurrentPairing(owner: WindowOwner): boolean {
+  return !pairingChangeUnderway() && currentPairing() === owner.pairing;
+}
+
+/**
+ * Opens the native window for one pairing.
+ *
+ * A binary built before the pairing-aware receiver takes one argument and
+ * would pass messages on with no owner, which no send may use, so the window
+ * stays shut there.
+ *
+ * @param deadline - When the window closes, in epoch milliseconds.
+ * @param connectionId - The pairing a message captured in it belongs to.
+ */
+function openAutoReadWindow(deadline: number, connectionId: string): void {
+  try {
+    OtpSmsConsentModule?.openAutoReadWindow(deadline, connectionId);
+  } catch {
+    closeAutoReadWindow();
+  }
 }

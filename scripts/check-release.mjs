@@ -696,7 +696,10 @@ function checkApkIdentity(workflows) {
     );
   }
 
-  const steps = stepsOf(workflows.get(STANDARD_WORKFLOW)?.doc);
+  const standardJobs = new Map(jobsOf(workflows.get(STANDARD_WORKFLOW)?.doc));
+  const standardPublish = standardJobs.get('publish-apk');
+  const steps = Array.isArray(standardPublish?.steps) ? standardPublish.steps : [];
+  const allStandardSteps = stepsOf(workflows.get(STANDARD_WORKFLOW)?.doc);
   const verifyIndex = steps.findIndex(
     (step) => typeof step.run === 'string' && step.run.includes('scripts/verify-standard-apk.mjs'),
   );
@@ -738,7 +741,7 @@ function checkApkIdentity(workflows) {
     JSON.stringify(standardVerifyLines) === JSON.stringify(expectedStandardVerify),
     `${STANDARD_WORKFLOW} verifier should run the pinned command with the previous release anchor`,
   );
-  const stageStep = steps.find((step) => step.name === 'Stage the APK and EAS metadata');
+  const stageStep = allStandardSteps.find((step) => step.name === 'Stage the APK and EAS metadata');
   check(
     rule,
     typeof stageStep?.run === 'string' && stageStep.run.includes('eas-build.json'),
@@ -858,6 +861,16 @@ function checkApkIdentity(workflows) {
     smsUpload?.if === undefined && smsUpload?.['continue-on-error'] === undefined,
     `${SMS_WORKFLOW} upload must not be conditional or allowed to fail`,
   );
+  const expectedSmsUpload = [
+    'cd "$RUNNER_TEMP/sms-apk"',
+    'gh release upload "$RELEASE_TAG" israeli-bank-importer.sms.apk --repo "$GITHUB_REPOSITORY" --clobber',
+  ];
+  check(
+    rule,
+    typeof smsUpload?.run === 'string' &&
+      JSON.stringify(logicalShellLines(smsUpload.run)) === JSON.stringify(expectedSmsUpload),
+    `${SMS_WORKFLOW} should upload the digest-checked SMS APK from its checked directory`,
+  );
   for (const [jobId, expected] of [
     ['build-apk-sms', "needs.prepare.outputs.run == 'true'"],
     ['verify-update', "needs.build-apk-sms.outputs.run == 'true'"],
@@ -866,13 +879,11 @@ function checkApkIdentity(workflows) {
     const job = smsJobs.get(jobId);
     check(
       rule,
-      job?.if === expected && job?.['continue-on-error'] === undefined,
+      job !== undefined && job.if === expected && job?.['continue-on-error'] === undefined,
       `${SMS_WORKFLOW} ${jobId} job should keep its pinned if and not be allowed to fail`,
     );
   }
-  const standardJobs = new Map(jobsOf(workflows.get(STANDARD_WORKFLOW)?.doc));
-  const standardPublish = standardJobs.get('publish-apk');
-  const standardPublishSteps = Array.isArray(standardPublish?.steps) ? standardPublish.steps : [];
+  const standardPublishSteps = steps;
   const withdraws = standardPublishSteps.filter(
     (step) =>
       typeof step.run === 'string' && step.run.includes('standard-apk-replacement.mjs --prepare'),
@@ -898,6 +909,16 @@ function checkApkIdentity(workflows) {
       attach?.['continue-on-error'] === undefined,
     `${STANDARD_WORKFLOW} withdraw and upload must not be conditional or allowed to fail`,
   );
+  const expectedStandardUpload = [
+    'cd "$RUNNER_TEMP/release-apk"',
+    'gh release upload "$RELEASE_TAG" israeli-bank-importer.apk --repo "$GITHUB_REPOSITORY" --clobber',
+  ];
+  check(
+    rule,
+    typeof attach?.run === 'string' &&
+      JSON.stringify(logicalShellLines(attach.run)) === JSON.stringify(expectedStandardUpload),
+    `${STANDARD_WORKFLOW} should upload the verified APK from its verified directory`,
+  );
   check(
     rule,
     standardPublish?.if === "needs.build-apk.outputs.run == 'true'" &&
@@ -907,7 +928,9 @@ function checkApkIdentity(workflows) {
   const standardBuild = standardJobs.get('build-apk');
   check(
     rule,
-    standardBuild?.if === undefined && standardBuild?.['continue-on-error'] === undefined,
+    standardBuild !== undefined &&
+      standardBuild.if === undefined &&
+      standardBuild?.['continue-on-error'] === undefined,
     `${STANDARD_WORKFLOW} build job should not be conditional or allowed to fail`,
   );
 }
@@ -2916,6 +2939,37 @@ function moveBuildStep(workflows, matcher, after) {
 }
 
 /**
+ * Moves one step between jobs in a workflow.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @param {string} workflow - The workflow file name.
+ * @param {string} fromJob - The job to take the step from.
+ * @param {string} toJob - The job to put it in.
+ * @param {(step: any) => boolean} matcher - The step to move.
+ * @returns {void}
+ */
+function moveJobStep(workflows, workflow, fromJob, toJob, matcher) {
+  const entry = workflows.get(workflow);
+  if (entry === undefined) {
+    throw new Error(`fixture is missing ${workflow}`);
+  }
+  const doc = structuredClone(entry.doc);
+  const fromSteps = doc?.jobs?.[fromJob]?.steps;
+  const toSteps = doc?.jobs?.[toJob]?.steps;
+  if (!Array.isArray(fromSteps) || !Array.isArray(toSteps)) {
+    throw new Error(`fixture is missing ${fromJob} or ${toJob}`);
+  }
+  const index = fromSteps.findIndex(matcher);
+  if (index < 0) {
+    throw new Error('fixture did not find the step to move');
+  }
+  const [step] = fromSteps.splice(index, 1);
+  toSteps.push(step);
+  const text = stringify(doc);
+  workflows.set(workflow, { text, doc: parse(text) });
+}
+
+/**
  * Declarative fixture table. Each case mutates a cloned tree and must add a
  * failure the real tree does not have. It runs on every `check:release`, so a
  * fixture cannot rot silently.
@@ -3435,6 +3489,133 @@ const FIXTURES = [
         '          EXPECTED: ${{ needs.build-apk-sms.outputs.sha256 }}\n',
         '',
       );
+    },
+  },
+  {
+    name: 'build-apk-sms job if changed',
+    rule: 'apk-identity',
+    message: /build-apk-sms job should keep its pinned if/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        "    if: needs.prepare.outputs.run == 'true'\n",
+        '    if: always()\n',
+      );
+    },
+  },
+  {
+    name: 'build-apk-sms job allowed to fail',
+    rule: 'apk-identity',
+    message: /build-apk-sms job should keep its pinned if/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '  build-apk-sms:\n    name: Build & sign SMS APK\n',
+        '  build-apk-sms:\n    name: Build & sign SMS APK\n    continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'build-apk job allowed to fail',
+    rule: 'apk-identity',
+    message: /build job should not be conditional or allowed to fail/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '  build-apk:\n    name: Build Android APK\n',
+        '  build-apk:\n    name: Build Android APK\n    continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'build-apk job skipped',
+    rule: 'apk-identity',
+    message: /build job should not be conditional or allowed to fail/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '  build-apk:\n    name: Build Android APK\n',
+        '  build-apk:\n    name: Build Android APK\n    if: false\n',
+      );
+    },
+  },
+  {
+    name: 'verify-update job if changed',
+    rule: 'apk-identity',
+    message: /verify-update job should keep its pinned if/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        "    if: needs.build-apk-sms.outputs.run == 'true'\n",
+        '    if: always()\n',
+      );
+    },
+  },
+  {
+    name: 'publish job allowed to fail',
+    rule: 'apk-identity',
+    message: /publish job should keep its pinned if/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '  publish:\n    name: Verify & attach SMS APK\n',
+        '  publish:\n    name: Verify & attach SMS APK\n    continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'standard verifier moved out of publish',
+    rule: 'apk-identity',
+    message: /verify the APK identity/u,
+    mutate(workflows) {
+      moveJobStep(
+        workflows,
+        STANDARD_WORKFLOW,
+        'publish-apk',
+        'build-apk',
+        (step) => step.name === 'Verify the standard APK identity',
+      );
+    },
+  },
+  {
+    name: 'standard anchor moved out of publish',
+    rule: 'apk-identity',
+    message: /resolve a previous-release/u,
+    mutate(workflows) {
+      moveJobStep(
+        workflows,
+        STANDARD_WORKFLOW,
+        'publish-apk',
+        'build-apk',
+        (step) => step.name === 'Download the previous release anchor',
+      );
+    },
+  },
+  {
+    name: 'standard upload from the wrong directory',
+    rule: 'apk-identity',
+    message: /upload the verified APK/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        'cd "$RUNNER_TEMP/release-apk"',
+        'cd "$RUNNER_TEMP"',
+      );
+    },
+  },
+  {
+    name: 'SMS upload from the wrong directory',
+    rule: 'apk-identity',
+    message: /upload the digest-checked SMS APK/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, SMS_WORKFLOW, 'cd "$RUNNER_TEMP/sms-apk"', 'cd "$RUNNER_TEMP"');
     },
   },
   {
@@ -4114,7 +4295,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 92;
+const MIN_FIXTURES = 102;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

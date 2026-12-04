@@ -547,7 +547,10 @@ function checkEasCli(workflows) {
         !installsEasCli(text),
         `${name} must not install eas-cli outside expo/expo-github-action`,
       );
-      if (typeof step.uses === 'string' && step.uses.startsWith('expo/expo-github-action')) {
+      if (
+        typeof step.uses === 'string' &&
+        step.uses.toLowerCase().startsWith('expo/expo-github-action')
+      ) {
         const with_ = step.with ?? {};
         check(
           rule,
@@ -692,6 +695,19 @@ function checkApkIdentity(workflows) {
       (verifyStep.run.includes('--anchor') || verifyStep.run.includes('--expected-signer-sha256')),
     `${STANDARD_WORKFLOW} verifier should pass the tag version and an anchor or digest`,
   );
+  check(
+    rule,
+    verifyStep?.['continue-on-error'] !== true && verifyStep?.if === undefined,
+    `${STANDARD_WORKFLOW} verifier must not be skipped or allowed to fail`,
+  );
+  const standardVerifyLines = logicalShellLines(verifyStep?.run ?? '');
+  check(
+    rule,
+    standardVerifyLines.some((line) =>
+      line.includes('--anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"'),
+    ) && !standardVerifyLines.some((line) => line.includes('--anchor "$APK"')),
+    `${STANDARD_WORKFLOW} verifier should anchor on the previous release, not the APK under test`,
+  );
   const stageStep = steps.find((step) => step.name === 'Stage the APK and EAS metadata');
   check(
     rule,
@@ -710,6 +726,11 @@ function checkApkIdentity(workflows) {
       (anchorStep.run.includes('gh release list') ||
         anchorStep.run.includes('security/apk-signer.sha256')),
     `${STANDARD_WORKFLOW} should resolve a previous-release or committed signer anchor`,
+  );
+  check(
+    rule,
+    typeof anchorStep?.run === 'string' && anchorStep.run.includes('grep -Fvx "$RELEASE_TAG"'),
+    `${STANDARD_WORKFLOW} anchor lookup should exclude the current tag`,
   );
   const smsJobs = new Map(jobsOf(workflows.get(SMS_WORKFLOW)?.doc));
   const publishSteps = Array.isArray(smsJobs.get('publish')?.steps)
@@ -734,6 +755,22 @@ function checkApkIdentity(workflows) {
       (smsVerify.run.includes('--anchor') || smsVerify.run.includes('--expected-signer-sha256')),
     `${SMS_WORKFLOW} verifier should pass the tag version and an anchor or digest`,
   );
+  check(
+    rule,
+    smsVerify?.['continue-on-error'] !== true && smsVerify?.if === undefined,
+    `${SMS_WORKFLOW} verifier must not be skipped or allowed to fail`,
+  );
+  const smsVerifyLines = logicalShellLines(smsVerify?.run ?? '');
+  check(
+    rule,
+    smsVerifyLines.some((line) =>
+      line.includes('--anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"'),
+    ) &&
+      !smsVerifyLines.some((line) =>
+        line.includes('--anchor "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk"'),
+      ),
+    `${SMS_WORKFLOW} verifier should anchor on the standard APK, not the SMS APK under test`,
+  );
   const digestIndex = publishSteps.findIndex(
     (step) =>
       step.env?.EXPECTED === '${{ needs.build-apk-sms.outputs.sha256 }}' &&
@@ -753,6 +790,12 @@ function checkApkIdentity(workflows) {
     'exit 1',
     'fi',
   ];
+  check(
+    rule,
+    publishSteps[digestIndex]?.['continue-on-error'] !== true &&
+      publishSteps[digestIndex]?.if === undefined,
+    `${SMS_WORKFLOW} digest comparison must not be skipped or allowed to fail`,
+  );
   check(
     rule,
     typeof publishSteps[digestIndex]?.run === 'string' &&
@@ -1039,7 +1082,7 @@ function checkToken(workflows, actions) {
     }
   }
   for (const { where, step } of workflowSteps) {
-    if (typeof step.uses === 'string' && step.uses.startsWith(EXPO_ACTION)) {
+    if (typeof step.uses === 'string' && step.uses.toLowerCase().startsWith(EXPO_ACTION)) {
       check(
         rule,
         step.with?.token === undefined,
@@ -2306,7 +2349,8 @@ function checkSecretBoundary(workflows) {
   const runsEas = (job) =>
     stepsOfJob(job).some(
       (step) =>
-        (typeof step.uses === 'string' && step.uses.startsWith('expo/expo-github-action')) ||
+        (typeof step.uses === 'string' &&
+          step.uses.toLowerCase().startsWith('expo/expo-github-action')) ||
         (typeof step.run === 'string' &&
           (/(^|\s)eas\s/u.test(step.run) || step.run.includes('scripts/find-matching-update.mjs'))),
     );
@@ -3279,6 +3323,116 @@ const FIXTURES = [
     },
   },
   {
+    name: 'digest step allowed to fail',
+    rule: 'apk-identity',
+    message: /digest comparison must not be skipped/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Check the SMS APK matches the built digest\n',
+        '      - name: Check the SMS APK matches the built digest\n        continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'SMS verifier allowed to fail',
+    rule: 'apk-identity',
+    message: /verifier must not be skipped or allowed to fail/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Verify the SMS APK identity\n',
+        '      - name: Verify the SMS APK identity\n        continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'SMS verifier skipped',
+    rule: 'apk-identity',
+    message: /verifier must not be skipped or allowed to fail/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Verify the SMS APK identity\n',
+        '      - name: Verify the SMS APK identity\n        if: false\n',
+      );
+    },
+  },
+  {
+    name: 'SMS verifier anchors on itself',
+    rule: 'apk-identity',
+    message: /anchor on the standard APK, not the SMS APK under test/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '--anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"',
+        '--anchor "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk"',
+      );
+    },
+  },
+  {
+    name: 'standard verifier allowed to fail',
+    rule: 'apk-identity',
+    message: /verifier must not be skipped or allowed to fail/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '      - name: Verify the standard APK identity\n',
+        '      - name: Verify the standard APK identity\n        continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'standard verifier anchors on itself',
+    rule: 'apk-identity',
+    message: /not the APK under test/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '--anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"',
+        '--anchor "$APK"',
+      );
+    },
+  },
+  {
+    name: 'standard anchor can pick the current tag',
+    rule: 'apk-identity',
+    message: /exclude the current tag/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '| grep -Fvx "$RELEASE_TAG" | head -1',
+        '| head -1',
+      );
+    },
+  },
+  {
+    name: 'case-variant EAS action escapes the pin',
+    rule: 'eas-pin',
+    message: /eas-version/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        'uses: expo/expo-github-action@',
+        'uses: Expo/expo-github-action@',
+      );
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        `eas-version: ${EAS_PIN}`,
+        'eas-version: latest',
+      );
+    },
+  },
+  {
     name: 'digest mismatch no longer fails',
     rule: 'apk-identity',
     message: /pin the digest comparison/u,
@@ -3584,7 +3738,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 65;
+const MIN_FIXTURES = 73;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

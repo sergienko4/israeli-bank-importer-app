@@ -1633,7 +1633,9 @@ function checkAssetSafety(workflows, actions) {
     );
   }
 
-  const standardSteps = stepsOf(standard);
+  const standardJobs = new Map(jobsOf(standard));
+  const standardPublish = standardJobs.get('publish-apk');
+  const standardSteps = Array.isArray(standardPublish?.steps) ? standardPublish.steps : [];
   const prepareIndex = standardSteps.findIndex(
     (step) =>
       typeof step.run === 'string' && step.run.includes(`node ${STANDARD_REPLACEMENT} --prepare`),
@@ -1648,9 +1650,15 @@ function checkAssetSafety(workflows, actions) {
   const standardGuardIndex = standardSteps.findIndex(
     (step) => step.uses === `./${ACTIONS}/${APK_ORDER_ACTION}`,
   );
-  const presentStep = standardSteps.find(
+  const presentSteps = standardSteps.filter(
     (step) => step.name === 'Check the standard APK is present',
   );
+  check(
+    rule,
+    presentSteps.length === 1 && presentSteps[0].id === 'standard-present',
+    `${STANDARD_WORKFLOW} should have exactly one standard-present check with id standard-present in publish-apk`,
+  );
+  const presentStep = presentSteps[0];
   check(
     rule,
     typeof presentStep?.run === 'string' &&
@@ -3570,6 +3578,33 @@ const FIXTURES = [
     },
   },
   {
+    name: 'standard-present moved out of publish',
+    rule: 'asset safety',
+    message: /exactly one standard-present check/u,
+    mutate(workflows) {
+      moveJobStep(
+        workflows,
+        STANDARD_WORKFLOW,
+        'publish-apk',
+        'build-apk',
+        (step) => step.name === 'Check the standard APK is present',
+      );
+    },
+  },
+  {
+    name: 'decoy standard-present id',
+    rule: 'asset safety',
+    message: /exactly one standard-present check/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '      - name: Check the standard APK is present\n',
+        '      - name: Check the standard APK is present\n        id: standard-present\n        run: echo present=true\n      - name: Check the standard APK is present\n',
+      );
+    },
+  },
+  {
     name: 'standard verifier moved out of publish',
     rule: 'apk-identity',
     message: /verify the APK identity/u,
@@ -4295,7 +4330,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 102;
+const MIN_FIXTURES = 104;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

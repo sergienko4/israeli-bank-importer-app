@@ -66,7 +66,12 @@ export async function cacheOtpChannel(
   if (!isCurrent()) {
     return 'stale';
   }
-  const { channel } = answer;
+  // The store refuses an answer no pairing confirmed, so it must not advance
+  // the generation either. The gate is still re-applied, as for any refusal.
+  if (answer.connectionId === '') {
+    await applyStashGate();
+    return 'stale';
+  }
   generation += 1;
   const writeGeneration = generation;
   const revisionAtStart = dirtyRevision;
@@ -74,14 +79,14 @@ export async function cacheOtpChannel(
   try {
     await saveOtpChannel(answer, ownerAtWrite, () => {
       // Record the importer's answer once its owner was checked in the queue.
-      confirmed = { baseUrl, channel };
+      confirmed = { baseUrl, channel: answer.channel };
     });
     if (dirtyRevision === revisionAtStart) {
       dirty = false;
     }
     // Another channel means capture is off, so the close is forced: an
     // unforced one yields to any newer sync, and could be lost with it.
-    await applyStashGate(channel !== 'app');
+    await applyStashGate(answer.channel !== 'app');
     return true;
   } catch (error) {
     if (error instanceof StaleChannelOwnerError || !isCurrent()) {

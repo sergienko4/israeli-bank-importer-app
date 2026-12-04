@@ -26,7 +26,7 @@ jest.mock('../lib/haptics', () => ({
 
 const mockSet = jest.mocked(setOtpSettings);
 const mockCache = jest.mocked(cacheOtpChannel);
-const SESSION: Session = { baseUrl: 'https://host:8080', token: 'tok' };
+const SESSION: Session = { baseUrl: 'https://host:8080', token: 'tok', connectionId: 'pair-1' };
 
 /**
  * Builds the callbacks a save uses.
@@ -69,6 +69,29 @@ describe('saveChannel', () => {
     expect(haptics.warning).toHaveBeenCalled();
     expect(endChannelChange).toHaveBeenCalled();
     expect(beginChannelChange).toHaveBeenCalled();
+  });
+
+  it('publishes the channel under the pairing that saved it', async () => {
+    // The cache is bound to its pairing, so an answer stored without the id
+    // would be refused and the receiver would never learn the new channel.
+    mockSet.mockResolvedValue({ ok: true });
+    mockCache.mockResolvedValue(true);
+    const spies = setup(true);
+
+    await saveChannel({
+      connection: SESSION,
+      next: 'app',
+      previous: 'telegram',
+      setChannel: spies.setChannel,
+      setError: spies.setError,
+      isCurrent: spies.isCurrent,
+    });
+
+    expect(mockCache).toHaveBeenCalledWith(
+      { channel: 'app', connectionId: 'pair-1' },
+      SESSION.baseUrl,
+      expect.any(Function),
+    );
   });
 
   it('does not publish a late cache warning for another importer', async () => {

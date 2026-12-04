@@ -257,6 +257,22 @@ describe('channel save ownership', () => {
     expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, stored('app'));
   });
 
+  it('does not invalidate a queued write for an answer no pairing confirmed', async () => {
+    const { release, blocker } = holdQueue();
+    const currentWrite = cacheOtpChannel(
+      { channel: 'app', connectionId: session.connectionId },
+      session.baseUrl,
+    );
+    const unpaired = cacheOtpChannel({ channel: 'telegram', connectionId: '' }, session.baseUrl);
+
+    release();
+    await blocker;
+    await expect(currentWrite).resolves.toBe(true);
+    await expect(unpaired).resolves.toBe('stale');
+    expect(mockSet).toHaveBeenCalledTimes(1);
+    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, stored('app'));
+  });
+
   it('does not discard a newer write when an older write fails', async () => {
     let failOlder: (error: Error) => void = () => undefined;
     mockSet

@@ -169,18 +169,27 @@ describe('loadOtpChannelIsApp', () => {
 
   it('refuses a value it was already reading when the cache was marked stale', async () => {
     const store = wireSecureStore();
-    pair(store, CONN);
-    cache(store, CONN, 'app');
+    await publishApp(store);
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let entered: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     mocked.getItemAsync.mockImplementation(async (key: string) => {
-      if (key === KEY) await held;
+      if (key === KEY) {
+        entered();
+        await held;
+      }
       return store[key] ?? null;
     });
 
     const read = loadOtpChannelIsApp();
+    // Marked while the cache key itself is being read, so only a check after
+    // that read can catch it.
+    await reading;
     markOtpChannelStale();
     release();
 
@@ -317,6 +326,7 @@ describe('markOtpChannelStale', () => {
     markOtpChannelStale();
 
     await clearOtpChannel();
+    expect(store[KEY]).toBeUndefined();
     // The key is gone, so a later value written here is a fresh publication.
     cache(store, CONN, 'app');
 
@@ -339,5 +349,33 @@ describe('markOtpChannelStale', () => {
     await queued;
     expect(queuedRead).toBe(false);
     await clearOtpChannel();
+  });
+});
+
+describe('clearOtpChannel', () => {
+  it('removes the cache only in its own switch turn', async () => {
+    // A channel save that already passed its owner check must not publish the
+    // old pairing's answer after the clear, so the delete waits behind it.
+    const store = wireSecureStore();
+    await publishApp(store);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const blocker = writeSwitch(async () => {
+      await held;
+    });
+
+    const clearing = clearOtpChannel();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(mocked.deleteItemAsync).not.toHaveBeenCalled();
+
+    release();
+    await blocker;
+    await clearing;
+    expect(mocked.deleteItemAsync).toHaveBeenCalledWith(KEY);
+    expect(store[KEY]).toBeUndefined();
   });
 });

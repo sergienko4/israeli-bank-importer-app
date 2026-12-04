@@ -19,6 +19,12 @@ import { runOtpSmsTask } from './otpHeadlessTask';
 import { drainHeldMessages } from './otpStashRunner';
 
 jest.mock('expo-secure-store');
+// The native digest is an automock that resets to undefined, which would give
+// every request and code the same ledger key; each value needs its own.
+jest.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+  digestStringAsync: (_algorithm: string, data: string) => Promise.resolve(`digest:${data}`),
+}));
 jest.mock('../api/importerClient', () => ({
   getPendingOtpUnattended: jest.fn(),
   submitOtpUnattended: jest.fn(),
@@ -104,6 +110,12 @@ beforeEach(() => {
     [CONNECTION_KEY, JSON.stringify(CONNECTION)],
   ]);
   mockedGet.mockImplementation((key) => Promise.resolve(storage.get(key) ?? null));
+  // The send ledger keeps its claims and spent codes here, so a refusal that
+  // stranded a claim, or a send that left no record, shows on the next run.
+  jest.mocked(SecureStore.setItemAsync).mockImplementation((key, value) => {
+    storage.set(key, value);
+    return Promise.resolve();
+  });
   mockedPending.mockResolvedValue([LIVE]);
   mockedSubmit.mockResolvedValue({ ok: true });
   jest.mocked(drainHeldMessages).mockResolvedValue('empty');
@@ -128,6 +140,11 @@ describe('a direct send that would start after the SMS task returned', () => {
     await jest.advanceTimersByTimeAsync(0);
 
     expect(mockedSubmit).not.toHaveBeenCalled();
+    // The refused send gave its claim back, so the next message for the same
+    // request is still sent.
+    mockedPending.mockResolvedValue([LIVE]);
+    await runTaskToReturn();
+    expect(mockedSubmit).toHaveBeenCalledTimes(1);
   });
 
   it('is not sent when the session load finishes after the task returned', async () => {
@@ -172,5 +189,12 @@ describe('a direct send that starts while the task still waits', () => {
       LIVE.id,
       '481920',
     );
+  });
+
+  it('is not sent again by a second copy of the same message', async () => {
+    await runTaskToReturn();
+    await runTaskToReturn();
+
+    expect(mockedSubmit).toHaveBeenCalledTimes(1);
   });
 });

@@ -38,6 +38,15 @@ export interface PairedSession extends Session {
   readonly pairing: number;
 }
 
+/** Why an automatic send was refused because the request already had its one. */
+export class SendClaimedError extends Error {
+  /** Names the refusal, so it survives being caught as a plain error. */
+  constructor() {
+    super('This request already had its automatic send.');
+    this.name = 'SendClaimedError';
+  }
+}
+
 /**
  * One code, ready to be given to the importer.
  *
@@ -59,6 +68,39 @@ export interface CodeSend {
    * caller can no longer take it back.
    */
   readonly claim: () => boolean;
+  /**
+   * Reports whether the importer is still waiting for this code.
+   *
+   * Asked in the switch turn before {@link reserve}, so a send queued past the
+   * request's deadline or the ten-minute cap takes no claim. Asked again in the
+   * same synchronous step as {@link claim}, so a window that closed while the
+   * claim was being written refuses the send rather than posting a code the
+   * importer has already given up on.
+   */
+  readonly stillOpen: () => boolean;
+  /**
+   * Checks the persisted spent-code record and reserves the request's one
+   * automatic send and the one use of its code, in a single write.
+   *
+   * Runs inside the per-request lane and the switch turn, only after the
+   * switches, the pairing and {@link stillOpen} have passed, so the read, the
+   * check and the write are ordered with every other send for the same request.
+   * Reserving the code as well stops a second request from sending it while
+   * this POST is in flight, or after a restart before it settled. False means
+   * the pairing, request or code is empty, the request or the code is already
+   * reserved, the code may already have been judged, the ledger ports are
+   * missing, or the records cannot be read; the send must not start and nothing
+   * may be released.
+   */
+  readonly reserve: () => Promise<boolean>;
+  /**
+   * Releases the reservations {@link reserve} took when the send is refused
+   * before the request starts.
+   *
+   * Runs inside the lane too, so a send still queued when its caller gives up
+   * cannot leave the request or the code reserved after it is refused.
+   */
+  readonly releaseClaim: () => Promise<void>;
 }
 
 /**
@@ -74,16 +116,112 @@ export interface BackgroundSubmitPorts {
   readonly getPending: (session: Session) => Promise<PendingOtpRequest[]>;
   /**
    * Sends a code against one request. It refuses if the pairing has changed,
-   * and it calls `claim` before the request goes out.
+   * calls `reserve` before the request goes out, and calls `releaseClaim` if it
+   * refuses after reserving.
    */
   readonly submit: (send: CodeSend) => Promise<SaveResult>;
   /** The current time, injected so expiry is testable. */
   readonly now: () => number;
+  /** Claims the one automatic send for a request and its code; optional for pure tests. */
+  readonly claim?: (reservation: LedgerClaimInput) => Promise<boolean>;
+  /** Releases both reservations after a send that never started. */
+  readonly release?: (reservation: Omit<LedgerClaimInput, 'expiresAt'>) => Promise<void>;
+  /** Records a code that may already have reached the importer. */
+  readonly markSpent?: (use: LedgerCodeUse) => Promise<void>;
+  /**
+   * Reports whether a code may already have reached the importer, or is
+   * reserved by a send that is no longer running.
+   */
+  readonly isSpent?: (use: LedgerCodeUse) => Promise<boolean>;
   /**
    * How long the caller will keep waiting. Once it returns, nothing keeps the
    * process running, so a send starts only with at least `MIN_SEND_MS` left.
    */
   readonly remainingMs: () => number;
+}
+
+/** The ledger ports a send must have before it may reserve a claim. */
+type LedgerPorts = Pick<BackgroundSubmitPorts, 'claim' | 'isSpent' | 'markSpent' | 'release'>;
+
+/** One send's identity in the persisted ledger. */
+interface LedgerClaimInput {
+  /** The pairing the code and request belong to. */
+  readonly connectionId: string;
+  /** The importer's id for the request. */
+  readonly requestId: string;
+  /** The code the send would submit. */
+  readonly code: string;
+  /** When the importer stops waiting. */
+  readonly expiresAt: number;
+}
+
+/** One code, as the spent-code record keys it. */
+interface LedgerCodeUse {
+  /** The pairing the code belongs to. */
+  readonly connectionId: string;
+  /** The code read from the message. */
+  readonly code: string;
+}
+
+/**
+ * Binds a send to the persisted spent-code record and its one claim.
+ *
+ * A send with no ledger, or one missing any of the ports that make the record
+ * durable, may not start: that is the fail-closed answer to a caller wired
+ * without the claim. So may one missing its pairing, request or code, since the
+ * record could not tell it apart from another send missing the same. The claim
+ * is taken only after the code is known not to be spent, and `releaseClaim`
+ * undoes it only for the caller that took it, and only once, so a refusal
+ * cannot remove a claim another send owns. A release that fails is left to
+ * expire: the refusal it follows still proves the code never left the device.
+ *
+ * @param ports - The ledger ports, possibly absent on a partly wired caller.
+ * @param input - The pairing, request, code and deadline.
+ * @returns The reserve and release callbacks the send gate uses.
+ */
+export function ledgerClaim(
+  ports: LedgerPorts,
+  input: LedgerClaimInput,
+): { reserve: () => Promise<boolean>; releaseClaim: () => Promise<void> } {
+  const { claim, isSpent, release } = ports;
+  const { connectionId, requestId, code } = input;
+  let reserved = false;
+  return {
+    reserve: async () => {
+      if (!fullyWired(ports) || connectionId === '' || requestId === '' || code === '') {
+        return false;
+      }
+      try {
+        if (await isSpent?.({ connectionId, code })) return false;
+        reserved = (await claim?.(input)) === true;
+        return reserved;
+      } catch {
+        return false;
+      }
+    },
+    releaseClaim: async () => {
+      if (!reserved) return;
+      reserved = false;
+      try {
+        await release?.({ connectionId, requestId, code });
+      } catch {
+        // The claim expires on its own; the send it guarded never started.
+      }
+    },
+  };
+}
+
+/**
+ * Whether every port that makes the spent-code record durable is wired.
+ *
+ * @param ports - The ledger ports, possibly absent on a partly wired caller.
+ * @returns True only when all four are present.
+ */
+function fullyWired(ports: LedgerPorts): boolean {
+  const { claim, isSpent, markSpent, release } = ports;
+  return (
+    claim !== undefined && isSpent !== undefined && markSpent !== undefined && release !== undefined
+  );
 }
 
 /**
@@ -92,10 +230,15 @@ export interface BackgroundSubmitPorts {
  * Every value except `submitted` means nothing was accepted. They are distinct
  * so the caller can tell "we chose not to" from "we tried and could not", and —
  * because this path has no screen and may be retried — "we do not know".
- * `not-allowed` means the send was refused as it would have started — the
- * switches had been turned off, the user had signed in elsewhere or
- * disconnected since the session was loaded, or too little time was left —
- * so the code never left the device.
+ * `failed` is a read that never reached the importer with the code, so the
+ * code is unspent and another look is free. `unknown` is a code that reached
+ * the importer with no verdict on it: the connection went mid-send, or the
+ * importer answered without judging it. `not-allowed` means the send was
+ * refused as it would have started — the switches had been turned off, the
+ * user had signed in elsewhere or disconnected since the session was loaded,
+ * the request window had closed, too little time was left, or the request was
+ * already claimed or the code already spent — so the code never left the
+ * device on this call.
  */
 export type BackgroundSubmitOutcome =
   | 'no-code'
@@ -107,12 +250,21 @@ export type BackgroundSubmitOutcome =
   | 'unknown'
   | 'not-allowed';
 
+/** The pairing, ports and code shared by the outcome helpers. */
+interface SpentContext {
+  readonly ports: BackgroundSubmitPorts;
+  readonly connectionId: string;
+  readonly code: string;
+}
+
 /** The request a code should answer, once one has been found. */
 interface Target {
   /** The session the code will be sent over. */
   readonly session: PairedSession;
   /** The importer's id for the request awaiting a code. */
   readonly requestId: string;
+  /** When the importer stops waiting for the code. */
+  readonly deadline: number;
 }
 
 /**
@@ -154,27 +306,30 @@ async function intendedRequest(
     const expectation = pickExpectation(await ports.getPending(session), ports.now());
     if (expectation === null) return 'no-pending';
 
-    return { session, requestId: expectation.requestId };
+    return { session, requestId: expectation.requestId, deadline: expectation.expiresAt };
   } catch {
     return 'failed';
   }
 }
 
 /**
- * Reports whether a failing status means the code was never actually judged.
+ * Reports whether a failing status means the importer never actually judged the
+ * code.
  *
- * Those failures are the importer's problem, not the code's, so the code stays
- * spendable and the caller may offer it again. Every other status — including a
- * missing one — counts as a verdict, because retrying a code the bank already
- * refused spends one of the few attempts it allows.
+ * Those failures are the importer's problem, not the code's, so the request may
+ * be retried by hand. The code itself is still recorded as spent: the request
+ * reached the importer, and a proxy error says nothing about whether the
+ * importer forwarded the code before failing. Only a refusal that proves the
+ * request never started leaves the code unspent.
  *
  * Lives here rather than beside either caller because both submission paths
  * have to read a refusal the same way. One treating a 503 as a verdict while
  * the other treats it as a hiccup would make a code's fate depend on which
- * wake-up happened to pick it up.
+ * wake-up happened to pick it up. Until the held-message drain moves onto the
+ * send ledger, only the direct send records such a code as spent.
  *
  * @param status - The HTTP status behind the failure, where there was one.
- * @returns True when the code should survive to be tried again.
+ * @returns True when the failure is the importer's rather than the code's.
  */
 export function neverJudged(status: number | undefined): boolean {
   if (status === undefined) return false;
@@ -191,9 +346,12 @@ export function neverJudged(status: number | undefined): boolean {
  * failure would invite a caller to send the same code again, and a bank grants
  * only a handful of attempts before it locks the request out.
  *
- * A refusal the importer never made is separated out for the opposite reason. A
- * 503 says the code was not looked at, so reporting it as a refusal would strand
- * an unspent code over an outage that clears in seconds.
+ * A refusal the importer never made is separated out too, but only in what it
+ * tells the caller. A 503 is reported as `unknown` rather than `rejected`: the
+ * request reached the importer, and a proxy error says nothing about whether
+ * the importer forwarded the code before failing. The code is recorded as
+ * spent, so no direct send offers it again, and the caller stops looking
+ * rather than retrying a send that can only be refused.
  *
  * A send refused as it would have started is the one throw that proves nothing
  * went out.
@@ -205,26 +363,104 @@ export function neverJudged(status: number | undefined): boolean {
  * with less than {@link MIN_SEND_MS} left. The message was handed over rather
  * than held, so a refused code never leaves the device and is typed by hand.
  *
+ * The persisted claim is taken by `submit` inside the same lane, through
+ * {@link CodeSend.reserve}, so a restart or a second direct send cannot spend
+ * the same request twice. The same gate releases it through
+ * {@link CodeSend.releaseClaim} if the request is refused before it starts, so
+ * a send still queued when this caller gives up cannot strand the claim either.
+ *
  * @param ports - The injected outside world.
  * @param target - The session and request the code answers.
  * @param code - The digits taken from the message.
- * @returns Whether the code was accepted, refused, unjudged, left in doubt, or
- *   never sent.
+ * @returns Whether the code was accepted, refused, left in doubt, or never
+ *   sent.
  */
 async function send(
   ports: BackgroundSubmitPorts,
   target: Target,
   code: string,
 ): Promise<BackgroundSubmitOutcome> {
+  const connectionId = target.session.connectionId ?? '';
+  const context = { ports, connectionId, code };
+  const { reserve, releaseClaim } = ledgerClaim(ports, {
+    connectionId,
+    requestId: target.requestId,
+    code,
+    expiresAt: target.deadline,
+  });
+  let result: SaveResult;
   try {
-    const result = await ports.submit({
+    result = await ports.submit({
       ...target,
       code,
       claim: () => ports.remainingMs() >= MIN_SEND_MS,
+      stillOpen: () => ports.now() < target.deadline,
+      reserve,
+      releaseClaim,
     });
-    if (result.ok) return 'submitted';
-    return neverJudged(result.status) ? 'failed' : 'rejected';
   } catch (error) {
-    return error instanceof SendRefusedError ? 'not-allowed' : 'unknown';
+    return refused(error, context);
+  }
+  // Outside the try: a record that cannot be written must not turn an answer
+  // the importer gave into a send whose fate is unknown.
+  return classify(result, context);
+}
+
+/**
+ * Records what a completed request did to the code.
+ *
+ * Every answer means the request reached the importer, so the code may already
+ * have been judged and is recorded as spent whatever the status. The outcome
+ * still tells a refusal apart from an outage: a status the importer never
+ * judged is `unknown`, because the code may have reached the bank, and only a
+ * judged one is `rejected`.
+ *
+ * @param result - The importer's answer.
+ * @param context - The ports, pairing and code.
+ * @returns The outcome.
+ */
+async function classify(
+  result: SaveResult,
+  context: SpentContext,
+): Promise<BackgroundSubmitOutcome> {
+  await spend(context);
+  if (result.ok) return 'submitted';
+  return neverJudged(result.status) ? 'unknown' : 'rejected';
+}
+
+/**
+ * Records a send that threw before an answer arrived.
+ *
+ * A refusal that proves the request never started has already been released by
+ * the gate that refused it, so it only reports `not-allowed` here. Anything
+ * else may have reached the importer, so the code is spent and the outcome is
+ * `unknown`.
+ *
+ * @param error - The throw.
+ * @param context - The ports, pairing and code.
+ * @returns The outcome.
+ */
+async function refused(error: unknown, context: SpentContext): Promise<BackgroundSubmitOutcome> {
+  if (error instanceof SendClaimedError || error instanceof SendRefusedError) {
+    return 'not-allowed';
+  }
+  await spend(context);
+  return 'unknown';
+}
+
+/**
+ * Records a code that may have reached the importer as spent, without letting
+ * a storage failure change the outcome.
+ *
+ * A record that cannot be written leaves the request's claim in place until it
+ * expires, which still refuses another automatic send of it.
+ *
+ * @param context - The ports, pairing and code.
+ */
+async function spend({ ports, connectionId, code }: SpentContext): Promise<void> {
+  try {
+    await ports.markSpent?.({ connectionId, code });
+  } catch {
+    // The claim taken for this send still holds the request.
   }
 }

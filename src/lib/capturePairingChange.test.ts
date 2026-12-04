@@ -117,8 +117,39 @@ function loadSession(): ReturnType<ReturnType<typeof createUnattendedSession>> {
   })();
 }
 
+/** Claims already taken in this test, keyed as the real ledger keys them. */
+let claims: Set<string>;
+
+/** The part of a reservation this fake keys its claims by. */
+interface RequestKey {
+  readonly connectionId: string;
+  readonly requestId: string;
+}
+
+/**
+ * The ledger ports the send now requires, in memory.
+ * @returns Claim, release and spent ports for one test.
+ */
+function ledgerPorts() {
+  return {
+    claim: ({ connectionId, requestId }: RequestKey) => {
+      const key = `${connectionId}:${requestId}`;
+      if (claims.has(key)) return Promise.resolve(false);
+      claims.add(key);
+      return Promise.resolve(true);
+    },
+    release: ({ connectionId, requestId }: RequestKey) => {
+      claims.delete(`${connectionId}:${requestId}`);
+      return Promise.resolve();
+    },
+    isSpent: () => Promise.resolve(false),
+    markSpent: () => Promise.resolve(),
+  };
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
+  claims = new Set();
   processLedger.forget();
   storage = new Map([
     ['otp.autoRead.v1', 'true'],
@@ -194,6 +225,7 @@ describe('a capture from the waking message that loaded the session first', () =
           return [LIVE];
         },
         submit: submitWhileAllowed,
+        ...ledgerPorts(),
         now: () => NOW,
         remainingMs: () => 60_000,
       });

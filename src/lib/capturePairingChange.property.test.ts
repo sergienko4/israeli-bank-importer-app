@@ -202,6 +202,10 @@ describe('changing the pairing while capture runs (property)', () => {
                 throw error;
               }
             },
+            claim: () => Promise.resolve(true),
+            release: () => Promise.resolve(),
+            isSpent: () => Promise.resolve(false),
+            markSpent: () => Promise.resolve(),
             now: () => NOW,
             remainingMs: () => 60_000,
           };

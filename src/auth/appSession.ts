@@ -189,7 +189,8 @@ async function renewLatest(hold: HoldLock): Promise<RefreshOutcome> {
     const message = stored.state === 'empty' ? NO_LONGER_PAIRED : STORAGE_DAMAGED;
     return { status: 'ended', message, pairing };
   }
-  const renewal = renewFrom(processLedger.current(stored.connection));
+  const legacy = stored.connection.connectionId === undefined;
+  const renewal = renewFrom(processLedger.current(stored.connection), legacy);
   hold(renewal);
   try {
     return { status: 'refreshed', connection: await answerInTime(renewal), pairing: owner };
@@ -203,10 +204,16 @@ async function renewLatest(hold: HoldLock): Promise<RefreshOutcome> {
 
 /**
  * Presents a refresh token, then records and saves the pair it buys.
+ *
+ * A pair stored before connection ids existed gets its id in storage only once
+ * the held messages it cannot attribute are confirmed gone, the rule a restore
+ * follows. The rotated tokens are saved either way, because the presented one
+ * is already spent.
  * @param current - The pair whose refresh token is live.
+ * @param legacy - Whether storage holds the pair without an id.
  * @returns The renewed pair.
  */
-async function renewFrom(current: Connection): Promise<Connection> {
+async function renewFrom(current: Connection, legacy: boolean): Promise<Connection> {
   const tokens = await refreshTokens(current.baseUrl, current.refreshToken);
   const next = ensureConnectionId({
     baseUrl: current.baseUrl,
@@ -216,8 +223,9 @@ async function renewFrom(current: Connection): Promise<Connection> {
     connectionId: current.connectionId,
   });
   processLedger.record(current, next);
+  const cleared = !legacy || (await forgetHeldMessages());
   try {
-    await saveConnection(next);
+    await saveConnection(cleared ? next : { ...next, connectionId: undefined });
   } catch {
     // The old refresh token is already spent, so a failed write must not be
     // reported as a refusal: the caller keeps the rotated pair for this run
@@ -260,21 +268,35 @@ export async function restoreConnection(): Promise<Connection | null> {
       // ids for one pairing. Until a later launch saves it, the id lives only
       // here.
       processLedger.record(stored.connection, connection);
-      // The held messages were captured before the pairing had an id, so they
-      // cannot be attributed to it. Dropping them costs a code the user can
-      // type. They go before the id is stored: a process that dies in between
-      // then mints and drops again on the next launch, instead of finding an id
-      // and keeping messages it never attributed.
-      await forgetHeldMessages();
     }
-    try {
-      await saveConnection(connection);
-    } catch {
-      // A failed write must not send a signed-in user back to the browser; the
-      // id is used for this run and minted again on the next launch.
-    }
+    await storeMigratedId(connection);
     return connection;
   });
+}
+
+/**
+ * Stores the id a legacy pairing was given, once the held messages it cannot
+ * attribute are gone.
+ *
+ * The messages were captured before the pairing had an id, so nothing can
+ * attribute them to it. Dropping them costs a code the user can type. A stored
+ * id skips this step on every later launch, so the id is stored only once the
+ * stash confirms it is empty: a clear that failed, or a process that died in
+ * between, then clears again next time instead of keeping messages it never
+ * attributed. An id reused from the process ledger is checked the same way,
+ * since the restore or background load that recorded it may not have cleared.
+ *
+ * Neither failure signs the user out: the id is used for this run, a later
+ * restore in this process tries again, and a restart mints a new one.
+ * @param connection - The pairing with the id it was given.
+ */
+async function storeMigratedId(connection: Connection): Promise<void> {
+  if (!(await forgetHeldMessages())) return;
+  try {
+    await saveConnection(connection);
+  } catch {
+    // A failed write must not send a signed-in user back to the browser.
+  }
 }
 
 /**

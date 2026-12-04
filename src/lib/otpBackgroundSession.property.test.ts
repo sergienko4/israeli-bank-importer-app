@@ -76,8 +76,12 @@ describe('createUnattendedSession (property)', () => {
         const now = (): number => clock;
         const importer = portal(now);
         importer.accessExpiry.set('access-0', START + life);
+        // The pair already has its id. A legacy pair would turn its first
+        // failed save into no session, which the unit tests cover; here it
+        // would only hide token rotation behind the migration.
         let stored: Connection = {
           baseUrl: BASE_URL,
+          connectionId: 'pair-1',
           accessToken: 'access-0',
           refreshToken: 'refresh-0',
           expiresAt: START + life,

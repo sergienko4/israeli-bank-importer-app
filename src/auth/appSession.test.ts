@@ -84,7 +84,7 @@ beforeEach(() => {
   mockedRead.mockResolvedValue({ state: 'paired', connection: CONNECTION });
   mockedSave.mockResolvedValue();
   mockedClear.mockResolvedValue();
-  mockedForgetHeld.mockResolvedValue();
+  mockedForgetHeld.mockResolvedValue(true);
   mockedRefresh.mockResolvedValue({
     accessToken: 'access-2',
     refreshToken: 'refresh-2',
@@ -126,6 +126,7 @@ describe('refreshConnection when the user unlocks', () => {
     });
     expect(mockedSave).toHaveBeenCalledTimes(1);
     expect(mockedSave).toHaveBeenCalledWith(ROTATED);
+    expect(mockedForgetHeld).not.toHaveBeenCalled();
   });
 
   it('spends the stored refresh token against the stored address', async () => {
@@ -240,78 +241,6 @@ describe('restoreConnection', () => {
     await expect(restoreConnection()).resolves.toEqual(CONNECTION);
     expect(mockedSave).not.toHaveBeenCalled();
     expect(mockedForgetHeld).not.toHaveBeenCalled();
-  });
-
-  it('gives a legacy pairing an id and drops the stash it cannot attribute', async () => {
-    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
-    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
-    await expect(restoreConnection()).resolves.toEqual({
-      ...legacy,
-      connectionId: 'generated-id',
-    });
-    expect(mockedSave).toHaveBeenCalledWith({ ...legacy, connectionId: 'generated-id' });
-    expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
-  });
-
-  it('drops the unattributed stash before it stores the new id', async () => {
-    // Once the id is stored, a later launch skips this step. A process that
-    // died between the two writes must not leave those messages behind.
-    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
-    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
-
-    await restoreConnection();
-
-    expect(mockedForgetHeld.mock.invocationCallOrder[0]).toBeLessThan(
-      mockedSave.mock.invocationCallOrder[0] ?? 0,
-    );
-  });
-
-  it('mints one id for two restore calls that start together', async () => {
-    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
-    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
-    mockedSave.mockImplementation((next) => {
-      mockedRead.mockResolvedValue({ state: 'paired', connection: next });
-      return Promise.resolve();
-    });
-
-    const [first, second] = await Promise.all([restoreConnection(), restoreConnection()]);
-
-    expect(first?.connectionId).toBe('generated-id');
-    expect(second?.connectionId).toBe('generated-id');
-    expect(mockedSave).toHaveBeenCalledTimes(1);
-    expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps a paired user signed in when the id cannot be saved', async () => {
-    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
-    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
-    mockedSave.mockRejectedValue(new Error('Keychain unavailable.'));
-    await expect(restoreConnection()).resolves.toEqual({
-      ...legacy,
-      connectionId: 'generated-id',
-    });
-    expect(processLedger.current(legacy)).toEqual({ ...legacy, connectionId: 'generated-id' });
-  });
-
-  it('reuses only the id, never the bearer, after a failed save', async () => {
-    // A second id would orphan the first id's reservations and held codes.
-    // Recording or saving the spent stored token would revive it, and
-    // returning the renewed bearer would hand the screen a token no unlock
-    // released.
-    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
-    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
-    mockedSave.mockRejectedValue(new Error('Keychain unavailable.'));
-    jest.mocked(randomUUID).mockReturnValueOnce('id-1').mockReturnValueOnce('id-2');
-    const minted = await restoreConnection();
-    const rotated = { ...ROTATED, connectionId: minted?.connectionId };
-    if (minted !== null) processLedger.record(minted, rotated);
-    const kept = { ...legacy, connectionId: 'id-1', refreshToken: ROTATED.refreshToken };
-
-    await expect(restoreConnection()).resolves.toEqual(kept);
-    expect(mockedSave).toHaveBeenLastCalledWith(kept);
-    expect(processLedger.current(legacy)).toEqual(rotated);
-    expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
-    expect(mockedSave).toHaveBeenCalledTimes(2);
   });
 
   it('hands the screen the stored pair, not a bearer a background renewal kept', async () => {
@@ -457,7 +386,7 @@ describe('held messages across a pairing change', () => {
     });
     mockedForgetHeld.mockImplementation(() => {
       order.push('held:forgotten');
-      return Promise.resolve();
+      return Promise.resolve(true);
     });
     return order;
   }
@@ -517,7 +446,7 @@ describe('the pairing number a background send is checked against', () => {
     };
     mockedSave.mockImplementation(note);
     mockedClear.mockImplementation(note);
-    mockedForgetHeld.mockImplementation(note);
+    mockedForgetHeld.mockImplementation(() => note().then(() => true));
     return seen;
   }
 

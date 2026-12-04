@@ -6,6 +6,8 @@
  * it uses anything. And a refresh token is never presented twice, because the
  * portal reads a second presentation as a stolen copy and ends the session.
  */
+import { randomUUID } from 'expo-crypto';
+
 import { type AppTokens, refreshTokens } from '../api/appTokens';
 import { NO_RESPONSE } from '../api/timedFetch';
 import { type Connection, loadConnection } from '../auth/connectionStore';
@@ -35,8 +37,11 @@ jest.mock('../auth/connectionStore', () => ({
   saveConnection: jest.fn(),
 }));
 jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
-jest.mock('./otpStashGate', () => ({ applyStashGate: jest.fn(), forgetHeldMessages: jest.fn() }));
-jest.mock('expo-crypto', () => ({ randomUUID: () => 'minted-id' }));
+jest.mock('./otpStashGate', () => ({
+  applyStashGate: jest.fn(),
+  forgetHeldMessages: jest.fn(() => Promise.resolve(true)),
+}));
+jest.mock('expo-crypto', () => ({ randomUUID: jest.fn(() => 'minted-id') }));
 
 const mockedRefresh = refreshTokens as jest.MockedFunction<typeof refreshTokens>;
 const mockedLoad = loadConnection as jest.MockedFunction<typeof loadConnection>;
@@ -387,6 +392,33 @@ describe('loadUnattendedSession', () => {
     await expect(h.loader()).resolves.toBeNull();
     expect(h.refresh).not.toHaveBeenCalled();
     expect(h.presented).toEqual([]);
+  });
+
+  it('gives no session and saves no id while the unattributed stash stays', async () => {
+    // A saved id skips the clear on every later load, so saving it after a
+    // clear that failed would leave messages no pairing can account for on
+    // offer to the next automatic send. The pair is due for renewal, so a
+    // load that went on without the clear would also spend its token.
+    jest.mocked(randomUUID).mockReturnValueOnce('id-1');
+    mockedForgetHeld.mockClear();
+    mockedForgetHeld.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+    const h = harness(connection({ connectionId: undefined, expiresAt: NOW - 1 }));
+
+    await expect(h.loader()).resolves.toBeNull();
+    // The second load reuses the recorded id, and it too must clear first.
+    await expect(h.loader()).resolves.toBeNull();
+    expect(h.save).not.toHaveBeenCalled();
+    expect(h.presented).toEqual([]);
+
+    await expect(h.loader()).resolves.toEqual({
+      baseUrl: BASE_URL,
+      connectionId: 'id-1',
+      token: 'access-renewed-1',
+      pairing: PAIRING,
+    });
+    expect(mockedForgetHeld).toHaveBeenCalledTimes(3);
+    expect(h.presented).toEqual(['refresh-at-unlock']);
+    expect(h.stored()?.connectionId).toBe('id-1');
   });
 
   it('uses the recorded id when a later save succeeds', async () => {

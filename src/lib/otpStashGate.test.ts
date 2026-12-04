@@ -6,11 +6,16 @@
  * honest.
  */
 import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
-import { applyStashGate, keepStashGateClosed, syncStashGate } from './otpStashGate';
+import {
+  applyStashGate,
+  forgetHeldMessages,
+  keepStashGateClosed,
+  syncStashGate,
+} from './otpStashGate';
 import { stash } from './otpStashSource';
 
 jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
-jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn() } }));
+jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn(), clear: jest.fn() } }));
 
 function ports(allowed: boolean): {
   isAllowed: jest.Mock<Promise<boolean>, []>;
@@ -198,5 +203,19 @@ describe('keepStashGateClosed', () => {
 
     await expect(applyStashGate()).resolves.toEqual({ allowed: true, pushed: true });
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
+  });
+});
+
+describe('forgetHeldMessages', () => {
+  it('reports a clear the stash confirmed', async () => {
+    jest.mocked(stash.clear).mockResolvedValueOnce(undefined);
+    await expect(forgetHeldMessages()).resolves.toBe(true);
+  });
+
+  it('reports a clear that failed instead of throwing', async () => {
+    // Migrating a legacy pairing stores its id only after a confirmed clear,
+    // so a failure must reach the caller rather than read as success.
+    jest.mocked(stash.clear).mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(forgetHeldMessages()).resolves.toBe(false);
   });
 });

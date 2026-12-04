@@ -159,6 +159,7 @@ describe('changing the pairing while capture runs (property)', () => {
           mockedForget.mockImplementation(() =>
             later(() => {
               held = [];
+              return true;
             }),
           );
           mockedSubmit.mockImplementation((session) => {

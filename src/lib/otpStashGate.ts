@@ -159,12 +159,20 @@ export function keepStashGateClosed<T>(work: () => Promise<T>): Promise<T> {
  * Forgets every held message.
  *
  * Used when the device is unpaired: the messages were captured for an importer
- * this app can no longer reach, so nothing can ever spend them.
+ * this app can no longer reach, so nothing can ever spend them. Also used when
+ * a pairing stored before connection ids existed is given one, since nothing
+ * can attribute the messages held before it to the new id.
+ *
+ * @returns Whether the stash confirmed it is empty. A pairing change has
+ *   nowhere to report a failure to, and the entries expire on their own; a
+ *   caller about to attribute what is held to a pairing must not go on without
+ *   it.
  */
-export async function forgetHeldMessages(): Promise<void> {
+export async function forgetHeldMessages(): Promise<boolean> {
   try {
     await stash.clear();
+    return true;
   } catch {
-    // Nowhere to report to, and the entries expire on their own regardless.
+    return false;
   }
 }

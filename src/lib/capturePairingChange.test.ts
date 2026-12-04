@@ -112,7 +112,7 @@ beforeEach(() => {
   });
   mockedForget.mockImplementation(() => {
     held = [];
-    return Promise.resolve();
+    return Promise.resolve(true);
   });
   mockedSubmit.mockResolvedValue({ ok: true });
 });

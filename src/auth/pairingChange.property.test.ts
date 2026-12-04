@@ -156,6 +156,7 @@ describe('pairing changes on the screen (property)', () => {
           mockedForgetHeld.mockImplementation(() =>
             later(() => {
               held = [];
+              return true;
             }),
           );
           mockedRefresh.mockImplementation((_baseUrl, token) =>

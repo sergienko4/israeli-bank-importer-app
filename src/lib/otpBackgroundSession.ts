@@ -140,8 +140,10 @@ async function keep(save: UnattendedSessionPorts['save'], pair: Connection): Pro
  * A pair written before connection ids existed is given one, recorded in the
  * process ledger so the screen and this loader agree, and saved withheld. If
  * that save fails there is no session: an id a later process would not find
- * cannot safely name an automatic send. The pre-id held messages are dropped,
- * because nothing can attribute them to the new id.
+ * cannot safely name an automatic send. The pre-id held messages are dropped
+ * first, because nothing can attribute them to the new id; a clear the stash
+ * cannot confirm leaves no session either, since a saved id skips it on every
+ * later load.
  *
  * @param ports - The injected switches, storage, portal, clock, ledger, and
  *   pairing number.
@@ -170,8 +172,9 @@ export function createUnattendedSession(ports: UnattendedSessionPorts): Unattend
         // automatic attempt.
         ports.ledger.record(current, pair);
         // The held messages predate the id, so nothing can attribute them to
-        // this pairing. Dropping them costs a code the user can type.
-        await forgetHeldMessages();
+        // this pairing. Dropping them costs a code the user can type, and the
+        // id is saved only once they are confirmed gone.
+        if (!(await forgetHeldMessages())) return null;
         if (!(await keep(ports.save, pair))) return null;
       }
       if (pair.expiresAt - ports.now() > RENEW_WITHIN_MS) {

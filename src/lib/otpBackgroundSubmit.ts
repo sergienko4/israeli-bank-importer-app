@@ -22,7 +22,7 @@ import type { Session } from '../api/importerClient';
 import type { SaveResult } from '../api/manifest';
 import type { PendingOtpRequest } from '../api/otp';
 import { SendRefusedError } from './otpCaptureSwitch';
-import { MIN_SEND_MS } from './otpDeadline';
+import { ACK_MARGIN_MS, MIN_SEND_MS, settleWithin } from './otpDeadline';
 import { pickExpectation } from './otpExpectedWindow';
 import { extractOtpCode } from './otpMessage';
 
@@ -250,10 +250,13 @@ export type BackgroundSubmitOutcome =
   | 'unknown'
   | 'not-allowed';
 
-/** The pairing, ports and code shared by the outcome helpers. */
-interface SpentContext {
+/** The pairing, ports and code a send may have spent. */
+export interface SpentContext {
+  /** The ports carrying the spent-code record. */
   readonly ports: BackgroundSubmitPorts;
+  /** The pairing the code belongs to. */
   readonly connectionId: string;
+  /** The code that may have reached the importer. */
   readonly code: string;
 }
 
@@ -325,8 +328,7 @@ async function intendedRequest(
  * Lives here rather than beside either caller because both submission paths
  * have to read a refusal the same way. One treating a 503 as a verdict while
  * the other treats it as a hiccup would make a code's fate depend on which
- * wake-up happened to pick it up. Until the held-message drain moves onto the
- * send ledger, only the direct send records such a code as spent.
+ * wake-up happened to pick it up.
  *
  * @param status - The HTTP status behind the failure, where there was one.
  * @returns True when the failure is the importer's rather than the code's.
@@ -350,7 +352,7 @@ export function neverJudged(status: number | undefined): boolean {
  * tells the caller. A 503 is reported as `unknown` rather than `rejected`: the
  * request reached the importer, and a proxy error says nothing about whether
  * the importer forwarded the code before failing. The code is recorded as
- * spent, so no direct send offers it again, and the caller stops looking
+ * spent, so no automatic path offers it again, and the caller stops looking
  * rather than retrying a send that can only be refused.
  *
  * A send refused as it would have started is the one throw that proves nothing
@@ -423,7 +425,7 @@ async function classify(
   result: SaveResult,
   context: SpentContext,
 ): Promise<BackgroundSubmitOutcome> {
-  await spend(context);
+  await recordSpent(context);
   if (result.ok) return 'submitted';
   return neverJudged(result.status) ? 'unknown' : 'rejected';
 }
@@ -444,23 +446,24 @@ async function refused(error: unknown, context: SpentContext): Promise<Backgroun
   if (error instanceof SendClaimedError || error instanceof SendRefusedError) {
     return 'not-allowed';
   }
-  await spend(context);
+  await recordSpent(context);
   return 'unknown';
 }
 
 /**
  * Records a code that may have reached the importer as spent, without letting
- * a storage failure change the outcome.
+ * a storage failure, or a store that never answers, change the outcome.
  *
  * A record that cannot be written leaves the request's claim in place until it
- * expires, which still refuses another automatic send of it.
+ * expires, which still refuses another automatic send of it. The wait ends with
+ * {@link ACK_MARGIN_MS} of the lease left, so what follows the send keeps the
+ * room reserved for it; the write is not cancelled, only no longer awaited.
  *
  * @param context - The ports, pairing and code.
  */
-async function spend({ ports, connectionId, code }: SpentContext): Promise<void> {
-  try {
+export async function recordSpent({ ports, connectionId, code }: SpentContext): Promise<void> {
+  const writing = (async () => {
     await ports.markSpent?.({ connectionId, code });
-  } catch {
-    // The claim taken for this send still holds the request.
-  }
+  })();
+  await settleWithin(writing, Math.max(0, ports.remainingMs() - ACK_MARGIN_MS));
 }

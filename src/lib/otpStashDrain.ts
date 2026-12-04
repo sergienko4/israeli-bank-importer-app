@@ -10,27 +10,38 @@
  * A submitted code is consumed from every message carrying it, so it cannot be
  * sent again — banks resend, and a leftover copy is a spent answer still on
  * offer. A code whose fate is unknown is treated the same way, because the
- * importer may have taken it. A rejected code is recorded against the request
- * that rejected it, on every copy for the same reason, because retrying a wrong
- * code is how the bank's handful of attempts get spent in a loop. Only a
- * transient failure records nothing at all, leaving the message usable once the
- * network comes back.
+ * importer may have taken it. Every HTTP answer — accepted, rejected, or a
+ * transient failure — marks the code spent for the whole connection: the
+ * request reached the importer and may already have been judged, so a later
+ * request must not spend the same code. Only a refusal that proves the request
+ * never started leaves it unspent. The user can still type the code again. An
+ * answer the importer gave without judging the code is treated like no answer:
+ * its copies leave circulation and the drain reports `unknown`, because another
+ * look could only find the code refused.
  *
  * Because it is the security control, one acknowledgement that fails may not
- * abandon the copies behind it, and each falls back to the other. What that
- * buys differs by outcome, because the scopes differ: an accepted code is
- * marked spent and leaves circulation entirely, while a rejected one leaves
- * circulation only for the request that rejected it — a later request asks a
- * different question, and a "your request is gone" refusal must not burn a code
- * the bank itself never saw.
+ * abandon the copies behind it, and each has a fallback. A copy of an accepted
+ * code, or of one with no verdict, is dropped, or marked spent when the drop
+ * fails. A copy of a rejected code is recorded against the request that
+ * rejected it, or dropped when the record fails; the ledger already rules the
+ * code out for every request.
  *
  * Message bodies are read here and never persisted or logged by this module.
  */
 import type { SaveResult } from '../api/manifest';
-import { type BackgroundSubmitPorts, neverJudged, type PairedSession } from './otpBackgroundSubmit';
+import { currentPairing } from '../auth/pairingGeneration';
+import {
+  type BackgroundSubmitPorts,
+  ledgerClaim,
+  neverJudged,
+  type PairedSession,
+  recordSpent,
+  SendClaimedError,
+} from './otpBackgroundSubmit';
 import { SendRefusedError } from './otpCaptureSwitch';
 import { ACK_MARGIN_MS, MIN_SEND_MS, settleWithin, SUBMIT_DEADLINE_MS } from './otpDeadline';
 import { pickExpectation } from './otpExpectedWindow';
+import { extractOtpCode } from './otpMessage';
 import {
   liveStashEntries,
   selectStashedCode,
@@ -63,26 +74,45 @@ export interface StashDrainPorts extends BackgroundSubmitPorts {
   readonly stillOwned: () => boolean;
   /** How long is left before the lock behind this run is released. */
   readonly remainingMs: () => number;
+  /**
+   * Reads which held codes are already spent, or reserved by a send that is no
+   * longer running, once for the whole batch; null when a record cannot be read.
+   * A code a running send still holds stays a candidate, as it may be given back.
+   */
+  readonly spentAmong: (batch: SpentBatch) => Promise<ReadonlySet<string> | null>;
+}
+
+/** Held codes to check against the spent record, for one pairing. */
+export interface SpentBatch {
+  /** The pairing the codes belong to. */
+  readonly connectionId: string;
+  /** The distinct codes read from the held messages. */
+  readonly codes: readonly string[];
 }
 
 /**
  * Why the drain stopped.
  *
  * `empty` means nothing is being held. `ambiguous` covers every other reason a
- * held message was not chosen: none carries a code, one was already sent
- * against this request, every copy is already spent, or several carry different
- * codes. They are all the same answer to the user — type it yourself — and none
- * of them is worth retrying. `unknown` means a code went out and no answer came
- * back, which is also not worth retrying, for the opposite reason. `superseded`
- * means the run ran out of its claim on the drain before its send started —
- * either a newer run has already taken over, too little is left to record
- * what a send did, or the send was still waiting its turn when the run stopped
- * waiting for it — so the code never left the device, and whatever is worth
- * doing is the next run's to do.
+ * held message was not chosen or sent: none carries a code, one was already
+ * sent against this request, every copy is already spent, several carry
+ * different codes, the spent record could not be read, or the send ledger
+ * refused the claim because the request or the code is already held or the
+ * ledger could not be used. They are all the same answer to the user — type it
+ * yourself — and none of them is worth retrying. `unknown` means a code went out
+ * and no verdict came back — no answer at all, or one the importer gave without
+ * judging the code — which is also not worth retrying, for the opposite reason.
+ * `failed` means reading the stash, the session or the pending request failed
+ * before any send, so the code never left the device and another look may
+ * still send it. `superseded` means the run ran out of its claim on
+ * the drain before its send started — either a newer run has already taken
+ * over, too little is left to record what a send did, or the send was still
+ * waiting its turn when the run stopped waiting for it — so the code never left
+ * the device, and whatever is worth doing is the next run's to do.
  * `not-allowed` means the send was refused as it would have started — the
- * switches had been turned off, or the user had signed in elsewhere or
- * disconnected since the session was loaded — so the code never left the
- * device and nothing is recorded against it.
+ * switches had been turned off, the user had signed in elsewhere or
+ * disconnected since the session was loaded, or the request window had closed
+ * — so the code never left the device and nothing is recorded against it.
  */
 export type StashDrainOutcome =
   | 'empty'
@@ -118,26 +148,101 @@ export async function drainStash(ports: StashDrainPorts): Promise<StashDrainOutc
     const expectation = pickExpectation(await ports.getPending(session), ports.now());
     if (expectation === null) return 'no-pending';
 
-    const found = selectStashedCode(live, expectation.requestId, ports.now());
-    if (found === null) return 'ambiguous';
-
-    return await spendChoice(ports, {
-      session,
-      requestId: expectation.requestId,
-      code: found.code,
-      copies: stashedCopiesOf(live, found.code, ports.now()),
-    });
+    // A spent copy that survived in the stash must not make a fresh code look
+    // ambiguous: it cannot be sent again, so it is not a competing answer.
+    const selectable = await withoutSpent(ports, session.connectionId ?? '', live);
+    const choice = eligibleChoice({ ports, live: selectable, expectation, session });
+    return choice === null ? 'ambiguous' : await spendChoice(ports, choice);
   } catch {
     return 'failed';
   }
+}
+
+/**
+ * Drops held messages whose code already may have reached the importer.
+ *
+ * The selection rule refuses more than one distinct code because an unrelated
+ * service's code parses exactly as cleanly as the bank's. A code the ledger
+ * already records as spent, or that a send which is no longer running left
+ * reserved, is not a candidate, so counting it would block the one code that
+ * may still answer the request.
+ *
+ * A record that cannot be read offers nothing: ruling out a code it knows
+ * nothing about could leave a different code looking like the only answer.
+ *
+ * @param ports - The injected outside world.
+ * @param connectionId - The pairing the codes belong to.
+ * @param live - The live held messages.
+ * @returns The messages whose codes are not spent, or none when it cannot tell.
+ */
+async function withoutSpent(
+  ports: StashDrainPorts,
+  connectionId: string,
+  live: readonly StashedMessage[],
+): Promise<StashedMessage[]> {
+  const codes = [
+    ...new Set(
+      live
+        .map((entry) => extractOtpCode(entry.body))
+        .filter((code): code is string => code !== null),
+    ),
+  ];
+  let spent: ReadonlySet<string> | null;
+  try {
+    spent = await ports.spentAmong({ connectionId, codes });
+  } catch {
+    spent = null;
+  }
+  if (spent === null) return [];
+  return live.filter((entry) => {
+    const code = extractOtpCode(entry.body);
+    return code !== null && !spent.has(code);
+  });
+}
+
+/** What choosing a held code needs. */
+interface EligibleChoiceInput {
+  readonly ports: StashDrainPorts;
+  readonly live: readonly StashedMessage[];
+  readonly expectation: { readonly requestId: string; readonly expiresAt: number };
+  readonly session: PairedSession;
+}
+
+/**
+ * Chooses a held code that may answer the request.
+ *
+ * The code is only chosen here; its spent record and the request's automatic
+ * claim are checked inside the send's lane, because by the time the lane is
+ * reached a second background send may already have judged the same code. The
+ * foreground consent path is not covered by the persisted ledger and is a
+ * documented residual.
+ *
+ * @param input - The ports, live messages, request and session.
+ * @returns The choice, or null when no code qualifies.
+ */
+function eligibleChoice({ ports, live, expectation, session }: EligibleChoiceInput): Choice | null {
+  const found = selectStashedCode(live, expectation.requestId, ports.now());
+  if (found === null) return null;
+  return {
+    session,
+    connectionId: session.connectionId ?? '',
+    requestId: expectation.requestId,
+    expiresAt: expectation.expiresAt,
+    code: found.code,
+    copies: stashedCopiesOf(live, found.code, ports.now()),
+  };
 }
 
 /** A held code chosen to answer a request, with every live copy of it. */
 interface Choice {
   /** The session the code will be sent over. */
   readonly session: PairedSession;
+  /** The persisted pairing id the code belongs to. */
+  readonly connectionId: string;
   /** The importer's id for the request the code answers. */
   readonly requestId: string;
+  /** When the importer stops waiting for the code. */
+  readonly expiresAt: number;
   /** The code to send. */
   readonly code: string;
   /** Every live held message carrying that code, settled together. */
@@ -152,52 +257,38 @@ interface Choice {
  * @returns What became of the code.
  */
 async function spendChoice(ports: StashDrainPorts, choice: Choice): Promise<StashDrainOutcome> {
-  const { session, requestId, code, copies } = choice;
-  const drop = (id: string): Promise<void> => ports.consume(id);
-  const record = (id: string): Promise<void> => ports.markAttempt(id, requestId);
-  const spend = (id: string): Promise<void> => ports.markAttempt(id, STASH_SPENT);
+  const { session, connectionId, requestId, code } = choice;
   const allowance = sendWindow(ports);
   if (allowance === null) return 'superseded';
+  const { reserve, releaseClaim } = ledgerClaim(ports, {
+    connectionId,
+    requestId,
+    code,
+    expiresAt: choice.expiresAt,
+  });
   const result = await sent(
-    // Held copies keep their own attempt records, and the run's lease bounds
-    // the start through `claim`, so this path takes no persisted reservation.
     (claim) =>
       ports.submit({
         session,
         requestId,
         code,
         claim,
-        stillOpen: () => true,
-        reserve: () => Promise.resolve(true),
-        releaseClaim: () => Promise.resolve(),
+        stillOpen: () => ports.now() < choice.expiresAt,
+        reserve,
+        releaseClaim,
       }),
     ports,
     allowance,
   );
+  if (result === 'claimed') return 'ambiguous';
   if (result === 'abandoned') return 'superseded';
   if (result === 'not-allowed') return 'not-allowed';
-  if (result === 'unknown') {
-    // Marked spent rather than merely attempted, because the scope of the
-    // doubt is the code itself and not this request. Recording it against
-    // this request alone would leave it selectable by the next one, where a
-    // code the bank may already have seen would spend a second attempt — and
-    // would sit alongside the fresh message answering that request, whose
-    // different code makes the pair ambiguous and stops either being sent.
-    await acknowledgeEach(copies, orElse(drop, spend));
-    return 'unknown';
-  }
-  if (result.ok) {
-    // If both of these writes fail the entry stays spendable and a later drain
-    // can resubmit. Nothing here can close that: both go through the same
-    // native module, so a context that refuses one refuses any record we could
-    // keep instead. It has to be closed by the importer making a submit for a
-    // request id idempotent. Until then the entry expires within the TTL.
-    await acknowledgeEach(copies, orElse(drop, spend));
-    return 'submitted';
-  }
-  if (neverJudged(result.status)) return 'failed';
-  await acknowledgeEach(copies, orElse(record, drop));
-  return 'rejected';
+  // Recorded before the copies are read again, so a later drain rules the code
+  // out even if that read never returns and this run is cut off. Both waits are
+  // bounded, so neither can hold the copies unacknowledged past the lease.
+  await recordSpent({ ports, connectionId, code });
+  const copiesNow = await freshCopies(ports, choice);
+  return settle(ports, choice, { result, copies: copiesNow });
 }
 
 /**
@@ -238,7 +329,10 @@ function sendWindow(ports: StashDrainPorts): number | null {
  * moment it most needs one.
  *
  * A send refused as it would have started is kept apart as well: it is the one
- * failure that proves the code never left the device.
+ * failure that proves the code never left the device, and the gate releases the
+ * claim it took before throwing. A claim the send ledger refused outright —
+ * the request or the code is already held, or the ledger could not be used —
+ * leaves nothing of this run's recorded either.
  *
  * So is a send that had not started when the wait ran out. A send waits its turn
  * behind any change to the switches before it starts, and that wait counts
@@ -252,21 +346,24 @@ function sendWindow(ports: StashDrainPorts): number | null {
  * @param ports - The injected outside world, carrying this run's lease.
  * @param ms - How long to wait, already trimmed to what the run has left.
  * @returns What the importer said, `unknown` when it never said anything,
- *   `not-allowed` when the send was refused before it started, or `abandoned`
- *   when it was still waiting to start, or had too little time left to start.
+ *   `not-allowed` when the send was refused before it started, `claimed` when
+ *   the send ledger refused the claim, or `abandoned` when it was still waiting
+ *   to start, or had too little time left to start.
  */
 async function sent(
   submit: (claim: () => boolean) => Promise<SaveResult>,
   ports: StashDrainPorts,
   ms: number,
-): Promise<SaveResult | 'unknown' | 'not-allowed' | 'abandoned'> {
+): Promise<SaveResult | 'unknown' | 'not-allowed' | 'claimed' | 'abandoned'> {
   const start = startClaim(ports, ms);
-  let answer: SaveResult | 'unknown' | 'not-allowed' | undefined;
+  let answer: SaveResult | 'unknown' | 'not-allowed' | 'claimed' | undefined;
   const asking = (async () => {
     try {
       answer = await submit(start.claim);
     } catch (error) {
-      answer = error instanceof SendRefusedError ? 'not-allowed' : 'unknown';
+      if (error instanceof SendClaimedError) answer = 'claimed';
+      else if (error instanceof SendRefusedError) answer = 'not-allowed';
+      else answer = 'unknown';
     }
   })();
   await settleWithin(asking, ms);
@@ -316,6 +413,102 @@ function startClaim(ports: StashDrainPorts, ms: number): StartClaim {
       return state === 'abandoned';
     },
   };
+}
+
+/** A completed send and the copies that must be acknowledged. */
+interface Settlement {
+  readonly result: SaveResult | 'unknown';
+  readonly copies: readonly StashedMessage[];
+}
+
+/**
+ * Records a completed send against every live copy of the submitted code.
+ *
+ * The code is already marked spent for the whole connection, not just this
+ * request: every HTTP answer means the request reached the importer, so the
+ * code may already have been judged. An accepted code, and one with no verdict,
+ * also leave circulation on every copy: a later drain must not offer them
+ * again, and leaving the bodies in place would block the live codes behind
+ * them. A rejected code is recorded against the request that rejected it.
+ *
+ * @param ports - The injected outside world.
+ * @param choice - The code and request that were sent.
+ * @param settlement - The importer's answer and every live copy of the code.
+ * @returns What became of the code.
+ */
+async function settle(
+  ports: StashDrainPorts,
+  choice: Choice,
+  { result, copies: acknowledged }: Settlement,
+): Promise<StashDrainOutcome> {
+  const outcome = verdict(result);
+  const consume = (id: string): Promise<void> => ports.consume(id);
+  const acknowledge =
+    outcome === 'rejected'
+      ? orElse((id) => ports.markAttempt(id, choice.requestId), consume)
+      : orElse(consume, (id) => ports.markAttempt(id, STASH_SPENT));
+  await acknowledgeEach(acknowledged, acknowledge);
+  return outcome;
+}
+
+/**
+ * Reads the importer's answer as what became of the code.
+ *
+ * An answer given without judging the code (a 5xx, 408 or 429) is a lost
+ * verdict, not a failure: the request reached the importer, which may have
+ * forwarded the code before failing, so it is reported as `unknown` like a
+ * send that never answered.
+ *
+ * @param result - The importer's answer, or `unknown` when none came.
+ * @returns What became of the code.
+ */
+function verdict(result: SaveResult | 'unknown'): 'submitted' | 'rejected' | 'unknown' {
+  if (result === 'unknown') return 'unknown';
+  if (result.ok) return 'submitted';
+  return neverJudged(result.status) ? 'unknown' : 'rejected';
+}
+
+/**
+ * Re-reads the held messages after the send, so a copy that arrived while the
+ * request was in flight is acknowledged too.
+ *
+ * The re-list must belong to the pairing that sent. A sign-in that lands while
+ * the request is in flight replaces the stash, and the replacement's messages
+ * are captured for another importer; acknowledging one of them because it
+ * happens to carry the same code would consume a message this send never
+ * answered. The pairing is checked on both sides of the await, because the
+ * change can land while the list is being read.
+ *
+ * The read gets only what the run has left beyond the room kept for the
+ * acknowledgements. A store that never answers would otherwise hold the copies
+ * unacknowledged until the lease ran out, and the next run would find them
+ * still on offer. When the read fails or runs out of time, the copies known
+ * before the send are acknowledged instead; a copy that arrived meanwhile stays
+ * held, but the code is already recorded as spent, so no drain offers it.
+ *
+ * @param ports - The injected outside world.
+ * @param choice - The code, the copies it had before the send, and the pairing
+ *   that sent it.
+ * @returns Every live copy of the code known now, from the sending pairing.
+ */
+async function freshCopies(
+  ports: StashDrainPorts,
+  choice: Choice,
+): Promise<readonly StashedMessage[]> {
+  const { code, copies, session } = choice;
+  const room = ports.remainingMs() - ACK_MARGIN_MS;
+  if (room <= 0 || currentPairing() !== session.pairing) return copies;
+  let listed: StashedMessage[] | undefined;
+  const reading = (async () => {
+    try {
+      listed = await ports.list();
+    } catch {
+      // The copies known before the send are acknowledged instead.
+    }
+  })();
+  await settleWithin(reading, room);
+  if (listed === undefined || currentPairing() !== session.pairing) return copies;
+  return stashedCopiesOf(liveStashEntries(listed, ports.now()), code, ports.now());
 }
 
 /**

@@ -1,7 +1,7 @@
 import type { BackgroundSubmitPorts } from './otpBackgroundSubmit';
 import { autoSubmitFromMessage, ledgerClaim, SendClaimedError } from './otpBackgroundSubmit';
 import { SendRefusedError } from './otpCaptureSwitch';
-import { MIN_SEND_MS, TASK_BUDGET_MS } from './otpDeadline';
+import { ACK_MARGIN_MS, MIN_SEND_MS, TASK_BUDGET_MS } from './otpDeadline';
 
 /**
  * The background submit path. This runs with no UI attached and possibly with
@@ -220,6 +220,58 @@ describe('autoSubmitFromMessage', () => {
 
     await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('submitted');
     expect(markSpent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['submitted', () => Promise.resolve({ ok: true })],
+    ['unknown', () => Promise.reject(new Error('connection reset'))],
+  ] as const)(
+    'reports %s within the run when the spent record never answers',
+    async (outcome, answer) => {
+      // The held-message drain runs after this in the same task, so a store that
+      // never answers must not keep the outcome from it.
+      let left = TASK_BUDGET_MS;
+      const { ports: p } = ports({
+        remainingMs: () => left,
+        submit: async ({ reserve }) => {
+          await reserve();
+          left = ACK_MARGIN_MS + 20;
+          return answer();
+        },
+        markSpent: () => new Promise<void>(() => undefined),
+      });
+
+      await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe(outcome);
+    },
+  );
+
+  it('still starts the spent record when no room is left to wait for it', async () => {
+    // Only the wait is given up: the write still goes out, so a later run in
+    // this process finds the code spent once it lands.
+    let left = TASK_BUDGET_MS;
+    const markSpent = jest.fn(() => new Promise<void>(() => undefined));
+    const { ports: p } = ports({
+      remainingMs: () => left,
+      submit: async ({ reserve }) => {
+        await reserve();
+        left = ACK_MARGIN_MS;
+        return { ok: true };
+      },
+      markSpent,
+    });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('submitted');
+    expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
+  });
+
+  it('reports what the importer said even when the spent record throws outright', async () => {
+    const { ports: p } = ports({
+      markSpent: () => {
+        throw new Error('Keystore unavailable.');
+      },
+    });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('submitted');
   });
 
   it('tells a lost send apart from never having sent at all', async () => {

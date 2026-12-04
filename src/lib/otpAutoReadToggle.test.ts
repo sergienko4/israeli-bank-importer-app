@@ -193,8 +193,9 @@ describe('resolveAutoRead', () => {
   });
 
   // The gate reads the preferences and never the permission, so syncing it
-  // while the store still says "on" would switch capture back on.
-  it('writes the repair before pushing it down', async () => {
+  // while the store still says "on" would switch capture back on. The close is
+  // forced, so a newer sync cannot overtake it and keep the stash.
+  it('writes the repair before forcing the flag closed', async () => {
     const order: string[] = [];
     const { ports: p } = statePorts({
       granted: () => Promise.resolve(false),
@@ -202,14 +203,14 @@ describe('resolveAutoRead', () => {
         order.push('persist');
         return Promise.resolve();
       },
-      applyGate: () => {
-        order.push('gate');
+      applyGate: (forcedOff) => {
+        order.push(forcedOff ? 'close' : 'sync');
         return Promise.resolve({ pushed: true });
       },
     });
 
     await resolveAutoRead(p);
-    expect(order).toEqual(['persist', 'gate']);
+    expect(order).toEqual(['persist', 'close']);
   });
 
   it('still shows off when the repair cannot be written', async () => {

@@ -100,8 +100,9 @@ function AutoSubmitCard(): ReactElement {
     try {
       await saveOtpAutoSubmit(next);
       // The receiver reads a flag rather than the preference, so moving the
-      // switch has to move the flag too. Turning it off empties the stash.
-      await applyStashGate();
+      // switch has to move the flag too. Turning it off empties the stash, and
+      // is forced so that switching straight back on cannot overtake the close.
+      await applyStashGate(!next);
       haptics.success();
     } catch (e) {
       // Reverting matters most when turning it OFF: leaving the switch showing

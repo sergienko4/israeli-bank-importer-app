@@ -41,6 +41,18 @@ describe('openExpectation', () => {
 
     expect(expectation.expiresAt).toBe(NOW + MAX_EXPECTATION_MS);
   });
+
+  it('counts the cap from when the request was raised, not from this read', () => {
+    const raised = { ...request('a', 48 * 60 * 60 * 1000), createdAt: NOW - 11 * 60_000 };
+
+    expect(openExpectation(raised, NOW).expiresAt).toBe(NOW - 60_000);
+  });
+
+  it('returns a dead window for a request raised in the future', () => {
+    const future = { ...request('a', 60_000), createdAt: NOW + 1 };
+
+    expect(Number.isNaN(openExpectation(future, NOW).expiresAt)).toBe(true);
+  });
 });
 
 describe('isExpectationLive', () => {
@@ -68,6 +80,35 @@ describe('pickExpectation', () => {
 
   it('ignores requests whose deadline has already passed', () => {
     expect(pickExpectation([request('old', -1)], NOW)).toBeNull();
+  });
+
+  it('ignores a request whose deadline is not a number', () => {
+    expect(pickExpectation([request('broken', Number.NaN)], NOW)).toBeNull();
+  });
+
+  it('ignores a request raised more than ten minutes ago, even with a long deadline', () => {
+    const stale = { ...request('stale', 60 * 60_000), createdAt: NOW - 11 * 60_000 };
+
+    expect(pickExpectation([stale], NOW)).toBeNull();
+  });
+
+  it('ignores a request with no usable opening time', () => {
+    const broken = { ...request('broken', 60_000), createdAt: Number.NaN };
+
+    expect(pickExpectation([broken], NOW)).toBeNull();
+  });
+
+  it('ignores a request the importer says was raised in the future', () => {
+    // A clock skew must not let the window outlive the ten-minute claim.
+    const future = { ...request('future', 48 * 60 * 60_000), createdAt: NOW + 5 * 60_000 };
+
+    expect(pickExpectation([future], NOW)).toBeNull();
+  });
+
+  it('closes exactly at createdAt + the cap', () => {
+    const atCap = { ...request('a', 48 * 60 * 60_000), createdAt: NOW - MAX_EXPECTATION_MS };
+
+    expect(pickExpectation([atCap], NOW)).toBeNull();
   });
 
   it('picks the request that expires first, since that is the urgent one', () => {

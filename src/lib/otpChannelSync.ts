@@ -71,7 +71,9 @@ export async function cacheOtpChannel(
     if (dirtyRevision === revisionAtStart) {
       dirty = false;
     }
-    await applyStashGate();
+    // Another channel means capture is off, so the close is forced: an
+    // unforced one yields to any newer sync, and could be lost with it.
+    await applyStashGate(channel !== 'app');
     return true;
   } catch (error) {
     if (error instanceof StaleChannelOwnerError || !isCurrent()) {
@@ -87,7 +89,9 @@ export async function cacheOtpChannel(
     }
     dirty = true;
     dirtyRevision += 1;
-    await applyStashGate();
+    // The stored value still names the channel that was replaced, so the gate
+    // closes without reading it.
+    await applyStashGate(true);
     return false;
   }
 }

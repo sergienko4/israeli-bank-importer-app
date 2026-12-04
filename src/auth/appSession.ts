@@ -6,6 +6,8 @@
  * apart from React so they can be reasoned about — and tested — without a
  * component around them.
  */
+import { randomUUID } from 'expo-crypto';
+
 import { refreshTokens, SessionEndedError } from '../api/appTokens';
 import type { Session } from '../api/importerClient';
 import { answerInTime } from '../api/timedFetch';
@@ -66,7 +68,24 @@ let signIns = 0;
  * @returns The session used to authorize requests.
  */
 export function toSession(connection: Connection): Session {
-  return { baseUrl: connection.baseUrl, token: connection.accessToken };
+  const session = { baseUrl: connection.baseUrl, token: connection.accessToken };
+  return connection.connectionId === undefined || connection.connectionId === ''
+    ? session
+    : { ...session, connectionId: connection.connectionId };
+}
+
+/**
+ * Gives a connection a stable identity, minting one for an older entry.
+ *
+ * The id lets persisted work name the pairing it belongs to without relying on
+ * the in-memory pairing counter, which resets on every process start.
+ * @param connection - The stored or newly issued connection.
+ * @returns The same connection with an id.
+ */
+export function ensureConnectionId(connection: Connection): Connection {
+  return connection.connectionId === undefined || connection.connectionId === ''
+    ? { ...connection, connectionId: randomUUID() }
+    : connection;
 }
 
 /**
@@ -189,12 +208,13 @@ async function renewLatest(hold: HoldLock): Promise<RefreshOutcome> {
  */
 async function renewFrom(current: Connection): Promise<Connection> {
   const tokens = await refreshTokens(current.baseUrl, current.refreshToken);
-  const next: Connection = {
+  const next = ensureConnectionId({
     baseUrl: current.baseUrl,
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,
     expiresAt: tokens.expiresAt,
-  };
+    connectionId: current.connectionId,
+  });
   processLedger.record(current, next);
   try {
     await saveConnection(next);
@@ -204,6 +224,57 @@ async function renewFrom(current: Connection): Promise<Connection> {
     // rather than replaying a token the portal has retired.
   }
   return next;
+}
+
+/**
+ * Loads the stored pairing and gives a legacy entry its stable id.
+ *
+ * Runs under the refresh lock and re-reads, so the foreground and a headless
+ * task cannot mint two different ids for one legacy connection.
+ * @returns The stored connection with an id, or null when unpaired.
+ */
+export async function restoreConnection(): Promise<Connection | null> {
+  return withRefreshLock(async () => {
+    const stored = await readConnection();
+    if (stored.state !== 'paired') {
+      return null;
+    }
+    if (stored.connection.connectionId !== undefined) {
+      return stored.connection;
+    }
+    // An earlier restore or background load in this process may have minted an
+    // id it could not save. Reuse it rather than mint a second one, with the
+    // live refresh token so a save cannot persist one a renewal since retired.
+    // The access token and expiry stay the stored ones: the process ledger may
+    // hold a bearer a background renewal kept from storage, and handing it to
+    // the screen would skip the unlock.
+    const head = processLedger.current(stored.connection);
+    const known = head.connectionId;
+    const connection =
+      known === undefined
+        ? ensureConnectionId(stored.connection)
+        : { ...stored.connection, connectionId: known, refreshToken: head.refreshToken };
+    if (known === undefined) {
+      // Share the minted id with background work before the write, so a
+      // failed write cannot leave the foreground and a headless task using two
+      // ids for one pairing. Until a later launch saves it, the id lives only
+      // here.
+      processLedger.record(stored.connection, connection);
+      // The held messages were captured before the pairing had an id, so they
+      // cannot be attributed to it. Dropping them costs a code the user can
+      // type. They go before the id is stored: a process that dies in between
+      // then mints and drops again on the next launch, instead of finding an id
+      // and keeping messages it never attributed.
+      await forgetHeldMessages();
+    }
+    try {
+      await saveConnection(connection);
+    } catch {
+      // A failed write must not send a signed-in user back to the browser; the
+      // id is used for this run and minted again on the next launch.
+    }
+    return connection;
+  });
 }
 
 /**
@@ -225,7 +296,7 @@ async function renewFrom(current: Connection): Promise<Connection> {
 export async function adoptConnection(connection: Connection): Promise<void> {
   await withRefreshLock(async () => {
     changePairing();
-    await saveConnection(connection);
+    await saveConnection(ensureConnectionId(connection));
     processLedger.forget();
     signIns += 1;
     await forgetHeldMessages();

@@ -442,19 +442,12 @@ async function settle(
   { result, copies: acknowledged }: Settlement,
 ): Promise<StashDrainOutcome> {
   const outcome = verdict(result);
-  if (outcome === 'rejected') {
-    const record = (id: string): Promise<void> => ports.markAttempt(id, choice.requestId);
-    await acknowledgeEach(
-      acknowledged,
-      orElse(record, (id) => ports.consume(id)),
-    );
-    return outcome;
-  }
-  const spend = (id: string): Promise<void> => ports.markAttempt(id, STASH_SPENT);
-  await acknowledgeEach(
-    acknowledged,
-    orElse((id) => ports.consume(id), spend),
-  );
+  const consume = (id: string): Promise<void> => ports.consume(id);
+  const acknowledge =
+    outcome === 'rejected'
+      ? orElse((id) => ports.markAttempt(id, choice.requestId), consume)
+      : orElse(consume, (id) => ports.markAttempt(id, STASH_SPENT));
+  await acknowledgeEach(acknowledged, acknowledge);
   return outcome;
 }
 

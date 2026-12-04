@@ -19,6 +19,12 @@ import { runOtpSmsTask } from './otpHeadlessTask';
 import { drainHeldMessages } from './otpStashRunner';
 
 jest.mock('expo-secure-store');
+// The native digest is an automock that resets to undefined, which would give
+// every request and code the same ledger key; each value needs its own.
+jest.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+  digestStringAsync: (_algorithm: string, data: string) => Promise.resolve(`digest:${data}`),
+}));
 jest.mock('../api/importerClient', () => ({
   getPendingOtpUnattended: jest.fn(),
   submitOtpUnattended: jest.fn(),

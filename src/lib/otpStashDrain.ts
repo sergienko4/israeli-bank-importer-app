@@ -68,8 +68,9 @@ export interface StashDrainPorts extends BackgroundSubmitPorts {
   /** How long is left before the lock behind this run is released. */
   readonly remainingMs: () => number;
   /**
-   * Reads which held codes are already spent, once for the whole batch; null
-   * when the record cannot be read.
+   * Reads which held codes are already spent, or reserved by a send that is no
+   * longer running, once for the whole batch; null when a record cannot be read.
+   * A code a running send still holds stays a candidate, as it may be given back.
    */
   readonly spentAmong: (batch: SpentBatch) => Promise<ReadonlySet<string> | null>;
 }
@@ -150,8 +151,9 @@ export async function drainStash(ports: StashDrainPorts): Promise<StashDrainOutc
  *
  * The selection rule refuses more than one distinct code because an unrelated
  * service's code parses exactly as cleanly as the bank's. A code the ledger
- * already records as spent is not a candidate, so counting it would block the
- * one code that may still answer the request.
+ * already records as spent, or that a send which is no longer running left
+ * reserved, is not a candidate, so counting it would block the one code that
+ * may still answer the request.
  *
  * A record that cannot be read offers nothing: ruling out a code it knows
  * nothing about could leave a different code looking like the only answer.

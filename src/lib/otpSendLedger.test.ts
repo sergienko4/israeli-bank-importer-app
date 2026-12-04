@@ -36,6 +36,7 @@ const NOW = 1_700_000_000_000;
 const MINUTE = 60_000;
 const CODE = '123456';
 const OTHER_CODE = '654321';
+const RESERVED = { connectionId: 'pair-1', requestId: 'req-1', code: CODE };
 
 /** A storage map for one test. */
 class MemoryStorage implements SendLedgerStorage {
@@ -273,9 +274,17 @@ describe('createSendLedger', () => {
     // is then the only record that the code was offered, and the POST may have
     // started as late as the end of the ten-minute cap, so it must cover the
     // code for a recorded spend's twenty minutes after that.
+    const died = createSendLedger(storage, () => now);
+    await expect(
+      died.claim({
+        connectionId: 'pair-1',
+        requestId: 'req-1',
+        code: CODE,
+        expiresAt: now + MINUTE,
+      }),
+    ).resolves.toBe(true);
     const reserve = (requestId: string): Promise<boolean> =>
       ledger.claim({ connectionId: 'pair-1', requestId, code: CODE, expiresAt: now + MINUTE });
-    await expect(reserve('req-1')).resolves.toBe(true);
     now = NOW + 30 * MINUTE - 1;
     await expect(reserve('req-2')).resolves.toBe(false);
     now += 1;
@@ -285,13 +294,27 @@ describe('createSendLedger', () => {
   it('releases nothing once its request hold has lapsed', async () => {
     // The code key names no owner. After the first hold lapses, a later send
     // may own the code, and a late release must not hand it to a third.
+    const stalled = createSendLedger(storage, () => now);
+    await expect(stalled.claim({ ...RESERVED, expiresAt: now + MINUTE })).resolves.toBe(true);
+    const reserve = (requestId: string): Promise<boolean> =>
+      ledger.claim({ connectionId: 'pair-1', requestId, code: CODE, expiresAt: now + MINUTE });
+    now = NOW + 30 * MINUTE;
+    await expect(reserve('req-2')).resolves.toBe(true);
+    await stalled.release(RESERVED);
+    await expect(reserve('req-3')).resolves.toBe(false);
+  });
+
+  it('refuses a code this process is still sending after its stored hold lapses', async () => {
+    // That send may still reach the importer. A second send of the code would
+    // spend another attempt, and the first one's release would clear the
+    // second one's mark, so its reservation would read as left by a dead send.
     const reserve = (requestId: string): Promise<boolean> =>
       ledger.claim({ connectionId: 'pair-1', requestId, code: CODE, expiresAt: now + MINUTE });
     await expect(reserve('req-1')).resolves.toBe(true);
     now = NOW + 30 * MINUTE;
+    await expect(reserve('req-2')).resolves.toBe(false);
+    await ledger.release(RESERVED);
     await expect(reserve('req-2')).resolves.toBe(true);
-    await ledger.release({ connectionId: 'pair-1', requestId: 'req-1', code: CODE });
-    await expect(reserve('req-3')).resolves.toBe(false);
   });
 
   it('remembers a spent code without storing it verbatim', async () => {
@@ -345,6 +368,51 @@ describe('createSendLedger', () => {
     await ledger.markSpent({ connectionId: 'pair-1', code: CODE });
     now = NOW + 30 * MINUTE - 1;
     await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
+  });
+
+  it('counts a code that a process which has since died left reserved', async () => {
+    // A process that dies between the POST and markSpent leaves only this.
+    const died = createSendLedger(storage, () => now);
+    const reservation = { connectionId: 'pair-1', requestId: 'req-1', code: CODE };
+    await expect(died.claim({ ...reservation, expiresAt: NOW + MINUTE })).resolves.toBe(true);
+
+    const among = ledger.spentAmong({ connectionId: 'pair-1', codes: [CODE, OTHER_CODE] });
+    await expect(among).resolves.toEqual(new Set([CODE]));
+    await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
+  });
+
+  it('leaves a code this process is still sending among the candidates', async () => {
+    // The send may give it back unsent, so ruling it out now could leave
+    // another code looking like the only answer moments before it is not.
+    const reservation = { connectionId: 'pair-1', requestId: 'req-1', code: CODE };
+    const among = (): Promise<ReadonlySet<string> | null> =>
+      ledger.spentAmong({ connectionId: 'pair-1', codes: [CODE, OTHER_CODE] });
+    await expect(ledger.claim({ ...reservation, expiresAt: NOW + MINUTE })).resolves.toBe(true);
+    await expect(among()).resolves.toEqual(new Set());
+
+    await ledger.markSpent({ connectionId: 'pair-1', code: CODE });
+    await expect(among()).resolves.toEqual(new Set([CODE]));
+  });
+
+  it.each([
+    ['give back', (use: typeof RESERVED) => ledger.release(use)],
+    ['record as spent', (use: typeof RESERVED) => ledger.markSpent(use)],
+  ])('rules out a code a send could not %s', async (_label, finish) => {
+    // The stored hold outlives the send that took it, exactly as if it died.
+    await expect(ledger.claim({ ...RESERVED, expiresAt: NOW + MINUTE })).resolves.toBe(true);
+    jest.spyOn(storage, 'write').mockRejectedValueOnce(new Error('keystore unavailable'));
+    await finish(RESERVED);
+
+    const among = ledger.spentAmong({ connectionId: 'pair-1', codes: [CODE] });
+    await expect(among).resolves.toEqual(new Set([CODE]));
+  });
+
+  it.each([
+    ['unreadable', '{not json'],
+    ['behind its dropped expiry', JSON.stringify({ entries: {}, forgotten: NOW + 1 })],
+  ])('reads spent codes as unknown when the claims file is %s', async (_label, raw) => {
+    storage.values.set('otp.autoSend.claims.v1', raw);
+    await expect(ledger.spentAmong({ connectionId: 'pair-1', codes: [CODE] })).resolves.toBeNull();
   });
 
   it('keeps both reservations across a process restart', async () => {

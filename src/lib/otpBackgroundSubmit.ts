@@ -127,7 +127,10 @@ export interface BackgroundSubmitPorts {
   readonly release?: (reservation: Omit<LedgerClaimInput, 'expiresAt'>) => Promise<void>;
   /** Records a code that may already have reached the importer. */
   readonly markSpent?: (use: LedgerCodeUse) => Promise<void>;
-  /** Reports whether a code may already have reached the importer. */
+  /**
+   * Reports whether a code may already have reached the importer, or is
+   * reserved by a send that is no longer running.
+   */
   readonly isSpent?: (use: LedgerCodeUse) => Promise<boolean>;
   /**
    * How long the caller will keep waiting. Once it returns, nothing keeps the

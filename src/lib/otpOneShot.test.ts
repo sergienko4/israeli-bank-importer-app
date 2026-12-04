@@ -190,6 +190,46 @@ describe('one automatic send per request, over the real ledger', () => {
     expect(mockedSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it('lets a fresh code through when a crash left another code reserved', async () => {
+    // A process that died after its POST and before markSpent leaves the old
+    // code reserved but not spent, and its message still held. Offering it
+    // again would make the fresh code look ambiguous until the old one expired.
+    const store = storage();
+    const died = createSendLedger(store, () => NOW);
+    const old = { connectionId: 'pair-1', requestId: 'req-0', code: '111111' };
+    await expect(died.claim({ ...old, expiresAt: NOW + 60_000 })).resolves.toBe(true);
+    const ledger = createSendLedger(store, () => NOW);
+    const messages = [{ ...held('111111'), id: 'msg-0' }, held('222222')];
+    const p = { ...drainPorts(ledger, held('222222')), list: () => Promise.resolve(messages) };
+
+    await expect(drainStash(p)).resolves.toBe('submitted');
+    expect(mockedSubmit).toHaveBeenCalledTimes(1);
+    expect(mockedSubmit).toHaveBeenCalledWith(expect.anything(), 'req-1', '222222');
+  });
+
+  it.each([
+    ['this request', 'req-1'],
+    ['another request', 'req-0'],
+  ])('sends nothing while a running send for %s holds the other code', async (_label, id) => {
+    // That send may give its code back unsent, leaving two equal candidates;
+    // choosing the other code while it was held would then be a guess.
+    const ledger = createSendLedger(storage(), () => NOW);
+    const direct = { connectionId: 'pair-1', requestId: id, code: '111111' };
+    await expect(ledger.claim({ ...direct, expiresAt: NOW + 60_000 })).resolves.toBe(true);
+    const messages = [{ ...held('111111'), id: 'msg-0' }, held('222222')];
+    const p = {
+      ...drainPorts(ledger, held('222222')),
+      list: () => Promise.resolve(messages),
+      submit: async (send: Parameters<typeof submitWhileAllowed>[0]) => {
+        await ledger.release(direct);
+        return submitWhileAllowed(send);
+      },
+    };
+
+    await expect(drainStash(p)).resolves.toBe('ambiguous');
+    expect(mockedSubmit).not.toHaveBeenCalled();
+  });
+
   it('makes one POST when a long importer deadline outlives the window', async () => {
     let clock = NOW;
     const long = { ...REQUEST, deadline: NOW + 48 * 60 * 60_000 };

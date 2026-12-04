@@ -207,6 +207,12 @@ async function hashKey(value: string): Promise<string> {
 interface LedgerContext {
   readonly storage: SendLedgerStorage;
   readonly now: () => number;
+  /**
+   * Code keys this runtime has reserved and not yet released or recorded as
+   * spent. Each is added and removed in the same serialised turn as the write
+   * that takes or gives back its reservation.
+   */
+  readonly sending: Set<string>;
 }
 
 /**
@@ -277,8 +283,9 @@ export interface CodeUse {
  *
  * @param context - The storage and clock.
  * @param input - The pairing, request, code and deadline.
- * @returns False when either key is already reserved, an id is missing, the
- *   deadline cannot support a send, or the store failed.
+ * @returns False when either key is already reserved, a send here is still
+ *   running with the code, an id is missing, the deadline cannot support a
+ *   send, or the store failed.
  */
 async function claimEntry(context: LedgerContext, input: SendReservation): Promise<boolean> {
   if (input.connectionId === '' || input.requestId === '' || input.code === '') {
@@ -291,7 +298,11 @@ async function claimEntry(context: LedgerContext, input: SendReservation): Promi
       }
       const requestKey = await hashKey(`${input.connectionId}:${input.requestId}`);
       const codeKey = await hashKey(`${input.connectionId}:${input.code}`);
-      return await mutate(context, CLAIMS_KEY, (file, at) => {
+      // A send here that is still running may yet reach the importer, even
+      // once its stored hold has lapsed, and its release must clear only its
+      // own mark.
+      if (context.sending.has(codeKey)) return false;
+      const taken = await mutate(context, CLAIMS_KEY, (file, at) => {
         // A deadline that has already passed cannot name a send worth making;
         // storing it would report a reservation that the next read prunes away.
         // One more than the cap ahead would let the request hold outlast the
@@ -311,6 +322,8 @@ async function claimEntry(context: LedgerContext, input: SendReservation): Promi
           forgotten: file.forgotten,
         };
       });
+      if (taken) context.sending.add(codeKey);
+      return taken;
     } catch {
       return false;
     }
@@ -346,21 +359,28 @@ async function releaseEntry(
     return;
   }
   await serial(async () => {
+    let codeKey: string | undefined;
     try {
       const requestKey = await hashKey(`${input.connectionId}:${input.requestId}`);
-      const codeKey = await hashKey(`${input.connectionId}:${input.code}`);
+      codeKey = await hashKey(`${input.connectionId}:${input.code}`);
+      const released = codeKey;
       await mutate(context, CLAIMS_KEY, (file) =>
         Object.hasOwn(file.requests, requestKey)
           ? {
               ...file,
               requests: without(file.requests, requestKey),
-              codes: without(file.codes, codeKey),
+              codes: without(file.codes, released),
             }
           : null,
       );
     } catch {
       // A reservation that cannot be released expires with the request; a
       // manual retry is still available.
+    } finally {
+      // Only once the stored hold is gone, or known to stay: a reader in
+      // between would see the code as held by a send that died, and rule it out
+      // just before it becomes a candidate again.
+      if (codeKey !== undefined) context.sending.delete(codeKey);
     }
   });
 }
@@ -377,14 +397,19 @@ async function markSpentEntry(context: LedgerContext, input: CodeUse): Promise<v
   await serial(async () => {
     try {
       const digest = await hashKey(`${input.connectionId}:${input.code}`);
-      // A clock stepped back must not shorten a record already written.
-      await mutate(context, SPENT_KEY, (file, at) => ({
-        ...file,
-        requests: {
-          ...file.requests,
-          [digest]: Math.max(file.requests[digest] ?? 0, at + SPENT_TTL_MS),
-        },
-      }));
+      try {
+        // A clock stepped back must not shorten a record already written.
+        await mutate(context, SPENT_KEY, (file, at) => ({
+          ...file,
+          requests: {
+            ...file.requests,
+            [digest]: Math.max(file.requests[digest] ?? 0, at + SPENT_TTL_MS),
+          },
+        }));
+      } finally {
+        // Spent or not, its reservation now stands for a send that is over.
+        context.sending.delete(digest);
+      }
     } catch {
       // The code reservation taken before the send still covers it for as long
       // as this record would have.
@@ -403,15 +428,24 @@ export interface CodeBatch {
 /**
  * Reads which of a batch of codes may already have reached the importer.
  *
- * One read answers the whole batch. An unreadable record answers null rather
- * than "all spent": a caller choosing between codes must not treat a code it
- * knows nothing about as ruled out, or a different code would look like the
- * only answer. A clock behind an expiry the record has already dropped answers
- * null too, as the dropped code would be spent again at that time.
+ * A code counts when it is recorded as spent, or reserved by a send this
+ * runtime is no longer running: a process that dies between the POST and
+ * `markSpent` leaves only the reservation, and offering that code again would
+ * make a fresh one look ambiguous until the old message expired. A code this
+ * runtime is still sending does not count. That send may yet give it back
+ * unsent, and a caller that had ruled it out would then be choosing between
+ * two answers while believing there was one. It counts once the send records
+ * it as spent, so a code only ever moves from candidate to ruled out here.
+ *
+ * One read of each record answers the whole batch. An unreadable record answers
+ * null rather than "all spent": a caller choosing between codes must not treat
+ * a code it knows nothing about as ruled out, or a different code would look
+ * like the only answer. A clock behind an expiry either record has already
+ * dropped answers null too, as the dropped code would count again at that time.
  * @param context - The storage and clock.
  * @param input - The pairing and codes.
- * @returns The spent subset, or null when the id is missing, the record
- *   cannot be read, or the clock is behind an expiry it dropped.
+ * @returns The codes that count, or null when the id is missing, a
+ *   record cannot be read, or the clock is behind an expiry it dropped.
  */
 async function spentAmongEntry(
   context: LedgerContext,
@@ -422,12 +456,15 @@ async function spentAmongEntry(
   }
   return serial(async () => {
     try {
-      const file = parseFile(await context.storage.read(SPENT_KEY));
+      const spent = parseFile(await context.storage.read(SPENT_KEY));
+      const claims = parseFile(await context.storage.read(CLAIMS_KEY));
       const at = context.now();
-      if (file === null || at < file.forgotten) {
-        return null;
-      }
-      const live = prune(file.requests, at);
+      if (spent === null || claims === null) return null;
+      if (at < spent.forgotten || at < claims.forgotten) return null;
+      const held = Object.entries(prune(claims.codes, at)).filter(
+        ([key]) => !context.sending.has(key),
+      );
+      const live = { ...prune(spent.requests, at), ...Object.fromEntries(held) };
       const digests = await Promise.all(
         input.codes.map((code) => hashKey(`${input.connectionId}:${code}`)),
       );
@@ -439,7 +476,8 @@ async function spentAmongEntry(
 }
 
 /**
- * Reports whether a code may already have reached the importer.
+ * Reports whether a code may already have reached the importer, or is reserved
+ * by a send this runtime is no longer running.
  * @param context - The storage and clock.
  * @param input - The pairing and code.
  * @returns True when spent, the id is missing, or the record cannot be read.
@@ -463,9 +501,15 @@ export interface SendLedger {
   readonly release: (reservation: Omit<SendReservation, 'expiresAt'>) => Promise<void>;
   /** Records a code that may already have reached the importer. */
   readonly markSpent: (use: CodeUse) => Promise<void>;
-  /** Reports whether a code may already have reached the importer. */
+  /**
+   * Reports whether a code may already have reached the importer, or is
+   * reserved by a send this runtime is no longer running.
+   */
   readonly isSpent: (use: CodeUse) => Promise<boolean>;
-  /** Reads the spent subset of a batch of codes; null when it cannot be known. */
+  /**
+   * Reads the subset of a batch of codes `isSpent` would report; null when it
+   * cannot be known.
+   */
   readonly spentAmong: (batch: CodeBatch) => Promise<ReadonlySet<string> | null>;
 }
 
@@ -479,7 +523,7 @@ export function createSendLedger(
   storage: SendLedgerStorage,
   now: () => number = Date.now,
 ): SendLedger {
-  const context = { storage, now };
+  const context = { storage, now, sending: new Set<string>() };
   return {
     claim: (reservation) => claimEntry(context, reservation),
     release: (reservation) => releaseEntry(context, reservation),

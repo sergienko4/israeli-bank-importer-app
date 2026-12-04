@@ -25,7 +25,7 @@
  */
 import { type AppTokens, refreshTokens } from '../api/appTokens';
 import { answerInTime } from '../api/timedFetch';
-import { toSession } from '../auth/appSession';
+import { ensureConnectionId, toSession } from '../auth/appSession';
 import { type Connection, loadConnection, saveConnection } from '../auth/connectionStore';
 import { currentPairing } from '../auth/pairingGeneration';
 import { withRefreshLock } from '../auth/refreshLock';
@@ -33,6 +33,7 @@ import { processLedger, type TokenLedger } from '../auth/tokenLedger';
 import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
 import type { PairedSession } from './otpBackgroundSubmit';
 import { startIfAllowed } from './otpCaptureSwitch';
+import { forgetHeldMessages } from './otpStashGate';
 
 /** Saved in place of a background renewal's real expiry, so the screen never uses it unprompted. */
 export const SAVED_EXPIRED = 0;
@@ -82,18 +83,23 @@ export interface UnattendedSessionPorts {
  * Saves a pair with its access token withheld, so storage names the live
  * refresh token.
  *
- * A failure is not reported: the token it replaces is already spent, so the
- * ledger's copy is the only valid one, and the next call writes it again. Until
- * one write succeeds, a process that dies leaves storage with the spent token.
+ * The refresh token it carries has to be stored, because the one it replaced is
+ * spent, but the access token stays in memory: the screen reads the saved pair
+ * as expired and asks for an unlock. A failure is reported to the one caller
+ * that cannot safely continue without it — a freshly minted connection id must
+ * be durable before an automatic send may name it — and ignored by callers for
+ * which the process ledger holds the live pair.
  *
  * @param save - Writes the pair to storage.
  * @param pair - The pair holding the live refresh token.
+ * @returns True when the pair was written.
  */
-async function keep(save: UnattendedSessionPorts['save'], pair: Connection): Promise<void> {
+async function keep(save: UnattendedSessionPorts['save'], pair: Connection): Promise<boolean> {
   try {
     await save({ ...pair, accessToken: WITHHELD_ACCESS, expiresAt: SAVED_EXPIRED });
+    return true;
   } catch {
-    // Retried on the next call; see above.
+    return false;
   }
 }
 
@@ -131,6 +137,12 @@ async function keep(save: UnattendedSessionPorts['save'], pair: Connection): Pro
  * label names the pairing the session belongs to and a send can tell when the
  * user has moved on from it.
  *
+ * A pair written before connection ids existed is given one, recorded in the
+ * process ledger so the screen and this loader agree, and saved withheld. If
+ * that save fails there is no session: an id a later process would not find
+ * cannot safely name an automatic send. The pre-id held messages are dropped,
+ * because nothing can attribute them to the new id.
+ *
  * @param ports - The injected switches, storage, portal, clock, ledger, and
  *   pairing number.
  * @returns A loader resolving to a usable session, or `null` when unpaired or
@@ -147,7 +159,21 @@ export function createUnattendedSession(ports: UnattendedSessionPorts): Unattend
         ports.ledger.forget();
         return null;
       }
-      const pair = ports.ledger.current(stored);
+      const current = ports.ledger.current(stored);
+      const pair = ensureConnectionId(current);
+      const minted = pair.connectionId !== stored.connectionId;
+      if (minted) {
+        // Both this load and the screen's must name the pairing the same way,
+        // and a claim keyed by an id that was never written is one a later
+        // process would not find. Record it first, then require the write; a
+        // background send is not worth the risk of a second id and a second
+        // automatic attempt.
+        ports.ledger.record(current, pair);
+        // The held messages predate the id, so nothing can attribute them to
+        // this pairing. Dropping them costs a code the user can type.
+        await forgetHeldMessages();
+        if (!(await keep(ports.save, pair))) return null;
+      }
       if (pair.expiresAt - ports.now() > RENEW_WITHIN_MS) {
         if (pair.refreshToken !== stored.refreshToken) await keep(ports.save, pair);
         return { ...toSession(pair), pairing };
@@ -171,12 +197,13 @@ export function createUnattendedSession(ports: UnattendedSessionPorts): Unattend
  */
 async function renew(ports: UnattendedSessionPorts, pair: Connection): Promise<Connection> {
   const tokens = await ports.refresh(pair.baseUrl, pair.refreshToken);
-  const next: Connection = {
+  const next = ensureConnectionId({
     baseUrl: pair.baseUrl,
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,
     expiresAt: tokens.expiresAt,
-  };
+    connectionId: pair.connectionId,
+  });
   ports.ledger.record(pair, next);
   await keep(ports.save, next);
   return next;

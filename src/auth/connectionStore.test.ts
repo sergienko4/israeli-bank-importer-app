@@ -64,6 +64,19 @@ describe('connectionStore', () => {
     await expect(loadConnection()).resolves.toBeNull();
   });
 
+  it('reads a legacy connection that has no connection id', async () => {
+    store[V2_KEY] = JSON.stringify(CONNECTION);
+    await expect(loadConnection()).resolves.toEqual(CONNECTION);
+  });
+
+  it('reads an empty connection id as a legacy entry', async () => {
+    // Both loaders must then mint for it; one keeping '' would split the pairing.
+    store[V2_KEY] = JSON.stringify({ ...CONNECTION, connectionId: '' });
+    const loaded = await loadConnection();
+    expect(loaded?.connectionId).toBeUndefined();
+    expect(loaded).toEqual(CONNECTION);
+  });
+
   it.each([
     ['a corrupt entry', 'not-json'],
     ['an empty entry', ''],

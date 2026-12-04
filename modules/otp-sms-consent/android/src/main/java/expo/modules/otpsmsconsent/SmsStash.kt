@@ -3,6 +3,7 @@ package expo.modules.otpsmsconsent
 import android.content.Context
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -84,6 +85,20 @@ internal object SmsStash {
    */
   private var wipes = 0L
 
+  /** Tells this process's wipes from another's, whose count starts at zero too. */
+  private val process = UUID.randomUUID().toString()
+
+  /**
+   * Where the wipes stand now, for a message read now and held later.
+   *
+   * A mark taken in another process never matches, so a message that outlived
+   * the process it was read in is not held.
+   *
+   * @return an opaque mark to pass back to [putFor].
+   */
+  @Synchronized
+  fun wipeMark(): String = "$process:$wipes"
+
   /**
    * Mirrors the user's auto-read switches so the receiver can refuse without
    * starting JavaScript.
@@ -163,11 +178,28 @@ internal object SmsStash {
    * @return whether the message is held after this call.
    */
   fun hold(context: Context, read: () -> Arrival?): Boolean {
-    val (owner, wipe) = synchronized(this) { connectionId(context) to wipes }
+    val (owner, mark) = synchronized(this) { connectionId(context) to wipeMark() }
     if (owner.isEmpty()) return false
     val arrival = read() ?: return false
-    return put(context, owner, wipe, arrival)
+    return put(context, owner, mark, arrival)
   }
+
+  /**
+   * Holds a message read elsewhere, if nothing has changed since it was read.
+   *
+   * A message passed straight to a task was captured under the window's
+   * pairing, not the stash's. It is kept only while that pairing still owns the
+   * stash and no wipe has happened since [mark] was taken, so neither another
+   * pairing nor an opt-out that was switched back on can inherit it.
+   *
+   * @param context used to reach the app's private preferences.
+   * @param owner the pairing the message was captured under.
+   * @param mark what [wipeMark] returned when the message was read.
+   * @param arrival the message.
+   * @return whether the message is held after this call.
+   */
+  fun putFor(context: Context, owner: String, mark: String, arrival: Arrival): Boolean =
+    put(context, owner, mark, arrival)
 
   /**
    * Keeps one message, ignoring a message already held.
@@ -181,8 +213,8 @@ internal object SmsStash {
    * @return whether the message is held after this call.
    */
   @Synchronized
-  private fun put(context: Context, owner: String, wipe: Long, arrival: Arrival): Boolean {
-    if (wipe != wipes || owner != connectionId(context)) return false
+  private fun put(context: Context, owner: String, mark: String, arrival: Arrival): Boolean {
+    if (owner.isEmpty() || mark != wipeMark() || owner != connectionId(context)) return false
     val now = System.currentTimeMillis()
     // Read first: it prunes expired bodies even when this one is refused.
     val live = all(context, now)

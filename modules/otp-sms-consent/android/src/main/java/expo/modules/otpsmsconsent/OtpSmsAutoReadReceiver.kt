@@ -9,11 +9,17 @@ import android.telephony.SmsMessage
 import android.util.Log
 import com.facebook.react.HeadlessJsTaskService
 
-/** The key the message body travels under. The JavaScript task reads the same one. */
-internal const val EXTRA_MESSAGE_BODY = "body"
-
 /** The pairing the message was captured under; JavaScript refuses a mismatch. */
 internal const val EXTRA_CONNECTION_ID = "connectionId"
+
+/** The stash's wipe mark when the message was read, so a merged start can hold it. */
+internal const val EXTRA_STASH_MARK = "stashMark"
+
+/** The address the message came from, so a merged start holds it as it arrived. */
+internal const val EXTRA_SENDER = "sender"
+
+/** When the message was sent, so a merged start holds it for its own lifetime. */
+internal const val EXTRA_RECEIVED_AT = "receivedAt"
 
 /**
  * Set when Android accepted a foreground start, which the service then owes it.
@@ -44,12 +50,13 @@ private const val MAX_HELD_LENGTH = 640
 private val DIGIT_RUN = Regex("\\d{4,8}")
 
 /**
- * The body passed when the message was held rather than handed over.
+ * Whether a message is worth holding at all.
  *
- * An empty payload is what tells the task to look at what is being held instead
- * of at this message, and the task already treats an absent body that way.
+ * @param body the raw text.
+ * @return false for a message the parser would certainly reject.
  */
-private const val HELD_RATHER_THAN_PASSED = ""
+internal fun mightCarryCode(body: String): Boolean =
+  body.length <= MAX_HELD_LENGTH && DIGIT_RUN.containsMatchIn(body)
 
 /**
  * Hands an arriving one-time code to JavaScript with the user doing nothing.
@@ -78,11 +85,14 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
     }
     // The containment gate. A code is being waited for right now, so the
     // message goes straight to JavaScript, exactly as it always has, carrying
-    // the pairing the window was opened for.
+    // the pairing the window was opened for. The stash mark is taken first: an
+    // opt-out wipes the stash before it shuts the window, so a window still
+    // open after this mark was taken was open before any later wipe.
+    val stashMark = SmsStash.wipeMark()
     val connectionId = SmsExpectation.current(context)
     if (connectionId != null) {
-      val body = readBody(intent) ?: return
-      deliver(context, body, connectionId)
+      val arrival = readArrival(intent) ?: return
+      deliver(context, arrival, connectionId, stashMark)
       return
     }
     // Nothing is waiting yet. Hold the message, then start JavaScript anyway so
@@ -93,7 +103,7 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
     // a receiver that only held the message would leave the code on disk until
     // the user next opened the app.
     if (hold(context, intent)) {
-      deliver(context, HELD_RATHER_THAN_PASSED, null)
+      deliver(context, null, null, null)
     } else {
       Log.i(LOG_TAG, "not-held")
     }
@@ -112,13 +122,7 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
    *   JavaScript when there is something for it to find.
    */
   private fun hold(context: Context, intent: Intent): Boolean =
-    SmsStash.hold(context) {
-      val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return@hold null
-      val first = parts.firstOrNull() ?: return@hold null
-      val body = bodyOf(parts) ?: return@hold null
-      if (body.length > MAX_HELD_LENGTH || !DIGIT_RUN.containsMatchIn(body)) return@hold null
-      Arrival(first.displayOriginatingAddress.orEmpty(), first.timestampMillis, body)
-    }
+    SmsStash.hold(context) { readArrival(intent)?.takeIf { mightCarryCode(it.body) } }
 
   /**
    * Starts the headless task, and keeps the device awake long enough to run it.
@@ -131,20 +135,26 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
    * freeze.
    *
    * @param context used to start the service.
-   * @param body the message to submit, or [HELD_RATHER_THAN_PASSED] to send the
-   *   task to the stash instead.
-   * @param connectionId the pairing the body was captured under, or null when
-   *   the task is being sent to the stash.
+   * @param arrival the message to submit, or null to send the task to the
+   *   stash instead.
+   * @param connectionId the pairing the message was captured under, or null
+   *   when the task is being sent to the stash.
+   * @param stashMark the stash's wipe mark when the message was read, or null
+   *   when the task is being sent to the stash.
    */
-  private fun deliver(context: Context, body: String, connectionId: String?) {
+  private fun deliver(context: Context, arrival: Arrival?, connectionId: String?, stashMark: String?) {
     val service = Intent(context, OtpSmsAutoReadService::class.java)
-      .putExtra(EXTRA_MESSAGE_BODY, body)
+      .putExtra(EXTRA_MESSAGE_BODY, arrival?.body ?: HELD_RATHER_THAN_PASSED)
+    if (arrival != null) {
+      service.putExtra(EXTRA_SENDER, arrival.sender).putExtra(EXTRA_RECEIVED_AT, arrival.receivedAt)
+    }
     if (connectionId != null) service.putExtra(EXTRA_CONNECTION_ID, connectionId)
+    if (stashMark != null) service.putExtra(EXTRA_STASH_MARK, stashMark)
     // A refusal here costs the user nothing beyond typing the code themselves,
     // which is exactly what happens in a build without this feature. Crashing
     // their phone over it would be a far worse trade.
-    val outcome = start(context, service)
-    Log.i(LOG_TAG, if (body == HELD_RATHER_THAN_PASSED) "held:$outcome" else "passed:$outcome")
+    val outcome = startCaptureService(context, service)
+    Log.i(LOG_TAG, if (arrival == null) "held:$outcome" else "passed:$outcome")
     if (outcome != "refused") {
       // Without this the device can go back to sleep before JavaScript runs.
       HeadlessJsTaskService.acquireWakeLockNow(context)
@@ -152,26 +162,16 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
   }
 
   /**
-   * Starts the service in the foreground, or as an ordinary service if not.
+   * Reads a possibly multipart message, with the sender and time of its first part.
    *
-   * @return `foreground`, `background`, or `refused`: an outcome, never content.
+   * @param intent the broadcast carrying the message.
+   * @return the message, or null when it has no text.
    */
-  private fun start(context: Context, service: Intent): String {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-      runCatching {
-        context.startForegroundService(service.putExtra(EXTRA_FOREGROUND_START, true))
-      }.isSuccess
-    ) {
-      return "foreground"
-    }
-    service.removeExtra(EXTRA_FOREGROUND_START)
-    return if (runCatching { context.startService(service) }.isSuccess) "background" else "refused"
-  }
-
-  /** Joins the parts of a possibly multipart message into a single body. */
-  private fun readBody(intent: Intent): String? {
+  private fun readArrival(intent: Intent): Arrival? {
     val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return null
-    return bodyOf(parts)
+    val first = parts.firstOrNull() ?: return null
+    val body = bodyOf(parts) ?: return null
+    return Arrival(first.displayOriginatingAddress.orEmpty(), first.timestampMillis, body)
   }
 
   /** Joins message parts, treating an empty result as no message at all. */
@@ -180,3 +180,45 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
       .joinToString(separator = "") { it.displayMessageBody.orEmpty() }
       .ifEmpty { null }
 }
+
+/**
+ * Decides a capture start from the answers Android gives.
+ *
+ * Android does not always throw when it refuses a start: an app the user has
+ * restricted in the background gets null back, and no service. Only an answered
+ * start counts, because the caller then takes a wake lock that only a running
+ * service releases.
+ *
+ * @param foreground starts the service in the foreground, or null where Android
+ *   has no such start.
+ * @param background starts it as an ordinary service.
+ * @return `foreground`, `background`, or `refused`: an outcome, never content.
+ */
+internal fun <T : Any> startOutcome(foreground: (() -> T?)?, background: () -> T?): String =
+  when {
+    foreground != null && runCatching(foreground).getOrNull() != null -> "foreground"
+    runCatching(background).getOrNull() != null -> "background"
+    else -> "refused"
+  }
+
+/**
+ * Starts the capture service in the foreground, or as an ordinary service if not.
+ *
+ * @param context used to start the service.
+ * @param service the start; it carries [EXTRA_FOREGROUND_START] only when
+ *   Android accepted it as a foreground start.
+ * @return the outcome, as [startOutcome] decides it.
+ */
+internal fun startCaptureService(context: Context, service: Intent): String =
+  startOutcome(
+    foreground =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        { context.startForegroundService(service.putExtra(EXTRA_FOREGROUND_START, true)) }
+      } else {
+        null
+      },
+    background = {
+      service.removeExtra(EXTRA_FOREGROUND_START)
+      context.startService(service)
+    },
+  )

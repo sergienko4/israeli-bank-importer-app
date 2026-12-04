@@ -124,8 +124,9 @@ describe('refresh-token ownership across screen and background (property)', () =
           startsExpired: fc.boolean(),
           ops: fc.array(opArb, { minLength: 1, maxLength: 6 }),
           saveFailures: fc.array(fc.boolean(), { maxLength: 8 }),
+          clearFailures: fc.array(fc.boolean(), { maxLength: 4 }),
         }),
-        async (s, { startsExpired, ops, saveFailures }) => {
+        async (s, { startsExpired, ops, saveFailures, clearFailures }) => {
           processLedger.forget();
           const importer = portal();
           const initial = importer.signIn(IMPORTER_A, startsExpired ? NOW - 1 : NOW + TOKEN_TTL);
@@ -133,6 +134,7 @@ describe('refresh-token ownership across screen and background (property)', () =
           let screen: Connection | null = initial;
           let expected = importer.sessionOf(initial);
           const failures = [...saveFailures];
+          const clearFails = [...clearFailures];
           const unlocks: boolean[] = [];
           const captureErrors: unknown[] = [];
 
@@ -154,6 +156,7 @@ describe('refresh-token ownership across screen and background (property)', () =
           mockedSave.mockImplementation(save);
           mockedClear.mockImplementation(() =>
             later(() => {
+              if (clearFails.shift() === true) throw new Error('Keystore unavailable.');
               stored = null;
             }),
           );
@@ -174,30 +177,49 @@ describe('refresh-token ownership across screen and background (property)', () =
             pairing: currentPairing,
           });
 
+          // Mirrors the auth context's forget: the screen clears only when the
+          // removal resolves true, and a failed removal throws before it clears.
+          // Resolves whether the removal finished without throwing.
+          const forget = (pairing?: number): Promise<boolean> =>
+            dropConnection(pairing).then(
+              (removed) => {
+                if (removed) screen = null;
+                return true;
+              },
+              () => false,
+            );
+
+          // Mirrors the auth context's renew. The oracle stays put on an ended
+          // renewal: a newer sign-in must survive, and with none, the Disconnect
+          // that emptied storage already cleared it.
+          const unlock = async (approved: boolean): Promise<void> => {
+            if (screen === null) return;
+            unlocks.push(approved);
+            const outcome = await refreshConnection();
+            if (outcome.status === 'ended') {
+              await forget(outcome.pairing);
+            } else if (outcome.status === 'refreshed' && outcome.pairing === currentPairing()) {
+              // A renewal a sign-in overtook is dropped, as the auth context does.
+              screen = outcome.connection;
+            }
+          };
+
           const run = async (op: Op): Promise<void> => {
+            // Every op starts when the scheduler says, so any of them can reach
+            // the refresh lock first.
+            await later(() => undefined);
             switch (op.kind) {
               case 'capture':
                 await capture().catch((error: unknown) => {
                   captureErrors.push(error);
                 });
                 return;
-              case 'unlock': {
-                if (screen === null) return;
-                unlocks.push(op.approved);
-                const outcome = await refreshConnection();
-                if (outcome.status === 'refreshed') {
-                  screen = outcome.connection;
-                } else if (outcome.status === 'ended') {
-                  await dropConnection();
-                  screen = null;
-                  expected = null;
-                }
+              case 'unlock':
+                await unlock(op.approved);
                 return;
-              }
               case 'disconnect':
-                await dropConnection();
-                screen = null;
-                expected = null;
+                // What the user asked for, whatever the removal reports.
+                if (await forget()) expected = null;
                 return;
               case 'connect': {
                 const next = await later(() => importer.signIn(op.baseUrl));

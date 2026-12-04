@@ -28,7 +28,15 @@ import { forgetHeldMessages } from './otpStashGate';
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
-jest.mock('./otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
+jest.mock('./otpStashGate', () => ({
+  applyStashGate: jest.fn(),
+  forgetHeldMessages: jest.fn(),
+  keepStashGateClosed: (work: () => Promise<unknown>) => work(),
+}));
+jest.mock('./otpChannelStore', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./otpChannelStore'),
+  clearOtpChannel: jest.fn(),
+}));
 
 const mockedGet = jest.mocked(SecureStore.getItemAsync);
 const mockedSet = jest.mocked(SecureStore.setItemAsync);

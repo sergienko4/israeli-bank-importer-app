@@ -12,7 +12,9 @@ import { refreshTokens, SessionEndedError } from '../api/appTokens';
 import type { Session } from '../api/importerClient';
 import { answerInTime } from '../api/timedFetch';
 import { authenticateBiometric } from '../lib/biometrics';
-import { forgetHeldMessages } from '../lib/otpStashGate';
+import { closeAutoReadWindow } from '../lib/otpAutoReadWindow';
+import { clearOtpChannel, markOtpChannelStale } from '../lib/otpChannelStore';
+import { applyStashGate, forgetHeldMessages, keepStashGateClosed } from '../lib/otpStashGate';
 import {
   clearConnection,
   type Connection,
@@ -300,6 +302,40 @@ async function storeMigratedId(connection: Connection): Promise<void> {
 }
 
 /**
+ * Clears what a replaced or removed pairing left behind, and closes the gate.
+ *
+ * The gate is forced off even when the channel key cannot be deleted: the key
+ * still names the old importer, and a later store read must not re-arm capture
+ * from it. A failed delete also marks the cached channel stale, so an unforced
+ * gate application stays closed until a new channel is published.
+ *
+ * A failed channel delete or window close is swallowed. Once a sign-in or a
+ * removal has gone through, reporting it would leave the screen disagreeing
+ * with storage; when the removal itself failed, its own error is the one the
+ * caller sees, and the steps after a failed one here must still run.
+ *
+ * The close fails only when the native context has gone, and the native half
+ * of the forced gate below then fails with it: the window was shut natively, if
+ * at all, by the forced gate before the pairing write. Both calls here still
+ * stop any window sync in flight in JavaScript from opening it again.
+ */
+async function clearPairingArtifacts(): Promise<void> {
+  try {
+    closeAutoReadWindow();
+  } catch {
+    // Carry on: the steps below are what keep the old codes from being sent.
+  }
+  await forgetHeldMessages();
+  try {
+    await clearOtpChannel();
+  } catch {
+    markOtpChannelStale();
+  } finally {
+    await applyStashGate(true);
+  }
+}
+
+/**
  * Stores the pair a new sign-in was issued, replacing whatever was paired.
  *
  * Runs under the refresh lock, so a background renewal of the old pairing that
@@ -308,21 +344,35 @@ async function storeMigratedId(connection: Connection): Promise<void> {
  * Held messages are forgotten once the new pair is stored, still under the
  * lock: they were captured for the pairing this replaces, and work that queued
  * on the lock behind the sign-in would otherwise spend them against the new
- * one. Clearing before the save would let a code held in between survive.
+ * one. Clearing only before the save would let a code held in between survive.
+ * Holding is also closed before the save: the native flag write empties the
+ * stash and stops the receiver adding to it at once. Android reaches disk with
+ * it shortly after, so only a process killed inside that gap can keep the old
+ * flag and messages; the cached channel then still names the old pairing,
+ * which the channel store refuses for the new one, so nothing held is sent
+ * until the new importer confirms the app collects its codes. A save that
+ * then fails has cost a code the user can type.
  *
  * The pairing number changes first, before anything is written, so a
  * background send already past every other check refuses to go out over the
  * session this replaces. A save that then fails costs at most a refused send.
+ *
+ * The gate stays closed until the clean-up is done: a switch or channel sync
+ * that starts in between would read the outgoing pairing's channel and could
+ * re-open holding beside a pairing that never allowed it.
  * @param connection - The address and tokens the sign-in produced.
  */
 export async function adoptConnection(connection: Connection): Promise<void> {
-  await withRefreshLock(async () => {
-    changePairing();
-    await saveConnection(ensureConnectionId(connection));
-    processLedger.forget();
-    signIns += 1;
-    await forgetHeldMessages();
-  });
+  await withRefreshLock(() =>
+    keepStashGateClosed(async () => {
+      changePairing();
+      await applyStashGate(true);
+      await saveConnection(ensureConnectionId(connection));
+      processLedger.forget();
+      signIns += 1;
+      await clearPairingArtifacts();
+    }),
+  );
 }
 
 /**
@@ -334,7 +384,8 @@ export async function adoptConnection(connection: Connection): Promise<void> {
  *
  * A drop that spares a newer sign-in leaves held messages alone: that sign-in
  * already forgot the old pairing's, so what is held now is its own. It leaves
- * the pairing number alone too, for the same reason.
+ * the pairing number alone too, for the same reason. A drop that goes ahead
+ * keeps the gate closed until its clean-up is done, as a sign-in does.
  * @param pairing - The sign-in an ended renewal judged. When given, a pairing
  *   adopted since then is left alone; the user tapping Disconnect omits it.
  * @returns Whether the pairing was removed.
@@ -342,10 +393,23 @@ export async function adoptConnection(connection: Connection): Promise<void> {
 export async function dropConnection(pairing?: number): Promise<boolean> {
   return withRefreshLock(async () => {
     if (pairing !== undefined && pairing !== signIns) return false;
-    changePairing();
-    await clearConnection();
-    processLedger.forget();
-    await forgetHeldMessages();
-    return true;
+    return keepStashGateClosed(async () => {
+      changePairing();
+      // Closed before the delete, as on sign-in: the receiver stops holding for
+      // a pairing that is going before storage stops naming it.
+      await applyStashGate(true);
+      try {
+        await clearConnection();
+        // Only once storage stops naming the pairing: a failed delete leaves it
+        // stored, and the ledger may hold its only live refresh token.
+        processLedger.forget();
+      } finally {
+        // The pairing is going, whether the user tapped Disconnect or a renewal
+        // ended it, so even a failed delete must not leave what it held armed or
+        // on offer.
+        await clearPairingArtifacts();
+      }
+      return true;
+    });
   });
 }

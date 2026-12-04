@@ -309,13 +309,15 @@ async function storeMigratedId(connection: Connection): Promise<void> {
  * from it. A failed delete also marks the cached channel stale, so an unforced
  * gate application stays closed until a new channel is published.
  *
- * A failed delete or window close is swallowed because the pairing itself has
- * already been adopted or removed, and reporting it as a failed sign-in would
- * leave the screen disagreeing with storage. The close fails only when the
- * native context has gone, and the native half of the forced gate below then
- * fails with it: the window was shut natively, if at all, by the forced gate
- * before the pairing write. Both calls here still stop any window sync in
- * flight in JavaScript from opening it again.
+ * A failed channel delete or window close is swallowed. Once a sign-in or a
+ * removal has gone through, reporting it would leave the screen disagreeing
+ * with storage; when the removal itself failed, its own error is the one the
+ * caller sees, and the steps after a failed one here must still run.
+ *
+ * The close fails only when the native context has gone, and the native half
+ * of the forced gate below then fails with it: the window was shut natively, if
+ * at all, by the forced gate before the pairing write. Both calls here still
+ * stop any window sync in flight in JavaScript from opening it again.
  */
 async function clearPairingArtifacts(): Promise<void> {
   try {
@@ -398,10 +400,13 @@ export async function dropConnection(pairing?: number): Promise<boolean> {
       await applyStashGate(true);
       try {
         await clearConnection();
-      } finally {
-        // Even a failed delete leaves the pairing unusable, so what it left
-        // behind must not stay armed or on offer.
+        // Only once storage stops naming the pairing: a failed delete leaves it
+        // stored, and the ledger may hold its only live refresh token.
         processLedger.forget();
+      } finally {
+        // The pairing is going, whether the user tapped Disconnect or a renewal
+        // ended it, so even a failed delete must not leave what it held armed or
+        // on offer.
         await clearPairingArtifacts();
       }
       return true;

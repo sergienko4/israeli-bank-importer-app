@@ -323,14 +323,23 @@ describe('adoptConnection and dropConnection', () => {
   });
 
   it('still clears up when the stored pairing cannot be removed', async () => {
-    processLedger.record(CONNECTION, ROTATED);
     mockedClear.mockRejectedValue(new Error('Keychain unavailable.'));
     await expect(dropConnection()).rejects.toThrow('Keychain unavailable.');
-    expect(processLedger.current(CONNECTION)).toEqual(CONNECTION);
     expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
     expect(mockedCloseWindow).toHaveBeenCalledTimes(1);
     expect(mockedClearChannel).toHaveBeenCalledTimes(1);
     expect(mockedGate.mock.calls).toEqual([[true], [true]]);
+  });
+
+  it('renews from the rotated pair after a failed removal, never the spent token', async () => {
+    // The rotation could not be saved, so only the ledger knows refresh-2 is live;
+    // storage still names the pairing once its removal fails too.
+    mockedSave.mockRejectedValueOnce(new Error('Keychain unavailable.'));
+    await refreshConnection();
+    mockedClear.mockRejectedValue(new Error('Keychain unavailable.'));
+    await expect(dropConnection()).rejects.toThrow('Keychain unavailable.');
+    await refreshConnection();
+    expect(mockedRefresh.mock.calls.map(([, token]) => token)).toEqual(['refresh-1', 'refresh-2']);
   });
 
   it('mints a connection id for a legacy pairing and keeps an existing one', () => {
@@ -400,8 +409,11 @@ describe('dropConnection after a renewal ended', () => {
     refuse(new SessionEndedError());
     const outcome = ended(await renewal);
     await signIn;
+    // Storage still names the sign-in, so the drop must keep its renewals too.
+    processLedger.record(SIGNED_IN, ROTATED);
     await expect(dropConnection(outcome.pairing)).resolves.toBe(false);
     expect(mockedClear).not.toHaveBeenCalled();
+    expect(processLedger.current(SIGNED_IN)).toEqual(ROTATED);
   });
 
   it.each([

@@ -261,6 +261,11 @@ function main() {
   const value = (name) => {
     const index = args.indexOf(name);
     if (index < 0) return undefined;
+    if (args.lastIndexOf(name) !== index) {
+      console.error(`${name} must be given once`);
+      process.exitCode = 2;
+      return null;
+    }
     const next = args[index + 1];
     if (next === undefined || next.startsWith('--')) {
       console.error(`${name} needs a value`);

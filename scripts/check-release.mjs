@@ -697,16 +697,24 @@ function checkApkIdentity(workflows) {
   );
   check(
     rule,
-    verifyStep?.['continue-on-error'] !== true && verifyStep?.if === undefined,
+    verifyStep?.['continue-on-error'] === undefined && verifyStep?.if === undefined,
     `${STANDARD_WORKFLOW} verifier must not be skipped or allowed to fail`,
   );
   const standardVerifyLines = logicalShellLines(verifyStep?.run ?? '');
+  const expectedStandardVerify = [
+    'APK="$RUNNER_TEMP/release-apk/israeli-bank-importer.apk"',
+    'METADATA="$RUNNER_TEMP/release-apk/eas-build.json"',
+    'APP_VERSION="${RELEASE_TAG#israeli-bank-importer-app-v}"',
+    'if [ -f security/apk-signer.sha256 ]; then',
+    'node scripts/verify-standard-apk.mjs --apk "$APK" --metadata "$METADATA" --expected-version-name "$APP_VERSION" --expected-signer-sha256 "$(cat security/apk-signer.sha256)"',
+    'else',
+    'node scripts/verify-standard-apk.mjs --apk "$APK" --metadata "$METADATA" --expected-version-name "$APP_VERSION" --anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"',
+    'fi',
+  ];
   check(
     rule,
-    standardVerifyLines.some((line) =>
-      line.includes('--anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"'),
-    ) && !standardVerifyLines.some((line) => line.includes('--anchor "$APK"')),
-    `${STANDARD_WORKFLOW} verifier should anchor on the previous release, not the APK under test`,
+    JSON.stringify(standardVerifyLines) === JSON.stringify(expectedStandardVerify),
+    `${STANDARD_WORKFLOW} verifier should run the pinned command with the previous release anchor`,
   );
   const stageStep = steps.find((step) => step.name === 'Stage the APK and EAS metadata');
   check(
@@ -727,10 +735,23 @@ function checkApkIdentity(workflows) {
         anchorStep.run.includes('security/apk-signer.sha256')),
     `${STANDARD_WORKFLOW} should resolve a previous-release or committed signer anchor`,
   );
+  const expectedAnchor = [
+    'mkdir -p "$RUNNER_TEMP/anchor"',
+    'if [ -f security/apk-signer.sha256 ]; then',
+    'exit 0',
+    'fi',
+    `PREVIOUS_TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' | grep -Fvx "$RELEASE_TAG" | head -1)`,
+    'if [ -z "$PREVIOUS_TAG" ]; then',
+    'echo "::error::No previous release APK and no security/apk-signer.sha256; add the committed signer digest (owner Q9)."',
+    'exit 1',
+    'fi',
+    'gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/anchor"',
+  ];
   check(
     rule,
-    typeof anchorStep?.run === 'string' && anchorStep.run.includes('grep -Fvx "$RELEASE_TAG"'),
-    `${STANDARD_WORKFLOW} anchor lookup should exclude the current tag`,
+    typeof anchorStep?.run === 'string' &&
+      JSON.stringify(logicalShellLines(anchorStep.run)) === JSON.stringify(expectedAnchor),
+    `${STANDARD_WORKFLOW} anchor lookup should run the pinned command and exclude the current tag`,
   );
   const smsJobs = new Map(jobsOf(workflows.get(SMS_WORKFLOW)?.doc));
   const publishSteps = Array.isArray(smsJobs.get('publish')?.steps)
@@ -757,19 +778,18 @@ function checkApkIdentity(workflows) {
   );
   check(
     rule,
-    smsVerify?.['continue-on-error'] !== true && smsVerify?.if === undefined,
+    smsVerify?.['continue-on-error'] === undefined && smsVerify?.if === undefined,
     `${SMS_WORKFLOW} verifier must not be skipped or allowed to fail`,
   );
   const smsVerifyLines = logicalShellLines(smsVerify?.run ?? '');
+  const expectedSmsVerify = [
+    'APP_VERSION="${RELEASE_TAG#israeli-bank-importer-app-v}"',
+    'node scripts/verify-standard-apk.mjs --apk "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk" --anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk" --expected-version-name "$APP_VERSION"',
+  ];
   check(
     rule,
-    smsVerifyLines.some((line) =>
-      line.includes('--anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"'),
-    ) &&
-      !smsVerifyLines.some((line) =>
-        line.includes('--anchor "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk"'),
-      ),
-    `${SMS_WORKFLOW} verifier should anchor on the standard APK, not the SMS APK under test`,
+    JSON.stringify(smsVerifyLines) === JSON.stringify(expectedSmsVerify),
+    `${SMS_WORKFLOW} verifier should run the pinned command with the standard APK anchor`,
   );
   const digestIndex = publishSteps.findIndex(
     (step) =>
@@ -792,7 +812,7 @@ function checkApkIdentity(workflows) {
   ];
   check(
     rule,
-    publishSteps[digestIndex]?.['continue-on-error'] !== true &&
+    publishSteps[digestIndex]?.['continue-on-error'] === undefined &&
       publishSteps[digestIndex]?.if === undefined,
     `${SMS_WORKFLOW} digest comparison must not be skipped or allowed to fail`,
   );
@@ -802,6 +822,39 @@ function checkApkIdentity(workflows) {
       JSON.stringify(logicalShellLines(publishSteps[digestIndex].run)) ===
         JSON.stringify(expectedDigest),
     `${SMS_WORKFLOW} should pin the digest comparison and fail on a mismatch`,
+  );
+  const smsUpload = publishSteps[smsUploadIndex];
+  check(
+    rule,
+    smsUpload?.if === undefined && smsUpload?.['continue-on-error'] === undefined,
+    `${SMS_WORKFLOW} upload must not be conditional or allowed to fail`,
+  );
+  check(
+    rule,
+    smsJobs.get('publish')?.if === "needs.build-apk-sms.outputs.run == 'true'",
+    `${SMS_WORKFLOW} publish job should run only for a built SMS APK`,
+  );
+  const standardJobs = new Map(jobsOf(workflows.get(STANDARD_WORKFLOW)?.doc));
+  const standardPublish = standardJobs.get('publish-apk');
+  const standardPublishSteps = Array.isArray(standardPublish?.steps) ? standardPublish.steps : [];
+  const withdraw = standardPublishSteps.find(
+    (step) => step.name === 'Preserve and withdraw the SMS APK',
+  );
+  const attach = standardPublishSteps.find(
+    (step) => step.name === 'Attach APK to the GitHub Release',
+  );
+  check(
+    rule,
+    withdraw?.if === undefined &&
+      withdraw?.['continue-on-error'] === undefined &&
+      attach?.if === undefined &&
+      attach?.['continue-on-error'] === undefined,
+    `${STANDARD_WORKFLOW} withdraw and upload must not be conditional or allowed to fail`,
+  );
+  check(
+    rule,
+    standardPublish?.if === "needs.build-apk.outputs.run == 'true'",
+    `${STANDARD_WORKFLOW} publish job should run only for a built APK`,
   );
 }
 
@@ -2278,24 +2331,27 @@ function secretReadsIn(doc) {
 function checkPrivilegedJobs(workflows) {
   const rule = 'secret boundary';
   const easPattern =
-    /(?<![\w.-])(?:eas(?!\.json)(?:-cli)?|\$\{?EAS_BIN\}?)(?![\w-])|expo\/expo-github-action|scripts\/find-matching-update\.mjs|command\s+-v\s+eas/u;
+    /(?<![\w.-])(?:eas(?!\.json)(?:-cli)?|\$\{?EAS_BIN\}?)(?![\w-])|scripts\/find-matching-update\.mjs|command\s+-v\s+eas/u;
+  const easAction = /expo\/expo-github-action/u;
   const stepsOfJob = (job) => (Array.isArray(job?.steps) ? job.steps : []);
-  const localActionText = (uses) => {
-    if (typeof uses !== 'string' || !uses.startsWith('./.github/actions/')) return '';
+  const localAction = (uses) => {
+    if (typeof uses !== 'string' || !uses.startsWith('./.github/actions/')) {
+      return { body: '', uses: '' };
+    }
     const name = uses.slice('./.github/actions/'.length);
     const source =
       readText(`${ACTIONS}/${name}/action.yml`) ?? readText(`${ACTIONS}/${name}/action.yaml`);
-    if (source === undefined) return '';
+    if (source === undefined) return { body: '', uses: '' };
     try {
-      return (parse(source)?.runs?.steps ?? [])
-        .map(
-          (step) =>
-            `${String(step.uses ?? '')}\n${String(step.run ?? '')}\n` +
-            JSON.stringify(step.env ?? {}),
-        )
-        .join('\n');
+      const steps = parse(source)?.runs?.steps ?? [];
+      return {
+        body: steps
+          .map((step) => `${String(step.run ?? '')}\n${JSON.stringify(step.env ?? {})}`)
+          .join('\n'),
+        uses: steps.map((step) => String(step.uses ?? '')).join('\n'),
+      };
     } catch {
-      return '';
+      return { body: '', uses: '' };
     }
   };
   const workflowWrite = (doc) =>
@@ -2316,18 +2372,18 @@ function checkPrivilegedJobs(workflows) {
       if (!isPrivileged(job, entry.doc)) {
         continue;
       }
-      const text = `${JSON.stringify(job.env ?? {})}\n${JSON.stringify(entry.doc.env ?? {})}\n${stepsOfJob(
-        job,
-      )
-        .map(
-          (step) =>
-            `${String(step.uses ?? '')}\n${String(step.run ?? '')}\n` +
-            `${JSON.stringify(step.env ?? {})}\n${localActionText(step.uses)}`,
-        )
-        .join('\n')}`;
+      const steps = stepsOfJob(job);
+      const actions = steps.map((step) => localAction(step.uses));
+      const text = `${JSON.stringify(job.env ?? {})}\n${JSON.stringify(entry.doc.env ?? {})}\n${steps
+        .map((step) => `${String(step.run ?? '')}\n${JSON.stringify(step.env ?? {})}`)
+        .join('\n')}\n${actions.map((action) => action.body).join('\n')}`;
+      const usesText = steps
+        .map((step, index) => `${String(step.uses ?? '')}\n${actions[index].uses}`)
+        .join('\n')
+        .toLowerCase();
       check(
         rule,
-        !easPattern.test(text),
+        !easPattern.test(text) && !easAction.test(usesText),
         `${name} job ${jobId} is privileged and must not run the EAS CLI`,
       );
     }
@@ -2593,6 +2649,11 @@ function checkSecretBoundary(workflows) {
       lookup?.env?.BUILD_SHA === '${{ needs.verify.outputs.sha }}' &&
       lookup?.env?.RUNTIME === '${{ needs.build-apk-sms.outputs.runtime }}',
     `${SMS_WORKFLOW} verify-update should set EAS_BIN, the release tag, commit and runtime`,
+  );
+  check(
+    rule,
+    lookup?.['continue-on-error'] === undefined,
+    `${SMS_WORKFLOW} update lookup must not be allowed to fail`,
   );
 }
 
@@ -3323,6 +3384,169 @@ const FIXTURES = [
     },
   },
   {
+    name: 'digest step skipped with if false',
+    rule: 'apk-identity',
+    message: /digest comparison must not be skipped/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Check the SMS APK matches the built digest\n',
+        '      - name: Check the SMS APK matches the built digest\n        if: false\n',
+      );
+    },
+  },
+  {
+    name: 'standard verifier skipped with if false',
+    rule: 'apk-identity',
+    message: /verifier must not be skipped or allowed to fail/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '      - name: Verify the standard APK identity\n',
+        '      - name: Verify the standard APK identity\n        if: false\n',
+      );
+    },
+  },
+  {
+    name: 'digest step uses an expression to fail open',
+    rule: 'apk-identity',
+    message: /digest comparison must not be skipped/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Check the SMS APK matches the built digest\n',
+        '      - name: Check the SMS APK matches the built digest\n        continue-on-error: ${{ true }}\n',
+      );
+    },
+  },
+  {
+    name: 'SMS verifier ignores failure with || true',
+    rule: 'apk-identity',
+    message: /pinned command with the standard APK anchor/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        'node scripts/verify-standard-apk.mjs',
+        'node scripts/verify-standard-apk.mjs || true',
+      );
+    },
+  },
+  {
+    name: 'SMS verifier repeats the anchor',
+    rule: 'apk-identity',
+    message: /pinned command with the standard APK anchor/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '--anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"',
+        '--anchor "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk" --anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk"',
+      );
+    },
+  },
+  {
+    name: 'anchor exclusion only in a comment',
+    rule: 'apk-identity',
+    message: /pinned command and exclude the current tag/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '| grep -Fvx "$RELEASE_TAG" | head -1)',
+        '| # grep -Fvx "$RELEASE_TAG"\n          head -1)',
+      );
+    },
+  },
+  {
+    name: 'SMS upload always runs',
+    rule: 'apk-identity',
+    message: /upload must not be conditional/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Attach the SMS APK to the GitHub Release\n',
+        '      - name: Attach the SMS APK to the GitHub Release\n        if: always()\n',
+      );
+    },
+  },
+  {
+    name: 'standard withdraw always runs',
+    rule: 'apk-identity',
+    message: /withdraw and upload must not be conditional/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '      - name: Preserve and withdraw the SMS APK\n',
+        '      - name: Preserve and withdraw the SMS APK\n        if: always()\n',
+      );
+    },
+  },
+  {
+    name: 'SMS publish job always runs',
+    rule: 'apk-identity',
+    message: /publish job should run only/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        "    if: needs.build-apk-sms.outputs.run == 'true'\n",
+        '    if: always()\n',
+      );
+    },
+  },
+  {
+    name: 'update lookup allowed to fail',
+    rule: 'secret boundary',
+    message: /update lookup must not be allowed to fail/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Check the matching update serves production-sms\n',
+        '      - name: Check the matching update serves production-sms\n        continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'case-variant EAS action in a privileged job',
+    rule: 'secret boundary',
+    message: /privileged and must not run the EAS CLI/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Verify the SMS APK identity\n',
+        '      - uses: Expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015\n      - name: Verify the SMS APK identity\n',
+      );
+    },
+  },
+  {
+    name: 'case-variant EAS action in a composite used by the signer',
+    rule: 'secret boundary',
+    message: /privileged and must not run the EAS CLI/u,
+    mutate(workflows, actions, sources) {
+      const path = `${ACTIONS}/setup-node/action.yml`;
+      const source = readText(path);
+      if (source === undefined) {
+        throw new Error(`fixture is missing ${path}`);
+      }
+      const mutated = source.replace(
+        '    - name: Install dependencies',
+        '    - uses: Expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015\n      with:\n        eas-version: latest\n\n    - name: Install dependencies',
+      );
+      if (mutated === source) {
+        throw new Error(`fixture did not find the install step in ${path}`);
+      }
+      sources.set(path, mutated);
+    },
+  },
+  {
     name: 'digest step allowed to fail',
     rule: 'apk-identity',
     message: /digest comparison must not be skipped/u,
@@ -3364,7 +3588,7 @@ const FIXTURES = [
   {
     name: 'SMS verifier anchors on itself',
     rule: 'apk-identity',
-    message: /anchor on the standard APK, not the SMS APK under test/u,
+    message: /pinned command with the standard APK anchor/u,
     mutate(workflows) {
       replaceInWorkflow(
         workflows,
@@ -3390,7 +3614,7 @@ const FIXTURES = [
   {
     name: 'standard verifier anchors on itself',
     rule: 'apk-identity',
-    message: /not the APK under test/u,
+    message: /pinned command with the previous release anchor/u,
     mutate(workflows) {
       replaceInWorkflow(
         workflows,
@@ -3403,7 +3627,7 @@ const FIXTURES = [
   {
     name: 'standard anchor can pick the current tag',
     rule: 'apk-identity',
-    message: /exclude the current tag/u,
+    message: /pinned command and exclude the current tag/u,
     mutate(workflows) {
       replaceInWorkflow(
         workflows,
@@ -3738,7 +3962,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 73;
+const MIN_FIXTURES = 85;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

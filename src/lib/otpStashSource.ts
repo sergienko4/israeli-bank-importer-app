@@ -23,7 +23,7 @@ export interface StashBinding {
   consumeStashedMessage: (id: string) => Promise<void>;
   /** Records that one message was already sent against one request. */
   markStashAttempt: (id: string, requestId: string) => Promise<void>;
-  /** Forgets every held message. */
+  /** Forgets every held message, resolving only once that is on disk. */
   clearStash: () => Promise<void>;
   /** Mirrors the user's auto-read preference where the receiver can read it. */
   setStashEnabled: (enabled: boolean) => void;
@@ -36,7 +36,10 @@ export type StashPorts = Pick<StashDrainPorts, 'list' | 'consume' | 'markAttempt
 export interface StashAccess extends StashPorts {
   /** Allows or forbids holding messages. Forbidding also empties the stash. */
   readonly setEnabled: (enabled: boolean) => void;
-  /** Empties the stash without changing whether holding is allowed. */
+  /**
+   * Empties the stash without changing whether holding is allowed. Resolves
+   * only once the emptied stash is on disk.
+   */
   readonly clear: () => Promise<void>;
 }
 

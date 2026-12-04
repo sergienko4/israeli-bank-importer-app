@@ -163,10 +163,10 @@ export function keepStashGateClosed<T>(work: () => Promise<T>): Promise<T> {
  * a pairing stored before connection ids existed is given one, since nothing
  * can attribute the messages held before it to the new id.
  *
- * @returns Whether the stash confirmed it is empty. A pairing change has
- *   nowhere to report a failure to, and the entries expire on their own; a
- *   caller about to attribute what is held to a pairing must not go on without
- *   it.
+ * @returns Whether the stash confirmed it is empty on disk, where a restart
+ *   cannot bring the messages back. A pairing change has nowhere to report a
+ *   failure to, and the entries expire on their own; a caller about to
+ *   attribute what is held to a pairing must not go on without it.
  */
 export async function forgetHeldMessages(): Promise<boolean> {
   try {

@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -33,6 +34,12 @@ private class FreezablePrefs : SharedPreferences {
   private val freezeNext = AtomicBoolean(false)
   val frozen = CountDownLatch(1)
   val thaw = CountDownLatch(1)
+
+  /**
+   * Makes every later commit report that the disk refused it. As on Android,
+   * the edit still changes what is read; only the disk misses it.
+   */
+  @Volatile var refuseCommits = false
 
   /** Makes the next thread that writes the entries stop just before the write lands. */
   fun freezeNextEntriesWrite() = freezeNext.set(true)
@@ -101,7 +108,7 @@ private class FreezablePrefs : SharedPreferences {
 
     override fun commit(): Boolean {
       apply()
-      return true
+      return !refuseCommits
     }
 
     override fun putStringSet(key: String, set: MutableSet<String>?): SharedPreferences.Editor =
@@ -193,6 +200,18 @@ class SmsStashConcurrencyTest {
     raceInsideTheWrite(prefs, frozen = ::holdNew, competing = { SmsStash.clear(context) })
 
     assertFalse("the cleared code came back", heldBodies().contains(OLD_CODE))
+  }
+
+  @Test
+  fun `a clear the disk refused is reported rather than taken as done`() {
+    // A pairing is given its first id only once the stash is confirmed empty,
+    // and a stored id skips the clear on every later start. A clear that never
+    // reached the disk would bring the cleared messages back after a restart.
+    SmsStash.setEnabled(context, true)
+    holdOld()
+    prefs.refuseCommits = true
+
+    assertThrows(IllegalStateException::class.java) { SmsStash.clear(context) }
   }
 
   @Test

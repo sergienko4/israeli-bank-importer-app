@@ -125,6 +125,7 @@ function ledgerPorts() {
       return Promise.resolve();
     },
     isSpent: () => Promise.resolve(false),
+    spentAmong: () => Promise.resolve(new Set<string>()),
     markSpent: () => Promise.resolve(),
   };
 }

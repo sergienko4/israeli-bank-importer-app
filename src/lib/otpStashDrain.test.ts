@@ -77,6 +77,7 @@ function ports(overrides: Partial<StashDrainPorts> = {}) {
     claim: () => Promise.resolve(true),
     release: () => Promise.resolve(),
     isSpent: () => Promise.resolve(false),
+    spentAmong: () => Promise.resolve(new Set<string>()),
     markSpent: () => Promise.resolve(),
     now: () => NOW,
     stillOwned: () => true,

@@ -67,6 +67,19 @@ export interface StashDrainPorts extends BackgroundSubmitPorts {
   readonly stillOwned: () => boolean;
   /** How long is left before the lock behind this run is released. */
   readonly remainingMs: () => number;
+  /**
+   * Reads which held codes are already spent, once for the whole batch; null
+   * when the record cannot be read.
+   */
+  readonly spentAmong: (batch: SpentBatch) => Promise<ReadonlySet<string> | null>;
+}
+
+/** Held codes to check against the spent record, for one pairing. */
+export interface SpentBatch {
+  /** The pairing the codes belong to. */
+  readonly connectionId: string;
+  /** The distinct codes read from the held messages. */
+  readonly codes: readonly string[];
 }
 
 /**
@@ -140,6 +153,9 @@ export async function drainStash(ports: StashDrainPorts): Promise<StashDrainOutc
  * already records as spent is not a candidate, so counting it would block the
  * one code that may still answer the request.
  *
+ * A record that cannot be read offers nothing: ruling out a code it knows
+ * nothing about could leave a different code looking like the only answer.
+ *
  * @param ports - The injected outside world.
  * @param connectionId - The pairing the codes belong to.
  * @param live - The live held messages.
@@ -150,8 +166,6 @@ async function withoutSpent(
   connectionId: string,
   live: readonly StashedMessage[],
 ): Promise<StashedMessage[]> {
-  const isSpent = ports.isSpent;
-  if (isSpent === undefined) return [];
   const codes = [
     ...new Set(
       live
@@ -159,19 +173,16 @@ async function withoutSpent(
         .filter((code): code is string => code !== null),
     ),
   ];
-  const verdicts = new Map<string, boolean>();
-  await Promise.all(
-    codes.map(async (code) => {
-      try {
-        verdicts.set(code, await isSpent({ connectionId, code }));
-      } catch {
-        verdicts.set(code, true);
-      }
-    }),
-  );
+  let spent: ReadonlySet<string> | null;
+  try {
+    spent = await ports.spentAmong({ connectionId, codes });
+  } catch {
+    spent = null;
+  }
+  if (spent === null) return [];
   return live.filter((entry) => {
     const code = extractOtpCode(entry.body);
-    return code !== null && verdicts.get(code) === false;
+    return code !== null && !spent.has(code);
   });
 }
 

@@ -166,6 +166,7 @@ export const drainHeldMessages: (budget: RemainingBudget) => Promise<StashRunOut
           claim: deviceSendLedger.claim,
           release: deviceSendLedger.release,
           isSpent: deviceSendLedger.isSpent,
+          spentAmong: deviceSendLedger.spentAmong,
           markSpent: deviceSendLedger.markSpent,
           now: Date.now,
           list: stash.list,

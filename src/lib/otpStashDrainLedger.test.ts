@@ -76,6 +76,7 @@ function ports(overrides: Partial<StashDrainPorts> = {}) {
     claim: () => Promise.resolve(true),
     release: () => Promise.resolve(),
     isSpent: () => Promise.resolve(false),
+    spentAmong: () => Promise.resolve(new Set<string>()),
     markSpent: () => Promise.resolve(),
     now: () => NOW,
     stillOwned: () => true,
@@ -122,11 +123,9 @@ describe('drainStash and the send ledger', () => {
   });
 
   it('ignores a spent copy when a different fresh code can answer', async () => {
-    const isSpent = jest
-      .fn()
-      .mockImplementation(({ code }: { code: string }) => Promise.resolve(code === '481920'));
+    const spentAmong = jest.fn().mockResolvedValue(new Set(['481920']));
     const { ports: p, submitted } = ports({
-      isSpent,
+      spentAmong,
       list: () =>
         Promise.resolve([
           held({ id: 'spent', body: 'Your code is 481920' }),
@@ -136,16 +135,32 @@ describe('drainStash and the send ledger', () => {
 
     await expect(drainStash(p)).resolves.toBe('submitted');
     expect(submitted).toEqual([{ id: 'req-1', code: '654321' }]);
-    expect(isSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
-    expect(isSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '654321' });
+    expect(spentAmong).toHaveBeenCalledWith({
+      connectionId: 'pair-1',
+      codes: ['481920', '654321'],
+    });
+  });
+
+  it.each([
+    ['cannot be read', () => Promise.resolve(null)],
+    ['read fails', () => Promise.reject(new Error('Keychain unavailable.'))],
+  ])('offers nothing when the spent record %s', async (_label, spentAmong) => {
+    // One held code, and a per-code check that would call it fresh: reading
+    // the failure as "none spent", or falling back to that check, would send
+    // it. Ruling out only what could be checked might also leave a different
+    // code looking like the one answer, when that code is itself spent.
+    const { ports: p, submitted } = ports({ spentAmong, isSpent: () => Promise.resolve(false) });
+
+    await expect(drainStash(p)).resolves.toBe('ambiguous');
+    expect(submitted).toEqual([]);
   });
 
   it('refuses a code already spent on a later request', async () => {
-    const isSpent = jest.fn().mockResolvedValue(true);
-    const { ports: p, submitted } = ports({ isSpent });
+    const spentAmong = jest.fn().mockResolvedValue(new Set(['481920']));
+    const { ports: p, submitted } = ports({ spentAmong });
 
     await expect(drainStash(p)).resolves.toBe('ambiguous');
-    expect(isSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
+    expect(spentAmong).toHaveBeenCalledWith({ connectionId: 'pair-1', codes: ['481920'] });
     expect(submitted).toEqual([]);
   });
 

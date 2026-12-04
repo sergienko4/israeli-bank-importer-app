@@ -2,9 +2,9 @@
  * End-to-end evidence that one request gets one automatic send.
  *
  * The unit tests use a fake claim, which cannot prove the real ledger and the
- * real gate compose the way the plan requires. These run the persisted ledger,
- * the gate's lane, and both automatic paths together, so a regression in any
- * one of them shows up as a second POST.
+ * real gate compose the way the one-send rule requires. These run the persisted
+ * ledger, the gate's lane, and both automatic paths together, so a regression
+ * in any one of them shows up as a second POST.
  */
 import { submitOtpUnattended } from '../api/importerClient';
 import { currentPairing } from '../auth/pairingGeneration';
@@ -125,6 +125,7 @@ function held(code: string): StashedMessage {
 function drainPorts(ledger: SendLedger, message: StashedMessage): StashDrainPorts {
   return {
     ...ports(ledger),
+    spentAmong: ledger.spentAmong,
     list: () => Promise.resolve([message]),
     consume: () => Promise.resolve(),
     markAttempt: () => Promise.resolve(),

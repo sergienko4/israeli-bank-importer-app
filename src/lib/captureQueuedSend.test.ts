@@ -85,6 +85,7 @@ function serialDrain(): ReturnType<typeof createSerialDrain> {
         return Promise.resolve();
       },
       isSpent: () => Promise.resolve(false),
+      spentAmong: () => Promise.resolve(new Set<string>()),
       markSpent: () => Promise.resolve(),
       now: Date.now,
       list: () => Promise.resolve([...held]),

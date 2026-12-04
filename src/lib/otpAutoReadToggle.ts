@@ -94,8 +94,11 @@ export interface AutoReadStatePorts {
   readonly granted: () => Promise<boolean | null>;
   /** Writes the setting to the device's secure store. */
   readonly persist: (enabled: boolean) => Promise<void>;
-  /** Pushes the stored preferences down to the native capture flag. */
-  readonly applyGate: () => Promise<{ readonly pushed: boolean }>;
+  /**
+   * Pushes the stored preferences down to the native capture flag; forced
+   * closed after a repair, so a newer sync cannot overtake the close.
+   */
+  readonly applyGate: (forcedOff: boolean) => Promise<{ readonly pushed: boolean }>;
 }
 
 /**
@@ -110,8 +113,9 @@ export interface AutoReadStatePorts {
  * who has been told codes are handled for them.
  *
  * So this is the one place both are put right. Order matters on the way down:
- * the gate reads the preferences and never the permission, so the repair has to
- * be stored before it is pushed, or pushing it would switch capture back on.
+ * a gate sync reads the preferences and never the permission, so the repair has
+ * to be stored before the close, or a later sync would switch capture back on.
+ * The close itself is forced, so a newer sync cannot overtake it.
  *
  * @param ports - The injected store, permission check and gate.
  * @returns True only when the setting and the permission agree and the device
@@ -129,7 +133,7 @@ export async function resolveAutoRead(ports: AutoReadStatePorts): Promise<boolea
     // The gate reports rather than throws, so asking it whether the write landed
     // is the only way to tell a flag the receiver will read from one that was
     // never written.
-    if (!(await ports.applyGate()).pushed) return false;
+    if (!(await ports.applyGate(!granted)).pushed) return false;
     return granted;
   } catch {
     // Nothing was reconciled, so nothing can be claimed. Showing on here would

@@ -27,6 +27,7 @@ jest.mock('../api/appTokens', () => ({
   refreshTokens: jest.fn(),
 }));
 jest.mock('../lib/biometrics', () => ({ authenticateBiometric: jest.fn() }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'generated-id' }));
 jest.mock('../lib/otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
 jest.mock('./connectionStore', () => ({
   clearConnection: jest.fn(),
@@ -155,6 +156,7 @@ describe('pairing changes on the screen (property)', () => {
           mockedForgetHeld.mockImplementation(() =>
             later(() => {
               held = [];
+              return true;
             }),
           );
           mockedRefresh.mockImplementation((_baseUrl, token) =>

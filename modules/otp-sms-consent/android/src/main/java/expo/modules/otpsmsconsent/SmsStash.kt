@@ -170,13 +170,21 @@ internal object SmsStash {
   }
 
   /**
-   * Forgets everything held. Safe to call when nothing is.
+   * Forgets everything held, and returns only once that is on disk. Safe to
+   * call when nothing is.
+   *
+   * The write is committed rather than applied. A caller may go on to treat the
+   * stash as empty for good, as giving a pairing its first id does, and an
+   * applied write that has not landed when the process dies brings every
+   * cleared message back on the next start.
    *
    * @param context used to reach the app's private preferences.
+   * @throws IllegalStateException when the emptied stash could not be written.
    */
   @Synchronized
   fun clear(context: Context) {
-    prefs(context).edit().remove(KEY_ENTRIES).apply()
+    val written = prefs(context).edit().remove(KEY_ENTRIES).commit()
+    check(written) { "The held messages could not be cleared." }
   }
 
   private fun identify(sender: String, timestampMillis: Long, body: String): String {

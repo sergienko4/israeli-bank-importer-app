@@ -20,6 +20,8 @@ const CONNECTION_KEY = 'importer.connection.v2';
 
 /** A saved importer connection. */
 export interface Connection {
+  /** A random id for this pairing; absent on entries written before it existed. */
+  connectionId?: string;
   baseUrl: string;
   accessToken: string;
   refreshToken: string;
@@ -41,6 +43,7 @@ export async function saveConnection(connection: Connection): Promise<void> {
  */
 function isComplete(parsed: Partial<Connection>): parsed is Connection {
   return (
+    (parsed.connectionId === undefined || typeof parsed.connectionId === 'string') &&
     typeof parsed.baseUrl === 'string' &&
     typeof parsed.accessToken === 'string' &&
     typeof parsed.refreshToken === 'string' &&
@@ -54,13 +57,17 @@ export type StoredConnection =
 
 /**
  * Parses a stored entry.
+ *
+ * An empty connection id names no pairing, so it reads as an entry written
+ * before ids existed; every loader then mints one the same way.
  * @param raw - The entry as stored.
  * @returns The connection, or null when the entry is corrupt or partial.
  */
 function parseEntry(raw: string): Connection | null {
   try {
     const parsed = JSON.parse(raw) as Partial<Connection>;
-    return isComplete(parsed) ? parsed : null;
+    if (!isComplete(parsed)) return null;
+    return parsed.connectionId === '' ? { ...parsed, connectionId: undefined } : parsed;
   } catch {
     return null;
   }

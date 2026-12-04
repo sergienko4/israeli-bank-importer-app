@@ -17,9 +17,20 @@ import type { PendingOtpRequest } from '../api/otp';
  */
 
 /**
- * The longest a window may stay open, however distant a deadline the importer
- * reports. A misconfigured or hostile deadline should not be able to leave the
- * app reading messages for hours.
+ * The longest a request may stay answerable from a message, counted from when
+ * the importer raised it.
+ *
+ * A misconfigured or hostile deadline should not be able to leave the app
+ * reading messages for hours, and the cap must not slide with the clock: a
+ * request that stays pending keeps the same opening time, so ten minutes after
+ * it was raised the app stops choosing it for an automatic answer and the user
+ * types the code instead. That is also what lets the automatic-send claim be
+ * bounded by the same window without reopening after the claim expires. An
+ * opening time in the future is rejected rather than trusted, so the importer's
+ * clock cannot stretch the window past the device's own ten-minute bound.
+ *
+ * The cap bounds which request a code is matched to, not when a request already
+ * matched is sent.
  */
 export const MAX_EXPECTATION_MS = 10 * 60 * 1000;
 
@@ -34,17 +45,29 @@ export interface OtpExpectation {
 /**
  * Opens a window for one pending request.
  *
+ * The window closes ten minutes after the request was raised, or at the
+ * importer's deadline when that is sooner. It deliberately does not start again
+ * on a later poll: the same pending request must not be answerable twice just
+ * because ten minutes passed. A request whose opening time is in the future, or
+ * whose times are not finite, yields a dead window rather than a sliding one.
+ *
  * @param pending - The request awaiting a code.
  * @param now - Current time in epoch milliseconds.
- * @returns The window, expiring at the request's deadline or the cap.
+ * @returns The window, expiring at the request's deadline or the cap, or a
+ *   `NaN` expiry when the request has no usable opening time.
  */
 export function openExpectation(pending: PendingOtpRequest, now: number): OtpExpectation {
+  const usable =
+    Number.isFinite(pending.createdAt) &&
+    Number.isFinite(pending.deadline) &&
+    pending.createdAt <= now;
   return {
     requestId: pending.id,
-    expiresAt: Math.min(pending.deadline, now + MAX_EXPECTATION_MS),
+    expiresAt: usable
+      ? Math.min(pending.deadline, pending.createdAt + MAX_EXPECTATION_MS)
+      : Number.NaN,
   };
 }
-
 /**
  * Whether messages may be examined right now.
  *
@@ -60,7 +83,15 @@ export function isExpectationLive(expectation: OtpExpectation | null, now: numbe
  * Chooses which pending request to expect a code for.
  *
  * Picks the soonest deadline rather than the newest request: that is the one
- * about to be lost, and a code arriving now is most likely answering it.
+ * about to be lost, and a code arriving now is most likely answering it. A
+ * request whose ten-minute window has already closed is not a candidate, even
+ * if the importer still lists it: the window may already have answered it, and
+ * answering it again could be a second automatic send.
+ *
+ * A request whose opening time is in the future is ignored rather than
+ * clamped: the importer's clock is not this device's, and trusting a future
+ * opening would let the window outlive the device's own ten-minute bound.
+ * The same clock skew fails closed, costing a code the user can type.
  *
  * @param pending - Requests the importer reports as awaiting a code.
  * @param now - Current time in epoch milliseconds.
@@ -70,7 +101,14 @@ export function pickExpectation(
   pending: readonly PendingOtpRequest[],
   now: number,
 ): OtpExpectation | null {
-  const live = pending.filter((request) => request.deadline > now);
+  const live = pending.filter(
+    (request) =>
+      Number.isFinite(request.deadline) &&
+      Number.isFinite(request.createdAt) &&
+      request.createdAt <= now &&
+      request.deadline > now &&
+      request.createdAt + MAX_EXPECTATION_MS > now,
+  );
   const soonest = live.reduce<PendingOtpRequest | null>(
     (best, request) => (best === null || request.deadline < best.deadline ? request : best),
     null,

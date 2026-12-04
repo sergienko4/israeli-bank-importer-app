@@ -8,6 +8,8 @@
  * reported as ended rather than retried, because a client that keeps knocking
  * defeats the point of revoking a device.
  */
+import { randomUUID } from 'expo-crypto';
+
 import { refreshTokens, SESSION_ENDED, SessionEndedError } from '../api/appTokens';
 import { NO_RESPONSE } from '../api/timedFetch';
 import { authenticateBiometric } from '../lib/biometrics';
@@ -15,11 +17,13 @@ import { forgetHeldMessages } from '../lib/otpStashGate';
 import {
   adoptConnection,
   dropConnection,
+  ensureConnectionId,
   isExpiring,
   NO_LONGER_PAIRED,
   REFRESH_MARGIN_MS,
   refreshConnection,
   type RefreshOutcome,
+  restoreConnection,
   STORAGE_DAMAGED,
   STORAGE_UNREADABLE,
   toSession,
@@ -39,6 +43,7 @@ jest.mock('../api/appTokens', () => ({
   refreshTokens: jest.fn(),
 }));
 jest.mock('../lib/biometrics', () => ({ authenticateBiometric: jest.fn() }));
+jest.mock('expo-crypto', () => ({ randomUUID: jest.fn(() => 'generated-id') }));
 jest.mock('../lib/otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
 jest.mock('./connectionStore', () => ({
   clearConnection: jest.fn(),
@@ -54,6 +59,7 @@ const mockedClear = clearConnection as jest.MockedFunction<typeof clearConnectio
 const mockedForgetHeld = forgetHeldMessages as jest.MockedFunction<typeof forgetHeldMessages>;
 
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://importer.example.ts.net',
   accessToken: 'access-1',
   refreshToken: 'refresh-1',
@@ -61,6 +67,7 @@ const CONNECTION: Connection = {
 };
 
 const ROTATED: Connection = {
+  connectionId: CONNECTION.connectionId,
   baseUrl: CONNECTION.baseUrl,
   accessToken: 'access-2',
   refreshToken: 'refresh-2',
@@ -71,12 +78,13 @@ const SIGNED_IN_ELSEWHERE: Connection = { ...CONNECTION, refreshToken: 'refresh-
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(randomUUID).mockReset().mockReturnValue('generated-id');
   processLedger.forget();
   mockedUnlock.mockResolvedValue({ status: 'success' });
   mockedRead.mockResolvedValue({ state: 'paired', connection: CONNECTION });
   mockedSave.mockResolvedValue();
   mockedClear.mockResolvedValue();
-  mockedForgetHeld.mockResolvedValue();
+  mockedForgetHeld.mockResolvedValue(true);
   mockedRefresh.mockResolvedValue({
     accessToken: 'access-2',
     refreshToken: 'refresh-2',
@@ -89,6 +97,7 @@ describe('toSession', () => {
     expect(toSession(CONNECTION)).toEqual({
       baseUrl: CONNECTION.baseUrl,
       token: CONNECTION.accessToken,
+      connectionId: 'pair-1',
     });
   });
 });
@@ -117,6 +126,7 @@ describe('refreshConnection when the user unlocks', () => {
     });
     expect(mockedSave).toHaveBeenCalledTimes(1);
     expect(mockedSave).toHaveBeenCalledWith(ROTATED);
+    expect(mockedForgetHeld).not.toHaveBeenCalled();
   });
 
   it('spends the stored refresh token against the stored address', async () => {
@@ -226,6 +236,25 @@ describe('refreshConnection when the user unlocks', () => {
   });
 });
 
+describe('restoreConnection', () => {
+  it('returns a stored pairing with its id without writing', async () => {
+    await expect(restoreConnection()).resolves.toEqual(CONNECTION);
+    expect(mockedSave).not.toHaveBeenCalled();
+    expect(mockedForgetHeld).not.toHaveBeenCalled();
+  });
+
+  it('hands the screen the stored pair, not a bearer a background renewal kept', async () => {
+    // A headless renewal saves its pair withheld and keeps the live bearer in
+    // the process ledger. The screen must still unlock before it can use it.
+    processLedger.record(CONNECTION, ROTATED);
+    const withheld: Connection = { ...ROTATED, accessToken: 'withheld', expiresAt: 0 };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: withheld });
+
+    await expect(restoreConnection()).resolves.toEqual(withheld);
+    expect(mockedSave).not.toHaveBeenCalled();
+  });
+});
+
 describe('adoptConnection and dropConnection', () => {
   it('stores a new sign-in and forgets renewals of the old pairing', async () => {
     processLedger.record(CONNECTION, ROTATED);
@@ -240,6 +269,14 @@ describe('adoptConnection and dropConnection', () => {
     await dropConnection();
     expect(mockedClear).toHaveBeenCalledTimes(1);
     expect(processLedger.current(CONNECTION)).toEqual(CONNECTION);
+  });
+
+  it('mints a connection id for a legacy pairing and keeps an existing one', () => {
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    const minted = ensureConnectionId(legacy);
+    expect(minted.connectionId).toEqual(expect.any(String));
+    expect(minted.connectionId).not.toBe('');
+    expect(ensureConnectionId(CONNECTION)).toBe(CONNECTION);
   });
 
   it.each([
@@ -349,7 +386,7 @@ describe('held messages across a pairing change', () => {
     });
     mockedForgetHeld.mockImplementation(() => {
       order.push('held:forgotten');
-      return Promise.resolve();
+      return Promise.resolve(true);
     });
     return order;
   }
@@ -409,7 +446,7 @@ describe('the pairing number a background send is checked against', () => {
     };
     mockedSave.mockImplementation(note);
     mockedClear.mockImplementation(note);
-    mockedForgetHeld.mockImplementation(note);
+    mockedForgetHeld.mockImplementation(() => note().then(() => true));
     return seen;
   }
 

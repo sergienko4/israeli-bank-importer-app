@@ -43,7 +43,12 @@ declare class OtpSmsConsentNativeModule extends NativeModule<{
    * would spend the bank's few attempts on an answer known to be wrong.
    */
   markStashAttempt(id: string, requestId: string): Promise<void>;
-  /** Forgets every held message. Safe to call when none are held. */
+  /**
+   * Forgets every held message. Safe to call when none are held.
+   *
+   * Resolves only once the emptied stash is on disk, and rejects when it could
+   * not be written, so a caller can rely on the messages being gone for good.
+   */
   clearStash(): Promise<void>;
   /**
    * Mirrors the user's auto-read preference natively.

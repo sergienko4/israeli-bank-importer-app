@@ -15,6 +15,7 @@ import OtpSmsConsentModule from '../../modules/otp-sms-consent/src/OtpSmsConsent
 import type { PendingOtpRequest } from '../api/otp';
 import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
 import { MAX_EXPECTATION_MS } from './otpExpectedWindow';
+import { pairingChangeUnderway } from './otpPairingHold';
 
 /**
  * Counts calls so a slow one can tell it has been overtaken.
@@ -28,8 +29,11 @@ let generation = 0;
  * The moment after which arriving messages should be ignored again.
  *
  * Unlike {@link pickExpectation}, which chooses the single request a captured
- * code answers, this takes the *longest* live deadline: the window has to stay
- * open as long as any request could still be satisfied.
+ * code answers, this takes the latest close among the requests that are still
+ * answerable: the window has to stay open as long as any request could still be
+ * satisfied. A request closes ten minutes after it was raised, or at its
+ * deadline when that is sooner, so the native window cannot outlive the
+ * JavaScript one by following a long importer deadline from poll to poll.
  *
  * @param pending - Requests the importer reports as awaiting a code.
  * @param now - Current time in epoch milliseconds.
@@ -39,13 +43,43 @@ export function autoReadWindowDeadline(
   pending: readonly PendingOtpRequest[],
   now: number,
 ): number | null {
-  const latest = pending
-    .filter((request) => request.deadline > now)
-    .reduce<number | null>(
-      (best, request) => (best === null || request.deadline > best ? request.deadline : best),
-      null,
-    );
-  return latest === null ? null : Math.min(latest, now + MAX_EXPECTATION_MS);
+  return pending.reduce<number | null>((best, request) => {
+    if (
+      !Number.isFinite(request.createdAt) ||
+      !Number.isFinite(request.deadline) ||
+      request.createdAt > now ||
+      request.deadline <= now
+    ) {
+      return best;
+    }
+    const closes = Math.min(request.deadline, request.createdAt + MAX_EXPECTATION_MS);
+    if (closes <= now) return best;
+    return best === null || closes > best ? closes : best;
+  }, null);
+}
+
+/**
+ * Closes the native window immediately, even if no request was ever read.
+ *
+ * A pairing change forgets the messages held for the old one, so the window it
+ * opened must close in the same step rather than wait for the next poll.
+ *
+ * @returns Nothing.
+ */
+export function closeAutoReadWindow(): void {
+  supersedeAutoReadWindow();
+  OtpSmsConsentModule?.closeAutoReadWindow();
+}
+
+/**
+ * Makes every window sync still reading the switches give up without opening.
+ *
+ * Turning capture off natively shuts the window in the same call. A poll that
+ * read the switches before that could otherwise open it again, and messages
+ * would reach JavaScript after the user said no until the next poll.
+ */
+export function supersedeAutoReadWindow(): void {
+  generation += 1;
 }
 
 /**
@@ -61,7 +95,9 @@ export function autoReadWindowDeadline(
  * Reading the switches means an open can land after a later call has already
  * shut the window — the poll and the screen teardown both call this. The newest
  * call therefore wins: an older one that was still reading gives up rather than
- * reopening a window nobody is watching any more.
+ * reopening a window nobody is watching any more. Nor does a call open it
+ * while a pairing change is under way: the switches it read may still be the
+ * outgoing pairing's.
  *
  * @param pending - Requests the importer reports as awaiting a code.
  * @param now - Current time in epoch milliseconds.
@@ -74,13 +110,13 @@ export async function syncAutoReadWindow(
   const mine = generation;
   const deadline = autoReadWindowDeadline(pending, now);
   if (deadline === null) {
-    OtpSmsConsentModule?.closeAutoReadWindow();
+    closeAutoReadWindow();
     return;
   }
   const allowed = await loadBackgroundCaptureAllowed();
   if (mine !== generation) return;
-  if (!allowed) {
-    OtpSmsConsentModule?.closeAutoReadWindow();
+  if (!allowed || pairingChangeUnderway()) {
+    closeAutoReadWindow();
     return;
   }
   OtpSmsConsentModule?.openAutoReadWindow(deadline);

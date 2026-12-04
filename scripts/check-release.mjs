@@ -503,7 +503,7 @@ function publicConfig(flag) {
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
  */
-function checkEasCli(workflows) {
+function checkEasCli(workflows, actions) {
   const rule = 'eas-pin';
   const installsEasCli = (text) =>
     logicalShellLines(text).some((line) =>
@@ -523,6 +523,28 @@ function checkEasCli(workflows) {
       return '';
     }
   };
+  for (const name of actions?.keys() ?? []) {
+    const actionSource =
+      readText(`${ACTIONS}/${name}/action.yml`) ?? readText(`${ACTIONS}/${name}/action.yaml`);
+    if (actionSource === undefined) {
+      continue;
+    }
+    let steps = [];
+    try {
+      steps = parse(actionSource)?.runs?.steps ?? [];
+    } catch {
+      steps = [];
+    }
+    check(
+      rule,
+      !steps.some(
+        (step) =>
+          typeof step.uses === 'string' &&
+          step.uses.toLowerCase().startsWith('expo/expo-github-action'),
+      ),
+      `${name} must not use the EAS action inside a composite`,
+    );
+  }
   const source = readText(FIND_MATCHING_UPDATE);
   check(
     rule,
@@ -823,26 +845,51 @@ function checkApkIdentity(workflows) {
         JSON.stringify(expectedDigest),
     `${SMS_WORKFLOW} should pin the digest comparison and fail on a mismatch`,
   );
-  const smsUpload = publishSteps[smsUploadIndex];
+  const smsUploads = publishSteps.filter(
+    (step) =>
+      typeof step.run === 'string' &&
+      step.run.includes('gh release upload') &&
+      step.run.includes('israeli-bank-importer.sms.apk'),
+  );
+  check(rule, smsUploads.length === 1, `${SMS_WORKFLOW} should have one SMS upload step`);
+  const smsUpload = smsUploads[0];
   check(
     rule,
     smsUpload?.if === undefined && smsUpload?.['continue-on-error'] === undefined,
     `${SMS_WORKFLOW} upload must not be conditional or allowed to fail`,
   );
-  check(
-    rule,
-    smsJobs.get('publish')?.if === "needs.build-apk-sms.outputs.run == 'true'",
-    `${SMS_WORKFLOW} publish job should run only for a built SMS APK`,
-  );
+  for (const [jobId, expected] of [
+    ['build-apk-sms', "needs.prepare.outputs.run == 'true'"],
+    ['verify-update', "needs.build-apk-sms.outputs.run == 'true'"],
+    ['publish', "needs.build-apk-sms.outputs.run == 'true'"],
+  ]) {
+    const job = smsJobs.get(jobId);
+    check(
+      rule,
+      job?.if === expected && job?.['continue-on-error'] === undefined,
+      `${SMS_WORKFLOW} ${jobId} job should keep its pinned if and not be allowed to fail`,
+    );
+  }
   const standardJobs = new Map(jobsOf(workflows.get(STANDARD_WORKFLOW)?.doc));
   const standardPublish = standardJobs.get('publish-apk');
   const standardPublishSteps = Array.isArray(standardPublish?.steps) ? standardPublish.steps : [];
-  const withdraw = standardPublishSteps.find(
-    (step) => step.name === 'Preserve and withdraw the SMS APK',
+  const withdraws = standardPublishSteps.filter(
+    (step) =>
+      typeof step.run === 'string' && step.run.includes('standard-apk-replacement.mjs --prepare'),
   );
-  const attach = standardPublishSteps.find(
-    (step) => step.name === 'Attach APK to the GitHub Release',
+  const attaches = standardPublishSteps.filter(
+    (step) =>
+      typeof step.run === 'string' &&
+      step.run.includes('gh release upload') &&
+      step.run.includes('israeli-bank-importer.apk'),
   );
+  check(
+    rule,
+    withdraws.length === 1 && attaches.length === 1,
+    `${STANDARD_WORKFLOW} should have one withdraw and one upload step`,
+  );
+  const withdraw = withdraws[0];
+  const attach = attaches[0];
   check(
     rule,
     withdraw?.if === undefined &&
@@ -853,8 +900,15 @@ function checkApkIdentity(workflows) {
   );
   check(
     rule,
-    standardPublish?.if === "needs.build-apk.outputs.run == 'true'",
-    `${STANDARD_WORKFLOW} publish job should run only for a built APK`,
+    standardPublish?.if === "needs.build-apk.outputs.run == 'true'" &&
+      standardPublish?.['continue-on-error'] === undefined,
+    `${STANDARD_WORKFLOW} publish job should run only for a built APK and not be allowed to fail`,
+  );
+  const standardBuild = standardJobs.get('build-apk');
+  check(
+    rule,
+    standardBuild?.if === undefined && standardBuild?.['continue-on-error'] === undefined,
+    `${STANDARD_WORKFLOW} build job should not be conditional or allowed to fail`,
   );
 }
 
@@ -2652,8 +2706,8 @@ function checkSecretBoundary(workflows) {
   );
   check(
     rule,
-    lookup?.['continue-on-error'] === undefined,
-    `${SMS_WORKFLOW} update lookup must not be allowed to fail`,
+    lookup?.['continue-on-error'] === undefined && lookup?.if === undefined,
+    `${SMS_WORKFLOW} update lookup must not be skipped or allowed to fail`,
   );
 }
 
@@ -2777,7 +2831,7 @@ export function collectReleaseFailures({
   currentSources = sources;
   try {
     checkNames(workflows, actions);
-    checkEasCli(workflows);
+    checkEasCli(workflows, actions);
     checkEnvSanitizer(workflows);
     checkApkIdentity(workflows);
     checkUpdatesUrl(workflows);
@@ -3384,6 +3438,104 @@ const FIXTURES = [
     },
   },
   {
+    name: 'standard attach renamed with if',
+    rule: 'apk-identity',
+    message: /withdraw and upload must not be conditional/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '      - name: Attach APK to the GitHub Release\n',
+        '      - name: Upload the APK\n        if: always()\n',
+      );
+    },
+  },
+  {
+    name: 'standard attach allowed to fail',
+    rule: 'apk-identity',
+    message: /withdraw and upload must not be conditional/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '      - name: Attach APK to the GitHub Release\n',
+        '      - name: Attach APK to the GitHub Release\n        continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'SMS attach allowed to fail',
+    rule: 'apk-identity',
+    message: /upload must not be conditional/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Attach the SMS APK to the GitHub Release\n',
+        '      - name: Attach the SMS APK to the GitHub Release\n        continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'update lookup skipped with if false',
+    rule: 'secret boundary',
+    message: /update lookup must not be skipped/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Check the matching update serves production-sms\n',
+        '      - name: Check the matching update serves production-sms\n        if: false\n',
+      );
+    },
+  },
+  {
+    name: 'verify-update job allowed to fail',
+    rule: 'apk-identity',
+    message: /verify-update job should keep its pinned if/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '  verify-update:\n    name: Verify the production-sms update\n',
+        '  verify-update:\n    name: Verify the production-sms update\n    continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'standard publish job allowed to fail',
+    rule: 'apk-identity',
+    message: /publish job should run only for a built APK and not be allowed to fail/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '  publish-apk:\n',
+        '  publish-apk:\n    continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'EAS action inside a composite',
+    rule: 'eas-pin',
+    message: /must not use the EAS action inside a composite/u,
+    mutate(workflows, actions, sources) {
+      const path = `${ACTIONS}/setup-node/action.yml`;
+      const source = readText(path);
+      if (source === undefined) {
+        throw new Error(`fixture is missing ${path}`);
+      }
+      const mutated = source.replace(
+        '    - name: Install dependencies',
+        '    - uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015\n      with:\n        eas-version: latest\n\n    - name: Install dependencies',
+      );
+      if (mutated === source) {
+        throw new Error(`fixture did not find the install step in ${path}`);
+      }
+      sources.set(path, mutated);
+    },
+  },
+  {
     name: 'digest step skipped with if false',
     rule: 'apk-identity',
     message: /digest comparison must not be skipped/u,
@@ -3490,7 +3642,7 @@ const FIXTURES = [
   {
     name: 'SMS publish job always runs',
     rule: 'apk-identity',
-    message: /publish job should run only/u,
+    message: /publish job should keep its pinned if/u,
     mutate(workflows) {
       replaceInWorkflow(
         workflows,
@@ -3503,7 +3655,7 @@ const FIXTURES = [
   {
     name: 'update lookup allowed to fail',
     rule: 'secret boundary',
-    message: /update lookup must not be allowed to fail/u,
+    message: /update lookup must not be skipped or allowed to fail/u,
     mutate(workflows) {
       replaceInWorkflow(
         workflows,
@@ -3962,7 +4114,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 85;
+const MIN_FIXTURES = 92;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

@@ -36,6 +36,9 @@ jest.mock('./otpAutoReadPermission', () => ({
 jest.mock('./otpStashSource', () => ({
   stash: { clear: jest.fn(), setEnabled: jest.fn() },
 }));
+jest.mock('../auth/connectionStore', () => ({
+  loadConnection: () => Promise.resolve({ connectionId: 'pair-1' }),
+}));
 
 const mockSubmit = jest.mocked(submitOtpUnattended);
 
@@ -199,7 +202,10 @@ describe('loadBackgroundCaptureHoldAllowed', () => {
     await applyStashGate();
 
     expect(mockRevokeAutoRead).toHaveBeenCalledTimes(1);
-    expect(mockStash.setEnabled.mock.calls).toEqual([[false], [false]]);
+    expect(mockStash.setEnabled.mock.calls).toEqual([
+      [false, ''],
+      [false, ''],
+    ]);
   });
 
   it.each([

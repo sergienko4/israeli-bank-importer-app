@@ -25,7 +25,7 @@ import {
 } from './otpBackgroundSession';
 import { writeSwitch } from './otpCaptureSwitch';
 import { TASK_TIMEOUT_MS } from './otpDeadline';
-import { forgetHeldMessages } from './otpStashGate';
+import { applyStashGate, forgetHeldMessages } from './otpStashGate';
 
 jest.mock('../api/appTokens', () => ({
   ...jest.requireActual<Record<string, unknown>>('../api/appTokens'),
@@ -419,11 +419,13 @@ describe('loadUnattendedSession', () => {
     expect(h.stored()?.connectionId).toBe('id-1');
   });
 
-  it('uses the recorded id when a later save succeeds', async () => {
+  it('uses the recorded id when a later save succeeds, and only then re-opens holding', async () => {
+    jest.mocked(applyStashGate).mockClear();
     const h = harness(connection({ connectionId: undefined }));
     h.save.mockRejectedValueOnce(new Error('Keychain unavailable.'));
 
     await expect(h.loader()).resolves.toBeNull();
+    expect(applyStashGate).not.toHaveBeenCalled();
     await expect(h.loader()).resolves.toEqual({
       baseUrl: BASE_URL,
       connectionId: 'minted-id',
@@ -438,6 +440,8 @@ describe('loadUnattendedSession', () => {
       expiresAt: SAVED_EXPIRED,
     });
     expect(mockedForgetHeld).toHaveBeenCalled();
+    // Holding stayed closed for want of a stored id; now that one is stored it may re-open.
+    expect(jest.mocked(applyStashGate).mock.calls).toEqual([[]]);
   });
 
   it('defers to a newer pair the screen saved after an unlock', async () => {

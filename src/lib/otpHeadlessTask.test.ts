@@ -118,7 +118,7 @@ describe('runOtpSmsTask', () => {
 
     await expect(loadOtpAutoRead()).resolves.toBe(false);
     expect(stash.clear).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(mockDrain).not.toHaveBeenCalled();
   });

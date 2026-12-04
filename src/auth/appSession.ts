@@ -232,7 +232,12 @@ async function renewFrom(current: Connection, legacy: boolean): Promise<Connecti
     // The old refresh token is already spent, so a failed write must not be
     // reported as a refusal: the caller keeps the rotated pair for this run
     // rather than replaying a token the portal has retired.
+    return next;
   }
+  // Holding stayed closed while the pairing had no stored id, and no restore
+  // looks at it again once it has one. Not awaited: the caller's wait for the
+  // renewal is bounded, and the gate settles every failure itself.
+  if (legacy && cleared) void applyStashGate();
   return next;
 }
 
@@ -272,6 +277,9 @@ export async function restoreConnection(): Promise<Connection | null> {
       processLedger.record(stored.connection, connection);
     }
     await storeMigratedId(connection);
+    // Re-open holding now that the pairing has an id; startup ran before the
+    // mint and could only leave the native flag closed.
+    await applyStashGate();
     return connection;
   });
 }

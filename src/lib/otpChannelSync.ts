@@ -16,7 +16,12 @@ import type { Session } from '../api/importerClient';
 import { getOtpSettings } from '../api/importerClient';
 import type { OtpChannel } from '../api/otp';
 import { currentPairing } from '../auth/pairingGeneration';
-import { saveOtpChannel, StaleChannelOwnerError } from './otpChannelStore';
+import {
+  type ChannelAnswer,
+  markOtpChannelStale,
+  saveOtpChannel,
+  StaleChannelOwnerError,
+} from './otpChannelStore';
 import { applyStashGate } from './otpStashGate';
 
 /** Bumped for every channel publication, so stale reads can be discarded. */
@@ -44,13 +49,15 @@ function hasSaveInFlight(baseUrl: string): boolean {
  *
  * The generation is advanced before writing so a read that started earlier
  * cannot publish its older answer over this one, even when SecureStore fails.
- * @param channel - The channel the importer is currently set to.
+ * @param answer - The channel the importer is currently set to, and the pairing
+ *   that confirmed it; the cache is bound to that pairing so a later sign-in
+ *   cannot inherit this answer.
  * @param baseUrl - The importer that confirmed it, when known.
  * @param isCurrent - Re-checks ownership inside the queued write.
  * @returns True when cached, false when the write failed, or `stale`.
  */
 export async function cacheOtpChannel(
-  channel: OtpChannel,
+  answer: ChannelAnswer,
   baseUrl = '',
   isCurrent: () => boolean = () => true,
 ): Promise<boolean | 'stale'> {
@@ -59,21 +66,27 @@ export async function cacheOtpChannel(
   if (!isCurrent()) {
     return 'stale';
   }
+  // The store refuses an answer no pairing confirmed, so it must not advance
+  // the generation either. The gate is still re-applied, as for any refusal.
+  if (answer.connectionId === '') {
+    await applyStashGate();
+    return 'stale';
+  }
   generation += 1;
   const writeGeneration = generation;
   const revisionAtStart = dirtyRevision;
   const ownerAtWrite = (): boolean => isCurrent() && generation === writeGeneration;
   try {
-    await saveOtpChannel(channel, ownerAtWrite, () => {
+    await saveOtpChannel(answer, ownerAtWrite, () => {
       // Record the importer's answer once its owner was checked in the queue.
-      confirmed = { baseUrl, channel };
+      confirmed = { baseUrl, channel: answer.channel };
     });
     if (dirtyRevision === revisionAtStart) {
       dirty = false;
     }
     // Another channel means capture is off, so the close is forced: an
     // unforced one yields to any newer sync, and could be lost with it.
-    await applyStashGate(channel !== 'app');
+    await applyStashGate(answer.channel !== 'app');
     return true;
   } catch (error) {
     if (error instanceof StaleChannelOwnerError || !isCurrent()) {
@@ -89,8 +102,9 @@ export async function cacheOtpChannel(
     }
     dirty = true;
     dirtyRevision += 1;
-    // The stored value still names the channel that was replaced, so the gate
-    // closes without reading it.
+    // The stored value still names the channel that was replaced. Until a
+    // successful publication replaces it, no unforced gate read may trust it.
+    markOtpChannelStale();
     await applyStashGate(true);
     return false;
   }
@@ -183,7 +197,11 @@ export async function refreshOtpChannel(
     if (startedAt !== generation || !ownerIsCurrent()) {
       return { status: 'stale', channel: confirmedOtpChannel(session.baseUrl) };
     }
-    const saved = await cacheOtpChannel(settings.channel, session.baseUrl, ownerIsCurrent);
+    const saved = await cacheOtpChannel(
+      { channel: settings.channel, connectionId: session.connectionId ?? '' },
+      session.baseUrl,
+      ownerIsCurrent,
+    );
     if (saved === 'stale') {
       return { status: 'stale', channel: confirmedOtpChannel(session.baseUrl) };
     }

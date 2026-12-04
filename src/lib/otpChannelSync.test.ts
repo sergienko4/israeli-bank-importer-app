@@ -6,6 +6,7 @@ import * as SecureStore from 'expo-secure-store';
 
 import { getOtpSettings } from '../api/importerClient';
 import { writeSwitch } from './otpCaptureSwitch';
+import * as channelStore from './otpChannelStore';
 import {
   beginChannelChange,
   cacheOtpChannel,
@@ -26,8 +27,17 @@ const mockSet = jest.mocked(SecureStore.setItemAsync);
 const mockGetItem = jest.mocked(SecureStore.getItemAsync);
 const mockGate = jest.mocked(applyStashGate);
 
-const session = { baseUrl: 'https://importer.example', token: 't' };
+const session = { baseUrl: 'https://importer.example', token: 't', connectionId: 'pair-1' };
 const CHANNEL_KEY = 'otp.channel.v1';
+
+/**
+ * The exact stored payload the cache writes for the test session.
+ * @param channel - The channel the importer confirmed.
+ * @returns The serialised cache entry, bound to the session's pairing.
+ */
+function stored(channel: 'app' | 'telegram'): string {
+  return JSON.stringify({ connectionId: session.connectionId, channel });
+}
 
 /**
  * Lets the queued turns start.
@@ -63,14 +73,20 @@ beforeEach(() => {
 
 describe('cacheOtpChannel', () => {
   it('records the channel so the receiver can read it with no session', async () => {
-    await cacheOtpChannel('telegram', session.baseUrl);
+    await cacheOtpChannel(
+      { channel: 'telegram', connectionId: session.connectionId },
+      session.baseUrl,
+    );
 
-    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, 'telegram');
+    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, stored('telegram'));
     expect(isChannelCacheDirty()).toBe(false);
   });
 
   it('re-applies the capture gate so the receiver follows the new channel', async () => {
-    await cacheOtpChannel('telegram', session.baseUrl);
+    await cacheOtpChannel(
+      { channel: 'telegram', connectionId: session.connectionId },
+      session.baseUrl,
+    );
 
     expect(mockGate).toHaveBeenCalledTimes(1);
   });
@@ -79,14 +95,17 @@ describe('cacheOtpChannel', () => {
     ['forces the close for another channel', 'telegram', true],
     ['lets the stores decide for this app', 'app', false],
   ] as const)('%s', async (_label, channel, forced) => {
-    await cacheOtpChannel(channel, session.baseUrl);
+    await cacheOtpChannel({ channel, connectionId: session.connectionId }, session.baseUrl);
 
     expect(mockGate).toHaveBeenCalledWith(forced);
   });
 
   it('keeps the dirty marker when a marker lands while the write waits', async () => {
     const { release, blocker } = holdQueue();
-    const write = cacheOtpChannel('app', session.baseUrl);
+    const write = cacheOtpChannel(
+      { channel: 'app', connectionId: session.connectionId },
+      session.baseUrl,
+    );
     markChannelDirty();
     release();
     await blocker;
@@ -94,14 +113,32 @@ describe('cacheOtpChannel', () => {
     await expect(write).resolves.toBe('stale');
     expect(isChannelCacheDirty()).toBe(true);
 
-    await cacheOtpChannel('app', session.baseUrl);
+    await cacheOtpChannel({ channel: 'app', connectionId: session.connectionId }, session.baseUrl);
     expect(isChannelCacheDirty()).toBe(false);
+  });
+
+  it('marks the channel stale when the new value cannot be written', async () => {
+    // Stored 'app', the importer reports 'telegram', and the write fails: the
+    // old key still says app, so an unforced gate read must not trust it.
+    mockGetItem.mockResolvedValue('app');
+    mockSet.mockRejectedValue(new Error('keystore locked'));
+    const markStale = jest.spyOn(channelStore, 'markOtpChannelStale');
+
+    await expect(
+      cacheOtpChannel({ channel: 'telegram', connectionId: session.connectionId }, session.baseUrl),
+    ).resolves.toBe(false);
+
+    expect(markStale).toHaveBeenCalledTimes(1);
+    expect(mockGate).toHaveBeenCalledWith(true);
+    markStale.mockRestore();
   });
 
   it('still re-applies the gate when the cache could not be written', async () => {
     mockSet.mockRejectedValue(new Error('keystore locked'));
 
-    await expect(cacheOtpChannel('app', session.baseUrl)).resolves.toBe(false);
+    await expect(
+      cacheOtpChannel({ channel: 'app', connectionId: session.connectionId }, session.baseUrl),
+    ).resolves.toBe(false);
     expect(isChannelCacheDirty()).toBe(true);
     expect(mockGate).toHaveBeenCalledTimes(1);
     expect(mockGate).toHaveBeenCalledWith(true);
@@ -116,7 +153,7 @@ describe('refreshOtpChannel', () => {
       status: 'ok',
       channel: 'telegram',
     });
-    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, 'telegram');
+    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, stored('telegram'));
   });
 
   it('keeps the last known channel when the importer cannot be reached', async () => {
@@ -144,12 +181,15 @@ describe('refreshOtpChannel', () => {
     );
 
     const read = refreshOtpChannel(session);
-    await cacheOtpChannel('telegram', session.baseUrl);
+    await cacheOtpChannel(
+      { channel: 'telegram', connectionId: session.connectionId },
+      session.baseUrl,
+    );
     resolveRead({ channel: 'app' });
 
     await expect(read).resolves.toEqual({ status: 'stale', channel: 'telegram' });
     expect(mockSet).toHaveBeenCalledTimes(1);
-    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, 'telegram');
+    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, stored('telegram'));
   });
 
   it('discards a read whose importer is no longer active', async () => {
@@ -198,14 +238,39 @@ describe('channel save ownership', () => {
 
   it('does not invalidate a queued write when the caller is already stale', async () => {
     const { release, blocker } = holdQueue();
-    const currentWrite = cacheOtpChannel('app', session.baseUrl);
+    const currentWrite = cacheOtpChannel(
+      { channel: 'app', connectionId: session.connectionId },
+      session.baseUrl,
+    );
 
-    await expect(cacheOtpChannel('telegram', session.baseUrl, () => false)).resolves.toBe('stale');
+    await expect(
+      cacheOtpChannel(
+        { channel: 'telegram', connectionId: session.connectionId },
+        session.baseUrl,
+        () => false,
+      ),
+    ).resolves.toBe('stale');
 
     release();
     await blocker;
     await expect(currentWrite).resolves.toBe(true);
-    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, 'app');
+    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, stored('app'));
+  });
+
+  it('does not invalidate a queued write for an answer no pairing confirmed', async () => {
+    const { release, blocker } = holdQueue();
+    const currentWrite = cacheOtpChannel(
+      { channel: 'app', connectionId: session.connectionId },
+      session.baseUrl,
+    );
+    const unpaired = cacheOtpChannel({ channel: 'telegram', connectionId: '' }, session.baseUrl);
+
+    release();
+    await blocker;
+    await expect(currentWrite).resolves.toBe(true);
+    await expect(unpaired).resolves.toBe('stale');
+    expect(mockSet).toHaveBeenCalledTimes(1);
+    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, stored('app'));
   });
 
   it('does not discard a newer write when an older write fails', async () => {
@@ -218,15 +283,21 @@ describe('channel save ownership', () => {
           }),
       )
       .mockResolvedValueOnce(undefined);
-    const older = cacheOtpChannel('telegram', session.baseUrl);
+    const older = cacheOtpChannel(
+      { channel: 'telegram', connectionId: session.connectionId },
+      session.baseUrl,
+    );
     await flush();
-    const newer = cacheOtpChannel('app', session.baseUrl);
+    const newer = cacheOtpChannel(
+      { channel: 'app', connectionId: session.connectionId },
+      session.baseUrl,
+    );
 
     failOlder(new Error('keystore locked'));
     await expect(older).resolves.toBe(false);
 
     await expect(newer).resolves.toBe(true);
-    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, 'app');
+    expect(mockSet).toHaveBeenCalledWith(CHANNEL_KEY, stored('app'));
   });
 
   it('does not invalidate a user publication while its save guard is held', async () => {
@@ -234,7 +305,10 @@ describe('channel save ownership', () => {
     mockGet.mockResolvedValue({ channel: 'telegram' });
     const { release, blocker } = holdQueue();
 
-    const saveWrite = cacheOtpChannel('app', session.baseUrl);
+    const saveWrite = cacheOtpChannel(
+      { channel: 'app', connectionId: session.connectionId },
+      session.baseUrl,
+    );
     await expect(refreshOtpChannel(session)).resolves.toMatchObject({ status: 'stale' });
 
     release();
@@ -246,7 +320,10 @@ describe('channel save ownership', () => {
   it('discards a queued write after an uncertain save failure', async () => {
     mockGet.mockResolvedValue({ channel: 'telegram' });
     const { release, blocker } = holdQueue();
-    const write = cacheOtpChannel('telegram', session.baseUrl);
+    const write = cacheOtpChannel(
+      { channel: 'telegram', connectionId: session.connectionId },
+      session.baseUrl,
+    );
     // The save's answer was lost: the retry marker moves the generation.
     markChannelDirty();
     release();
@@ -258,7 +335,11 @@ describe('channel save ownership', () => {
   it('rejects a write whose owner was checked before the queue', async () => {
     let owned = true;
     const { release, blocker } = holdQueue();
-    const write = cacheOtpChannel('app', session.baseUrl, () => owned);
+    const write = cacheOtpChannel(
+      { channel: 'app', connectionId: session.connectionId },
+      session.baseUrl,
+      () => owned,
+    );
     owned = false;
     release();
     await blocker;

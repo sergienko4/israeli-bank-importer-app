@@ -34,6 +34,7 @@ const LEASE_MS = 20_000;
 const ALLOWANCE_MS = LEASE_MS - ACK_MARGIN_MS;
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 120_000 };
 const CONNECTION: Connection = {
+  connectionId: 'pair-1',
   baseUrl: 'https://a.example.ts.net',
   accessToken: 'access',
   refreshToken: 'refresh',
@@ -116,7 +117,8 @@ beforeEach(() => {
   const storage = new Map([
     ['otp.autoRead.v1', 'true'],
     ['otp.autoSubmit.v1', 'true'],
-    ['otp.channel.v1', 'app'],
+    // The cached channel is bound to the pairing that confirmed it.
+    ['otp.channel.v1', JSON.stringify({ connectionId: 'pair-1', channel: 'app' })],
     ['importer.connection.v2', JSON.stringify(CONNECTION)],
   ]);
   mockedGet.mockImplementation((key) => Promise.resolve(storage.get(key) ?? null));

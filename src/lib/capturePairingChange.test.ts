@@ -70,15 +70,17 @@ const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 6
  * A held message carrying one code.
  * @param id - The message's identity.
  * @param code - The code in its body.
+ * @param connectionId - The pairing the message was captured under.
  * @returns The message as the native side would hold it.
  */
-function message(id: string, code: string): StashedMessage {
+function message(id: string, code: string, connectionId: string): StashedMessage {
   return {
     id,
     body: `Your code is ${code}`,
     sender: 'BANK',
     receivedAt: NOW - 1_000,
     attempted: [],
+    connectionId,
   };
 }
 
@@ -163,7 +165,7 @@ beforeEach(() => {
     ['otp.channel.v1', JSON.stringify({ connectionId: IMPORTER_A, channel: 'app' })],
     [CONNECTION_KEY, JSON.stringify(pairFor(IMPORTER_A))],
   ]);
-  held = [message('old', '481920')];
+  held = [message('old', '481920', IMPORTER_A)];
   mockedGet.mockImplementation((key) => Promise.resolve(storage.get(key) ?? null));
   mockedSet.mockImplementation((key, value) => {
     storage.set(key, value);
@@ -197,7 +199,7 @@ describe('a drain that loaded the session before the user moved away', () => {
             // Between loading A's session and reading the held messages again,
             // the change forgets A's code and a new text arrives.
             await change();
-            held = [message('new', '735102')];
+            held = [message('new', '735102', IMPORTER_B)];
           }
           return [...held];
         },
@@ -211,13 +213,47 @@ describe('a drain that loaded the session before the user moved away', () => {
       });
 
       expect(reads).toBe(2);
-      expect(outcome).toBe('not-allowed');
+      // The only held code was captured under the new pairing, so the old
+      // session's stash is empty; nothing was sent either way.
+      expect(outcome).toBe('empty');
       expect(mockedSubmit).not.toHaveBeenCalled();
-      // Refused before it left the device, so the code stays held for a capture
-      // made over the pairing the user is on now.
+      // The code was never chosen against the old pairing, so it stays held for
+      // the pairing it was actually captured under.
       expect(held.map((entry) => entry.id)).toEqual(['new']);
     },
   );
+});
+
+describe('a capture under the pairing the user moved to', () => {
+  it('sends a held code captured under the new pairing', async () => {
+    await adoptConnection(pairFor(IMPORTER_B));
+    // The screen's channel refresh confirms the new pairing's channel.
+    storage.set('otp.channel.v1', JSON.stringify({ connectionId: IMPORTER_B, channel: 'app' }));
+    held = [message('new', '735102', IMPORTER_B)];
+
+    const outcome = await drainStash({
+      loadSession,
+      getPending: () => Promise.resolve([LIVE]),
+      submit: submitWhileAllowed,
+      ...ledgerPorts(),
+      now: () => NOW,
+      list: () => Promise.resolve([...held]),
+      consume: (id) => {
+        held = held.filter((entry) => entry.id !== id);
+        return Promise.resolve();
+      },
+      markAttempt: () => Promise.resolve(),
+      stillOwned: () => true,
+      remainingMs: () => 60_000,
+    });
+
+    expect(outcome).toBe('submitted');
+    expect(mockedSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: IMPORTER_B }),
+      LIVE.id,
+      '735102',
+    );
+  });
 });
 
 describe('a capture from the waking message that loaded the session first', () => {

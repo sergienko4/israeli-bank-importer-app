@@ -65,15 +65,17 @@ type Path = 'from-message' | 'from-held';
  * A held message carrying one code.
  * @param id - The message's identity.
  * @param code - The code in its body.
+ * @param connectionId - The pairing the message was captured under.
  * @returns The message as the native side would hold it.
  */
-function message(id: string, code: string): StashedMessage {
+function message(id: string, code: string, connectionId: string): StashedMessage {
   return {
     id,
     body: `Your code is ${code}`,
     sender: 'BANK',
     receivedAt: NOW - 1_000,
     attempted: [],
+    connectionId,
   };
 }
 
@@ -137,7 +139,7 @@ describe('changing the pairing while capture runs (property)', () => {
               JSON.stringify(pairFor(IMPORTER_A, expired ? NOW - 1 : NOW + TOKEN_TTL)),
             ],
           ]);
-          let held: StashedMessage[] = [message('old', '481920')];
+          let held: StashedMessage[] = [message('old', '481920', IMPORTER_A)];
           const events: string[] = [];
           const later = <T>(effect: () => T): Promise<T> =>
             s.schedule(Promise.resolve()).then(effect);
@@ -237,7 +239,7 @@ describe('changing the pairing while capture runs (property)', () => {
                   }),
             ).catch(() => 'threw');
           const arrival = after(arrivalAfter, () => {
-            held = [...held, message('new', '735102')];
+            held = [...held, message('new', '735102', IMPORTER_B)];
           });
           // Each capture starts at a moment the scheduler picks, and the change
           // and the new message after a generated number of turns, so the change

@@ -116,6 +116,7 @@ describe('a held code sent against its deadline (property)', () => {
               sender: 'BANK',
               receivedAt: NOW,
               attempted: [],
+              connectionId: 'pair-1',
             },
           ];
           let acknowledged = false;

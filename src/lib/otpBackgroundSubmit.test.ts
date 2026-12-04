@@ -34,6 +34,7 @@ function ports(overrides: Partial<BackgroundSubmitPorts> = {}) {
   const base: BackgroundSubmitPorts = {
     loadSession: () => Promise.resolve(SESSION),
     getPending: () => Promise.resolve([LIVE]),
+    capturedConnectionId: 'pair-1',
     // The gate's order: the window before the persisted claim, and both the
     // window and the caller's claim again in the step that sends.
     submit: ({ requestId, code, claim, stillOpen, reserve, releaseClaim }) => {
@@ -89,6 +90,58 @@ describe('the claim on a send start', () => {
 });
 
 describe('autoSubmitFromMessage', () => {
+  it('refuses a body captured under another pairing, asking its importer nothing', async () => {
+    const getPending = jest.fn(() => Promise.resolve([LIVE]));
+    const markSpent = jest.fn(() => Promise.resolve());
+    const { ports: p, submitted } = ports({
+      capturedConnectionId: 'pair-2',
+      getPending,
+      markSpent,
+    });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(getPending).not.toHaveBeenCalled();
+    expect(markSpent).not.toHaveBeenCalled();
+    expect(submitted).toEqual([]);
+  });
+
+  it('refuses a body with no captured pairing without loading a session', async () => {
+    // Loading one may renew a token or mint an id, all for a body no pairing owns.
+    const loadSession = jest.fn(() => Promise.resolve(SESSION));
+    const markSpent = jest.fn(() => Promise.resolve());
+    const { ports: p, submitted } = ports({ capturedConnectionId: '', loadSession, markSpent });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(loadSession).not.toHaveBeenCalled();
+    expect(markSpent).not.toHaveBeenCalled();
+    expect(submitted).toEqual([]);
+  });
+
+  it('refuses a body captured under a pairing stored before ids, asking the importer nothing', async () => {
+    // Such a session cannot name its pairing, so no capture can prove it belongs.
+    const getPending = jest.fn(() => Promise.resolve([LIVE]));
+    const { ports: p, submitted } = ports({
+      loadSession: () => Promise.resolve({ ...SESSION, connectionId: undefined }),
+      getPending,
+    });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(getPending).not.toHaveBeenCalled();
+    expect(submitted).toEqual([]);
+  });
+
+  it('refuses a body captured under a session whose id is empty', async () => {
+    const getPending = jest.fn(() => Promise.resolve([LIVE]));
+    const { ports: p, submitted } = ports({
+      loadSession: () => Promise.resolve({ ...SESSION, connectionId: '' }),
+      getPending,
+    });
+
+    await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
+    expect(getPending).not.toHaveBeenCalled();
+    expect(submitted).toEqual([]);
+  });
+
   it('submits the code against the pending request', async () => {
     const { ports: p, submitted } = ports();
 

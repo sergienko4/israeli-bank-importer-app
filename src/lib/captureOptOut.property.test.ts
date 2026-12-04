@@ -127,6 +127,7 @@ describe('turning capture off while it runs (property)', () => {
               loadSession: () => loader(),
               getPending: () => later(() => [LIVE]),
               submit: submitWhileAllowed,
+              capturedConnectionId: 'pair-1',
               claim: ({ connectionId, requestId }) => {
                 const key = `${connectionId}:${requestId}`;
                 if (claims.has(key)) return Promise.resolve(false);

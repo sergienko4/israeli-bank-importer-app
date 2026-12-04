@@ -96,7 +96,7 @@ function holdSwitchQueue(): () => Promise<void> {
  */
 async function runTaskToReturn(): Promise<void> {
   let returned = false;
-  const task = runOtpSmsTask({ body: BODY }).then(() => {
+  const task = runOtpSmsTask({ body: BODY, connectionId: CONNECTION.connectionId }).then(() => {
     returned = true;
   });
   await jest.advanceTimersByTimeAsync(TASK_OVER_MS);

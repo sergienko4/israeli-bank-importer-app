@@ -57,7 +57,7 @@ import {
  * Extends the background submit ports with the three stash operations, so both
  * paths agree on how a session is loaded and a code is sent.
  */
-export interface StashDrainPorts extends BackgroundSubmitPorts {
+export interface StashDrainPorts extends Omit<BackgroundSubmitPorts, 'capturedConnectionId'> {
   /** Every message currently held, expired ones included. */
   readonly list: () => Promise<StashedMessage[]>;
   /** Drops a message for good, once its code has been accepted. */

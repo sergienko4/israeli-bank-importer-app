@@ -284,7 +284,8 @@ async function spendChoice(ports: StashDrainPorts, choice: Choice): Promise<Stas
   if (result === 'abandoned') return 'superseded';
   if (result === 'not-allowed') return 'not-allowed';
   // Recorded before the copies are read again, so a later drain rules the code
-  // out even if that read never returns and this run is cut off.
+  // out even if that read never returns and this run is cut off. Both waits are
+  // bounded, so neither can hold the copies unacknowledged past the lease.
   await recordSpent({ ports, connectionId, code });
   const copiesNow = await freshCopies(ports, choice);
   return settle(ports, choice, { result, copies: copiesNow });

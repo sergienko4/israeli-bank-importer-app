@@ -250,6 +250,25 @@ describe('drainStash and the send ledger', () => {
     expect(consumed).toEqual(['msg-1']);
   });
 
+  it('settles before the lease ends when the spent record never answers', async () => {
+    // The record is best effort: the claim still holds the request. Unbounded, a
+    // store that never answers would hold every copy unacknowledged past the
+    // lease, and the next run would find the code still on offer.
+    let left = TASK_BUDGET_MS;
+    const { ports: p, consumed } = ports({
+      remainingMs: () => left,
+      submit: async ({ claim, reserve }) => {
+        if (!(await reserve()) || !claim()) throw new SendRefusedError();
+        left = ACK_MARGIN_MS + 20;
+        return { ok: true };
+      },
+      markSpent: () => new Promise<void>(() => undefined),
+    });
+
+    await expect(drainStash(p)).resolves.toBe('submitted');
+    expect(consumed).toEqual(['msg-1']);
+  });
+
   it('records a rejected twin that arrived while the send was in flight', async () => {
     let reads = 0;
     const { ports: p, attempts } = ports({

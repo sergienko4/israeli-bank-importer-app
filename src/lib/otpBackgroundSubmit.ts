@@ -22,7 +22,7 @@ import type { Session } from '../api/importerClient';
 import type { SaveResult } from '../api/manifest';
 import type { PendingOtpRequest } from '../api/otp';
 import { SendRefusedError } from './otpCaptureSwitch';
-import { MIN_SEND_MS } from './otpDeadline';
+import { ACK_MARGIN_MS, MIN_SEND_MS, settleWithin } from './otpDeadline';
 import { pickExpectation } from './otpExpectedWindow';
 import { extractOtpCode } from './otpMessage';
 
@@ -452,17 +452,18 @@ async function refused(error: unknown, context: SpentContext): Promise<Backgroun
 
 /**
  * Records a code that may have reached the importer as spent, without letting
- * a storage failure change the outcome.
+ * a storage failure, or a store that never answers, change the outcome.
  *
  * A record that cannot be written leaves the request's claim in place until it
- * expires, which still refuses another automatic send of it.
+ * expires, which still refuses another automatic send of it. The wait ends with
+ * {@link ACK_MARGIN_MS} of the lease left, so what follows the send keeps the
+ * room reserved for it; the write is not cancelled, only no longer awaited.
  *
  * @param context - The ports, pairing and code.
  */
 export async function recordSpent({ ports, connectionId, code }: SpentContext): Promise<void> {
-  try {
+  const writing = (async () => {
     await ports.markSpent?.({ connectionId, code });
-  } catch {
-    // The claim taken for this send still holds the request.
-  }
+  })();
+  await settleWithin(writing, Math.max(0, ports.remainingMs() - ACK_MARGIN_MS));
 }

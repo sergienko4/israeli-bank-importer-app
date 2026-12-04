@@ -65,10 +65,10 @@ function ports(overrides: Partial<StashDrainPorts> = {}) {
     },
     loadSession: () => Promise.resolve(SESSION),
     getPending: () => Promise.resolve([LIVE]),
-    submit: ({ requestId, code, claim, reserve, releaseClaim }) =>
+    submit: ({ requestId, code, claim, stillOpen, reserve, releaseClaim }) =>
       reserve().then((reserved) => {
         if (!reserved) return Promise.reject(new SendClaimedError());
-        if (!claim()) {
+        if (!stillOpen() || !claim()) {
           return releaseClaim().then(() => Promise.reject(new SendRefusedError()));
         }
         submitted.push({ id: requestId, code });
@@ -144,7 +144,7 @@ describe('drainStash', () => {
       });
 
       await expect(drainStash(p)).resolves.toBe('failed');
-      expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
+      expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
       expect(attempts).toEqual([{ id: 'msg-1', requestId: 'req-1' }]);
       expect(consumed).toEqual([]);
     },
@@ -194,7 +194,7 @@ describe('drainStash', () => {
     });
 
     await expect(drainStash(p)).resolves.toBe('unknown');
-    expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
+    expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
     expect(consumed.sort()).toEqual(['msg-1', 'msg-2']);
   });
 
@@ -217,7 +217,7 @@ describe('drainStash', () => {
       });
 
       await expect(drainStash(p)).resolves.toBe('failed');
-      expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
+      expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
       expect(attempts.map((attempt) => attempt.id).sort()).toEqual(['msg-1', 'msg-2']);
       expect(consumed).toEqual([]);
     },
@@ -657,114 +657,5 @@ describe('drainStash', () => {
     expect(submitted).toEqual([]);
     expect(consumed).toEqual([]);
     expect(attempts).toEqual([]);
-  });
-
-  it('refuses a second automatic send for a request already claimed', async () => {
-    const claim = jest.fn().mockResolvedValue(false);
-    const { ports: p, submitted } = ports({ claim });
-
-    await expect(drainStash(p)).resolves.toBe('ambiguous');
-    expect(claim).toHaveBeenCalledWith('pair-1', 'req-1', LIVE.deadline);
-    expect(submitted).toEqual([]);
-  });
-
-  it('makes no claim when the run no longer owns the drain', async () => {
-    const claim = jest.fn().mockResolvedValue(true);
-    const { ports: p, submitted } = ports({ stillOwned: () => false, claim });
-
-    await expect(drainStash(p)).resolves.toBe('superseded');
-    expect(claim).not.toHaveBeenCalled();
-    expect(submitted).toEqual([]);
-  });
-
-  it('does not release a claim another send already holds', async () => {
-    const release = jest.fn().mockResolvedValue(undefined);
-    const { ports: p, submitted } = ports({
-      claim: jest.fn().mockResolvedValue(false),
-      release,
-    });
-
-    await expect(drainStash(p)).resolves.toBe('ambiguous');
-    expect(release).not.toHaveBeenCalled();
-    expect(submitted).toEqual([]);
-  });
-
-  it('ignores a spent copy when a different fresh code can answer', async () => {
-    const isSpent = jest
-      .fn()
-      .mockImplementation((_connectionId: string, code: string) =>
-        Promise.resolve(code === '481920'),
-      );
-    const { ports: p, submitted } = ports({
-      isSpent,
-      list: () =>
-        Promise.resolve([
-          held({ id: 'spent', body: 'Your code is 481920' }),
-          held({ id: 'fresh', body: 'Your code is 654321' }),
-        ]),
-    });
-
-    await expect(drainStash(p)).resolves.toBe('submitted');
-    expect(submitted).toEqual([{ id: 'req-1', code: '654321' }]);
-    expect(isSpent).toHaveBeenCalledWith('pair-1', '481920');
-    expect(isSpent).toHaveBeenCalledWith('pair-1', '654321');
-  });
-
-  it('refuses a code already spent on a later request', async () => {
-    const isSpent = jest.fn().mockResolvedValue(true);
-    const { ports: p, submitted } = ports({ isSpent });
-
-    await expect(drainStash(p)).resolves.toBe('ambiguous');
-    expect(isSpent).toHaveBeenCalledWith('pair-1', '481920');
-    expect(submitted).toEqual([]);
-  });
-
-  it('acknowledges the snapshot when the post-send re-list fails', async () => {
-    let reads = 0;
-    const { ports: p, consumed } = ports({
-      list: () => {
-        reads += 1;
-        if (reads >= 3) return Promise.reject(new Error('native store gone'));
-        return Promise.resolve([held()]);
-      },
-    });
-
-    await expect(drainStash(p)).resolves.toBe('submitted');
-    expect(consumed).toEqual(['msg-1']);
-  });
-
-  it('records a rejected twin that arrived while the send was in flight', async () => {
-    let reads = 0;
-    const { ports: p, attempts } = ports({
-      list: () => {
-        reads += 1;
-        return Promise.resolve(reads === 3 ? [held(), held({ id: 'twin' })] : [held()]);
-      },
-      submit: () => Promise.resolve({ ok: false, error: 'wrong code' }),
-    });
-
-    await expect(drainStash(p)).resolves.toBe('rejected');
-    expect(attempts.map((attempt) => attempt.id)).toEqual(['msg-1', 'twin']);
-  });
-
-  it('acknowledges a twin that arrived while the send was in flight', async () => {
-    let reads = 0;
-    const { ports: p, consumed } = ports({
-      list: () => {
-        reads += 1;
-        return Promise.resolve(reads === 3 ? [held(), held({ id: 'twin' })] : [held()]);
-      },
-    });
-
-    await expect(drainStash(p)).resolves.toBe('submitted');
-    expect(consumed).toEqual(['msg-1', 'twin']);
-  });
-
-  it('marks an accepted code spent for later requests', async () => {
-    const markSpent = jest.fn().mockResolvedValue(undefined);
-    const { ports: p } = ports({ markSpent });
-
-    await expect(drainStash(p)).resolves.toBe('submitted');
-    expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
   });
 });

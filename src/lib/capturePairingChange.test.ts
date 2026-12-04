@@ -102,19 +102,25 @@ function loadSession(): ReturnType<ReturnType<typeof createUnattendedSession>> {
 /** Claims already taken in this test, keyed as the real ledger keys them. */
 let claims: Set<string>;
 
+/** The part of a reservation this fake keys its claims by. */
+interface RequestKey {
+  readonly connectionId: string;
+  readonly requestId: string;
+}
+
 /**
  * The ledger ports the send now requires, in memory.
  * @returns Claim, release and spent ports for one test.
  */
 function ledgerPorts() {
   return {
-    claim: (connectionId: string, requestId: string) => {
+    claim: ({ connectionId, requestId }: RequestKey) => {
       const key = `${connectionId}:${requestId}`;
       if (claims.has(key)) return Promise.resolve(false);
       claims.add(key);
       return Promise.resolve(true);
     },
-    release: (connectionId: string, requestId: string) => {
+    release: ({ connectionId, requestId }: RequestKey) => {
       claims.delete(`${connectionId}:${requestId}`);
       return Promise.resolve();
     },
@@ -130,7 +136,8 @@ beforeEach(() => {
   storage = new Map([
     ['otp.autoRead.v1', 'true'],
     ['otp.autoSubmit.v1', 'true'],
-    ['otp.channel.v1', 'app'],
+    // The cached channel is bound to the pairing that confirmed it.
+    ['otp.channel.v1', JSON.stringify({ connectionId: IMPORTER_A, channel: 'app' })],
     [CONNECTION_KEY, JSON.stringify(pairFor(IMPORTER_A))],
   ]);
   held = [message('old', '481920')];

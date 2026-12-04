@@ -184,7 +184,7 @@ describe('autoSubmitFromMessage', () => {
     });
 
     await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('failed');
-    expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
+    expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
   });
 
   it('tells a lost send apart from never having sent at all', async () => {
@@ -209,7 +209,12 @@ describe('the persisted one-shot ledger', () => {
     const { ports: p, submitted } = ports({ claim });
 
     await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('not-allowed');
-    expect(claim).toHaveBeenCalledWith('pair-1', 'req-1', LIVE.deadline);
+    expect(claim).toHaveBeenCalledWith({
+      connectionId: 'pair-1',
+      requestId: 'req-1',
+      code: '481920',
+      expiresAt: LIVE.deadline,
+    });
     expect(submitted).toEqual([]);
   });
 
@@ -230,7 +235,7 @@ describe('the persisted one-shot ledger', () => {
     const { ports: p } = ports({ claim: jest.fn().mockResolvedValue(true), markSpent });
 
     await expect(autoSubmitFromMessage('Your code is 481920', p)).resolves.toBe('submitted');
-    expect(markSpent).toHaveBeenCalledWith('pair-1', '481920');
+    expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
   });
 });
 

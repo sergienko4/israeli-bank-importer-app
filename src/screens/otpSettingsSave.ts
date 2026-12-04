@@ -80,7 +80,11 @@ async function publishChannel({
   if (!isCurrent()) {
     return;
   }
-  const cached = await cacheOtpChannel(next, connection.baseUrl, isCurrent);
+  const cached = await cacheOtpChannel(
+    { channel: next, connectionId: connection.connectionId ?? '' },
+    connection.baseUrl,
+    isCurrent,
+  );
   // Ownership can change while the cache write awaits the gate: a late answer
   // must not overwrite another importer's warning or success feedback.
   if (cached === 'stale' || !isCurrent()) {

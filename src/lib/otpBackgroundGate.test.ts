@@ -32,14 +32,20 @@ function session() {
  * A code ready to send over a loaded session.
  * @param loaded - The session the code goes over.
  * @param claim - The caller's answer when the send claims its start.
+ * @param open - Whether the importer is still waiting for the code.
  * @returns The send, for request `req-1`.
  */
-function send(loaded: PairedSession, claim: () => boolean = () => true): CodeSend {
+function send(
+  loaded: PairedSession,
+  claim: () => boolean = () => true,
+  open: () => boolean = () => true,
+): CodeSend {
   return {
     session: loaded,
     requestId: 'req-1',
     code: '481920',
     claim,
+    stillOpen: open,
     reserve: () => Promise.resolve(true),
     releaseClaim: () => Promise.resolve(),
   };
@@ -184,6 +190,53 @@ describe('submitWhileAllowed', () => {
 
     await expect(submitWhileAllowed(stopped)).rejects.toBeInstanceOf(SendRefusedError);
     expect(releaseClaim).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing once the request window closed before the send came due', async () => {
+    // The reservation is taken before the send waits its turn behind another
+    // lane, so the importer's deadline can pass while it is queued.
+    switches(true);
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const expired = {
+      ...send(
+        session(),
+        () => true,
+        () => false,
+      ),
+      releaseClaim,
+    };
+
+    await expect(submitWhileAllowed(expired)).rejects.toBeInstanceOf(SendRefusedError);
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('re-checks the request window in the step that sends, not when it queued', async () => {
+    switches(true);
+    let open = true;
+    let releaseLane: () => void = () => undefined;
+    const holding = withOtpLane(
+      'req-1',
+      () =>
+        new Promise<void>((resolve) => {
+          releaseLane = resolve;
+        }),
+    );
+    const sending = submitWhileAllowed(
+      send(
+        session(),
+        () => true,
+        () => open,
+      ),
+    );
+
+    await Promise.resolve();
+    open = false;
+    releaseLane();
+    await holding;
+
+    await expect(sending).rejects.toBeInstanceOf(SendRefusedError);
     expect(mockSubmit).not.toHaveBeenCalled();
   });
 

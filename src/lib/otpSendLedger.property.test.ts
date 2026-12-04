@@ -1,8 +1,9 @@
 /**
- * Property: one automatic send per request, whatever the pairing or request id.
+ * Property: one automatic send per request and one use per code, whatever the
+ * pairing, request id or code.
  *
- * The persisted claim is the only thing that makes this hold across a process
- * restart, so it must be true for every id pair, not just the fixtures.
+ * The persisted reservation is the only thing that makes this hold across a
+ * process restart, so it must be true for every id pair, not just the fixtures.
  */
 import { assert, asyncProperty, string } from 'fast-check';
 
@@ -45,17 +46,22 @@ function storage(): SendLedgerStorage & { readonly values: Map<string, string> }
   };
 }
 
-describe('the automatic-send claim', () => {
-  it('holds for every connection and request id', async () => {
+describe('the automatic-send reservation', () => {
+  it('holds for every connection, request id and code', async () => {
     await assert(
       asyncProperty(
         string({ minLength: 1 }),
         string({ minLength: 1 }),
-        async (connectionId, requestId) => {
+        string({ minLength: 1 }),
+        async (connectionId, requestId, code) => {
           const ledger = createSendLedger(storage(), () => NOW);
-          const first = await ledger.claim(connectionId, requestId, NOW + 60_000);
-          const second = await ledger.claim(connectionId, requestId, NOW + 60_000);
-          return first && !second;
+          const reserve = (id: string): Promise<boolean> =>
+            ledger.claim({ connectionId, requestId: id, code, expiresAt: NOW + 60_000 });
+          const first = await reserve(requestId);
+          const second = await reserve(requestId);
+          // A second request may not spend the same code either.
+          const other = await reserve(`${requestId}-other`);
+          return first && !second && !other;
         },
       ),
       { numRuns: 50 },

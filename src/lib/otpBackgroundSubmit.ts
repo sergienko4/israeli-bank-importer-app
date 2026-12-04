@@ -69,23 +69,35 @@ export interface CodeSend {
    */
   readonly claim: () => boolean;
   /**
-   * Checks the persisted spent-code record and claims the request's one
-   * automatic send.
+   * Reports whether the importer is still waiting for this code.
+   *
+   * The reservation is taken before the send waits its turn behind a switch
+   * write, so a send can be queued past the request's deadline or the
+   * ten-minute cap. Asked in the same synchronous step as {@link claim}, so a
+   * window that closed while the send waited refuses it rather than posting a
+   * code the importer has already given up on.
+   */
+  readonly stillOpen: () => boolean;
+  /**
+   * Checks the persisted spent-code record and reserves the request's one
+   * automatic send and the one use of its code, in a single write.
    *
    * Runs inside the per-request lane, immediately before the switches are read
    * and the request starts, so the read, the check and the write are ordered
-   * with every other send for the same request. False means the request is
-   * already claimed, the code may already have been judged, the ledger ports
+   * with every other send for the same request. Reserving the code as well
+   * stops a second request from sending it while this POST is in flight, or
+   * after a restart before it settled. False means the request or the code is
+   * already reserved, the code may already have been judged, the ledger ports
    * are missing, or the records cannot be read; the send must not start and
    * nothing may be released.
    */
   readonly reserve: () => Promise<boolean>;
   /**
-   * Releases the claim {@link reserve} took when the send is refused before the
-   * request starts.
+   * Releases the reservations {@link reserve} took when the send is refused
+   * before the request starts.
    *
    * Runs inside the lane too, so a send still queued when its caller gives up
-   * cannot leave the request claimed after it is refused.
+   * cannot leave the request or the code reserved after it is refused.
    */
   readonly releaseClaim: () => Promise<void>;
 }
@@ -109,14 +121,14 @@ export interface BackgroundSubmitPorts {
   readonly submit: (send: CodeSend) => Promise<SaveResult>;
   /** The current time, injected so expiry is testable. */
   readonly now: () => number;
-  /** Claims the one automatic send for a request; optional for pure tests. */
-  readonly claim?: (connectionId: string, requestId: string, expiresAt: number) => Promise<boolean>;
-  /** Releases a claim after a send that never started. */
-  readonly release?: (connectionId: string, requestId: string) => Promise<void>;
+  /** Claims the one automatic send for a request and its code; optional for pure tests. */
+  readonly claim?: (reservation: LedgerClaimInput) => Promise<boolean>;
+  /** Releases both reservations after a send that never started. */
+  readonly release?: (reservation: Omit<LedgerClaimInput, 'expiresAt'>) => Promise<void>;
   /** Records a code that may already have reached the importer. */
-  readonly markSpent?: (connectionId: string, code: string) => Promise<void>;
+  readonly markSpent?: (use: LedgerCodeUse) => Promise<void>;
   /** Reports whether a code may already have reached the importer. */
-  readonly isSpent?: (connectionId: string, code: string) => Promise<boolean>;
+  readonly isSpent?: (use: LedgerCodeUse) => Promise<boolean>;
   /**
    * How long the caller will keep waiting. Once it returns, nothing keeps the
    * process running, so a send starts only with at least `MIN_SEND_MS` left.
@@ -137,6 +149,14 @@ interface LedgerClaimInput {
   readonly code: string;
   /** When the importer stops waiting. */
   readonly expiresAt: number;
+}
+
+/** One code, as the spent-code record keys it. */
+interface LedgerCodeUse {
+  /** The pairing the code belongs to. */
+  readonly connectionId: string;
+  /** The code read from the message. */
+  readonly code: string;
 }
 
 /**
@@ -169,17 +189,23 @@ export function ledgerClaim(
         ) {
           return false;
         }
-        if (await isSpent(input.connectionId, input.code)) {
+        if (await isSpent({ connectionId: input.connectionId, code: input.code })) {
           return false;
         }
-        reserved = await claim(input.connectionId, input.requestId, input.expiresAt);
+        reserved = await claim(input);
         return reserved;
       } catch {
         return false;
       }
     },
     releaseClaim: async () => {
-      if (reserved) await release?.(input.connectionId, input.requestId);
+      if (reserved) {
+        await release?.({
+          connectionId: input.connectionId,
+          requestId: input.requestId,
+          code: input.code,
+        });
+      }
     },
   };
 }
@@ -343,6 +369,7 @@ async function send(
       ...target,
       code,
       claim: () => ports.remainingMs() >= MIN_SEND_MS,
+      stillOpen: () => ports.now() < target.deadline,
       reserve,
       releaseClaim,
     });
@@ -368,7 +395,7 @@ async function classify(
   result: SaveResult,
   { ports, connectionId, code }: SpentContext,
 ): Promise<BackgroundSubmitOutcome> {
-  await ports.markSpent?.(connectionId, code);
+  await ports.markSpent?.({ connectionId, code });
   if (result.ok) return 'submitted';
   return neverJudged(result.status) ? 'failed' : 'rejected';
 }
@@ -392,6 +419,6 @@ async function refused(
   if (error instanceof SendClaimedError || error instanceof SendRefusedError) {
     return 'not-allowed';
   }
-  await ports.markSpent?.(connectionId, code);
+  await ports.markSpent?.({ connectionId, code });
   return 'unknown';
 }

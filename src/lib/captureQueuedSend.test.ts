@@ -74,13 +74,13 @@ function serialDrain(): ReturnType<typeof createSerialDrain> {
       loadSession,
       getPending: () => Promise.resolve([LIVE]),
       submit: submitWhileAllowed,
-      claim: (connectionId, requestId) => {
+      claim: ({ connectionId, requestId }) => {
         const key = `${connectionId}:${requestId}`;
         if (claims.has(key)) return Promise.resolve(false);
         claims.add(key);
         return Promise.resolve(true);
       },
-      release: (connectionId, requestId) => {
+      release: ({ connectionId, requestId }) => {
         claims.delete(`${connectionId}:${requestId}`);
         return Promise.resolve();
       },
@@ -130,7 +130,8 @@ beforeEach(() => {
   const storage = new Map([
     ['otp.autoRead.v1', 'true'],
     ['otp.autoSubmit.v1', 'true'],
-    ['otp.channel.v1', 'app'],
+    // The cached channel is bound to the pairing that confirmed it.
+    ['otp.channel.v1', JSON.stringify({ connectionId: 'pair-1', channel: 'app' })],
     ['importer.connection.v2', JSON.stringify(CONNECTION)],
   ]);
   mockedGet.mockImplementation((key) => Promise.resolve(storage.get(key) ?? null));

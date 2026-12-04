@@ -271,7 +271,7 @@ describe('one automatic send per request, over the real ledger', () => {
 
     expect(outcome).toBe('not-allowed');
     expect(mockedSubmit).toHaveBeenCalledTimes(1);
-    await expect(ledger.isSpent('pair-1', '111111')).resolves.toBe(true);
+    await expect(ledger.isSpent({ connectionId: 'pair-1', code: '111111' })).resolves.toBe(true);
   });
 
   it('releases the claim when the send is refused before it starts', async () => {

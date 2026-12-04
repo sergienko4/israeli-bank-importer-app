@@ -23,6 +23,7 @@
  * Message bodies are read here and never persisted or logged by this module.
  */
 import type { SaveResult } from '../api/manifest';
+import { currentPairing } from '../auth/pairingGeneration';
 import {
   type BackgroundSubmitPorts,
   ledgerClaim,
@@ -66,8 +67,6 @@ export interface StashDrainPorts extends BackgroundSubmitPorts {
   readonly stillOwned: () => boolean;
   /** How long is left before the lock behind this run is released. */
   readonly remainingMs: () => number;
-  /** Reports whether a code may already have reached the importer. */
-  readonly isSpent?: (connectionId: string, code: string) => Promise<boolean>;
 }
 
 /**
@@ -164,7 +163,7 @@ async function withoutSpent(
   await Promise.all(
     codes.map(async (code) => {
       try {
-        verdicts.set(code, await isSpent(connectionId, code));
+        verdicts.set(code, await isSpent({ connectionId, code }));
       } catch {
         verdicts.set(code, true);
       }
@@ -233,7 +232,7 @@ interface Choice {
  * @returns What became of the code.
  */
 async function spendChoice(ports: StashDrainPorts, choice: Choice): Promise<StashDrainOutcome> {
-  const { session, connectionId, requestId, code, copies } = choice;
+  const { session, connectionId, requestId, code } = choice;
   const allowance = sendWindow(ports);
   if (allowance === null) return 'superseded';
   const { reserve, releaseClaim } = ledgerClaim(ports, {
@@ -243,14 +242,23 @@ async function spendChoice(ports: StashDrainPorts, choice: Choice): Promise<Stas
     expiresAt: choice.expiresAt,
   });
   const result = await sent(
-    (claim) => ports.submit({ session, requestId, code, claim, reserve, releaseClaim }),
+    (claim) =>
+      ports.submit({
+        session,
+        requestId,
+        code,
+        claim,
+        stillOpen: () => ports.now() < choice.expiresAt,
+        reserve,
+        releaseClaim,
+      }),
     ports,
     allowance,
   );
   if (result === 'claimed') return 'ambiguous';
   if (result === 'abandoned') return 'superseded';
   if (result === 'not-allowed') return 'not-allowed';
-  const copiesNow = await freshCopies(ports, code, copies);
+  const copiesNow = await freshCopies(ports, choice);
   return settle(ports, choice, { result, copies: copiesNow });
 }
 
@@ -405,12 +413,13 @@ async function settle(
   const drop = (id: string): Promise<void> => ports.consume(id);
   const record = (id: string): Promise<void> => ports.markAttempt(id, choice.requestId);
   const spend = (id: string): Promise<void> => ports.markAttempt(id, STASH_SPENT);
+  const use = { connectionId: choice.connectionId, code: choice.code };
   if (result === 'unknown') {
-    await ports.markSpent?.(choice.connectionId, choice.code);
+    await ports.markSpent?.(use);
     await acknowledgeEach(acknowledged, orElse(drop, spend));
     return 'unknown';
   }
-  await ports.markSpent?.(choice.connectionId, choice.code);
+  await ports.markSpent?.(use);
   if (result.ok) {
     await acknowledgeEach(acknowledged, orElse(drop, spend));
     return 'submitted';
@@ -423,20 +432,30 @@ async function settle(
  * Re-reads the held messages after the send, so a copy that arrived while the
  * request was in flight is acknowledged too.
  *
+ * The re-list must belong to the pairing that sent. A sign-in that lands while
+ * the request is in flight replaces the stash, and the replacement's messages
+ * are captured for another importer; acknowledging one of them because it
+ * happens to carry the same code would consume a message this send never
+ * answered. The pairing is checked on both sides of the await, because the
+ * change can land while the list is being read.
+ *
  * @param ports - The injected outside world.
- * @param code - The submitted code.
- * @param snapshot - The pre-send copies, used when the re-read fails.
- * @returns Every live copy of the code known now.
+ * @param choice - The code, the copies it had before the send, and the pairing
+ *   that sent it.
+ * @returns Every live copy of the code known now, from the sending pairing.
  */
 async function freshCopies(
   ports: StashDrainPorts,
-  code: string,
-  snapshot: readonly StashedMessage[],
+  choice: Choice,
 ): Promise<readonly StashedMessage[]> {
+  const { code, copies, session } = choice;
+  if (currentPairing() !== session.pairing) return copies;
   try {
-    return stashedCopiesOf(liveStashEntries(await ports.list(), ports.now()), code, ports.now());
+    const listed = await ports.list();
+    if (currentPairing() !== session.pairing) return copies;
+    return stashedCopiesOf(liveStashEntries(listed, ports.now()), code, ports.now());
   } catch {
-    return snapshot;
+    return copies;
   }
 }
 

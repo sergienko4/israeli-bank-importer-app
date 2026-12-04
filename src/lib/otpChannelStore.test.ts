@@ -3,7 +3,8 @@
  *
  * This cache is what lets the SMS receiver know the importer still collects
  * codes in this app. A device that cannot answer that question has no business
- * keeping bank messages, so every failure has to read as "not the app channel".
+ * keeping bank messages, so every failure has to read as "not the app channel",
+ * and an answer given for one pairing must never be read for another.
  */
 import * as SecureStore from 'expo-secure-store';
 
@@ -21,6 +22,8 @@ jest.mock('expo-secure-store');
 const mocked = SecureStore as jest.Mocked<typeof SecureStore>;
 
 const KEY = 'otp.channel.v1';
+const CONNECTION_KEY = 'importer.connection.v2';
+const CONN = 'pair-1';
 
 /**
  * Backs the secure-store mock with a plain record for the current test.
@@ -40,35 +43,89 @@ function wireSecureStore(): Record<string, string> {
   return store;
 }
 
+/**
+ * Stores the pairing the cache is meant to belong to.
+ * @param store - The backing record.
+ * @param connectionId - The pairing id to store.
+ */
+function pair(store: Record<string, string>, connectionId: string): void {
+  store[CONNECTION_KEY] = JSON.stringify({
+    connectionId,
+    baseUrl: 'https://importer.local',
+    accessToken: 'a',
+    refreshToken: 'r',
+    expiresAt: 0,
+  });
+}
+
+/**
+ * Stores a channel answer the way the store writes it.
+ * @param store - The backing record.
+ * @param connectionId - The pairing that confirmed it.
+ * @param channel - The channel it confirmed.
+ */
+function cache(store: Record<string, string>, connectionId: string, channel: string): void {
+  store[KEY] = JSON.stringify({ connectionId, channel });
+}
+
 beforeEach(() => {
   jest.resetAllMocks();
 });
 
 describe('loadOtpChannelIsApp', () => {
   it('is false before the importer has ever been asked', async () => {
-    wireSecureStore();
+    const store = wireSecureStore();
+    pair(store, CONN);
 
     await expect(loadOtpChannelIsApp()).resolves.toBe(false);
   });
 
   it('is true once the importer reported the app channel', async () => {
-    wireSecureStore();
-    await saveOtpChannel('app');
+    const store = wireSecureStore();
+    pair(store, CONN);
+    await saveOtpChannel({ channel: 'app', connectionId: CONN });
 
     await expect(loadOtpChannelIsApp()).resolves.toBe(true);
   });
 
   it('is false once the user moves collection to Telegram', async () => {
-    wireSecureStore();
-    await saveOtpChannel('app');
-    await saveOtpChannel('telegram');
+    const store = wireSecureStore();
+    pair(store, CONN);
+    await saveOtpChannel({ channel: 'app', connectionId: CONN });
+    await saveOtpChannel({ channel: 'telegram', connectionId: CONN });
+
+    await expect(loadOtpChannelIsApp()).resolves.toBe(false);
+  });
+
+  it('refuses an answer a different pairing confirmed', async () => {
+    // A sign-in stores its connection before it clears this cache, so a crash
+    // or a failed delete in between leaves the old importer's answer behind.
+    const store = wireSecureStore();
+    pair(store, 'pair-2');
+    cache(store, CONN, 'app');
+
+    await expect(loadOtpChannelIsApp()).resolves.toBe(false);
+  });
+
+  it('refuses an entry written before answers were bound to a pairing', async () => {
+    const store = wireSecureStore();
+    pair(store, CONN);
+    store[KEY] = 'app';
+
+    await expect(loadOtpChannelIsApp()).resolves.toBe(false);
+  });
+
+  it('is false when the device is not paired at all', async () => {
+    const store = wireSecureStore();
+    cache(store, CONN, 'app');
 
     await expect(loadOtpChannelIsApp()).resolves.toBe(false);
   });
 
   it('treats a value it does not recognise as another channel', async () => {
     const store = wireSecureStore();
-    store[KEY] = 'App';
+    pair(store, CONN);
+    cache(store, CONN, 'App');
 
     await expect(loadOtpChannelIsApp()).resolves.toBe(false);
   });
@@ -78,13 +135,53 @@ describe('loadOtpChannelIsApp', () => {
 
     await expect(loadOtpChannelIsApp()).resolves.toBe(false);
   });
+
+  it('refuses a value it was already reading when the cache was marked stale', async () => {
+    const store = wireSecureStore();
+    pair(store, CONN);
+    cache(store, CONN, 'app');
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mocked.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === KEY) await held;
+      return store[key] ?? null;
+    });
+
+    const read = loadOtpChannelIsApp();
+    markOtpChannelStale();
+    release();
+
+    await expect(read).resolves.toBe(false);
+    await clearOtpChannel();
+  });
 });
 
 describe('saveOtpChannel', () => {
   it('surfaces a failed write instead of silently dropping it', async () => {
     mocked.setItemAsync.mockRejectedValue(new Error('keystore locked'));
 
-    await expect(saveOtpChannel('app')).rejects.toThrow('keystore locked');
+    await expect(saveOtpChannel({ channel: 'app', connectionId: CONN })).rejects.toThrow(
+      'keystore locked',
+    );
+  });
+
+  it('closes the read path before a failed write releases the queue', async () => {
+    // The caller marks the cache stale too, but only after the switch queue is
+    // released. A background send waiting behind this write would otherwise
+    // read the old value and still post.
+    const store = wireSecureStore();
+    pair(store, CONN);
+    cache(store, CONN, 'app');
+    mocked.setItemAsync.mockRejectedValue(new Error('keystore locked'));
+
+    await expect(saveOtpChannel({ channel: 'telegram', connectionId: CONN })).rejects.toThrow(
+      'keystore locked',
+    );
+
+    await expect(loadOtpChannelIsApp()).resolves.toBe(false);
+    await clearOtpChannel();
   });
 
   it('revalidates the owner after waiting in the capture-switch queue', async () => {
@@ -99,7 +196,7 @@ describe('saveOtpChannel', () => {
 
     let owned = true;
     const confirmed = jest.fn();
-    const write = saveOtpChannel('app', () => owned, confirmed);
+    const write = saveOtpChannel({ channel: 'app', connectionId: CONN }, () => owned, confirmed);
     owned = false;
     release();
 
@@ -113,7 +210,18 @@ describe('saveOtpChannel', () => {
   it('rejects when the owner changed before the queued write', async () => {
     wireSecureStore();
 
-    await expect(saveOtpChannel('app', () => false)).rejects.toBeInstanceOf(StaleChannelOwnerError);
+    await expect(
+      saveOtpChannel({ channel: 'app', connectionId: CONN }, () => false),
+    ).rejects.toBeInstanceOf(StaleChannelOwnerError);
+    expect(mocked.setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('refuses to publish an answer it cannot attribute to a pairing', async () => {
+    wireSecureStore();
+
+    await expect(saveOtpChannel({ channel: 'app', connectionId: '' })).rejects.toBeInstanceOf(
+      StaleChannelOwnerError,
+    );
     expect(mocked.setItemAsync).not.toHaveBeenCalled();
   });
 
@@ -121,7 +229,7 @@ describe('saveOtpChannel', () => {
     wireSecureStore();
     const confirmed = jest.fn();
 
-    await saveOtpChannel('app', () => true, confirmed);
+    await saveOtpChannel({ channel: 'app', connectionId: CONN }, () => true, confirmed);
 
     expect(confirmed).toHaveBeenCalledTimes(1);
     expect(confirmed.mock.invocationCallOrder[0]).toBeLessThan(
@@ -133,32 +241,55 @@ describe('saveOtpChannel', () => {
 describe('markOtpChannelStale', () => {
   it('refuses to read app from a key whose delete failed', async () => {
     const store = wireSecureStore();
-    store[KEY] = 'app';
+    pair(store, CONN);
+    cache(store, CONN, 'app');
     markOtpChannelStale();
 
     await expect(loadOtpChannelIsApp()).resolves.toBe(false);
-    await saveOtpChannel('app');
+    await saveOtpChannel({ channel: 'app', connectionId: CONN });
   });
 
   it('publishes app again once the new importer confirms it', async () => {
     const store = wireSecureStore();
-    store[KEY] = 'app';
+    pair(store, CONN);
+    cache(store, CONN, 'app');
     markOtpChannelStale();
 
-    await saveOtpChannel('app');
+    await saveOtpChannel({ channel: 'app', connectionId: CONN });
 
     await expect(loadOtpChannelIsApp()).resolves.toBe(true);
   });
 
   it('clears the mark when the delete succeeds', async () => {
     const store = wireSecureStore();
-    store[KEY] = 'app';
+    pair(store, CONN);
+    cache(store, CONN, 'app');
     markOtpChannelStale();
 
     await clearOtpChannel();
     // The key is gone, so a later value written here is a fresh publication.
-    store[KEY] = 'app';
+    cache(store, CONN, 'app');
 
     await expect(loadOtpChannelIsApp()).resolves.toBe(true);
+  });
+
+  it('closes the read path before a failed delete releases the queue', async () => {
+    // A read queued behind the clear runs as soon as its turn ends, before the
+    // caller's own catch can mark the cache stale.
+    const store = wireSecureStore();
+    pair(store, CONN);
+    cache(store, CONN, 'app');
+    mocked.deleteItemAsync.mockRejectedValueOnce(new Error('keystore locked'));
+
+    const clearing = clearOtpChannel();
+    let queuedRead: boolean | undefined;
+    const queued = writeSwitch(async () => {
+      queuedRead = await loadOtpChannelIsApp();
+    });
+
+    await expect(clearing).rejects.toThrow('keystore locked');
+    await queued;
+    expect(queuedRead).toBe(false);
+    await clearOtpChannel();
   });
 });

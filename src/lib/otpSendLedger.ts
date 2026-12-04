@@ -3,28 +3,32 @@
  *
  * Two records live here:
  *
- * - A claim, keyed by connection and request, records that the one automatic
- *   send for a request has been spent. The in-memory pairing counter resets on
- *   every process start, and a headless task often runs in a fresh process, so
- *   the claim must live beside the stored connection instead.
+ * - A reservation, keyed by connection and request and by connection and code,
+ *   records that the one automatic send for a request has been spent, and that
+ *   the code it carries has been offered to the importer. The in-memory pairing
+ *   counter resets on every process start, and a headless task often runs in a
+ *   fresh process, so the reservation must live beside the stored connection
+ *   instead. Both keys are written by one read-modify-write: reserving only the
+ *   request would let a second request claim the same code while the first
+ *   request's POST was still in flight, or after a restart before it settled.
  * - A spent-code record, keyed by connection and code, keeps a code that may
  *   already have reached the bank from answering a later request. It lasts
- *   longer than the native stash TTL, so a twin that arrives after the mark
- *   cannot outlive it.
+ *   longer than the reservation and than the native stash TTL, so a twin that
+ *   arrives after the reservation lapses cannot outlive it.
  *
  * Both records are hashed before they reach SecureStore: the code itself is
  * never written. Every method fails closed — a record that cannot be read, a
- * corrupt file, or a missing connection or request id is treated as already
- * claimed — except release, which can only widen the next opportunity after a
+ * corrupt file, or a missing connection, request or code is treated as already
+ * reserved — except release, which can only widen the next opportunity after a
  * send that never started, and markSpent, whose failure leaves a code reusable
- * by a later request but cannot reopen this request's claim.
+ * by a later request but cannot reopen this request's reservation.
  *
- * A claim is held for the full ten-minute cap from the moment it is taken. The
- * caller only passes a window anchored to a `createdAt` that is not in the
+ * A reservation is held for the full ten-minute cap from the moment it is taken.
+ * The caller only passes a window anchored to a `createdAt` that is not in the
  * future, and the hold outlasts a deadline the importer later extends for the
  * same request. The one assumption left is that the importer keeps a request's
  * id and `createdAt` stable: a later `createdAt` for the same id would move the
- * window past the claim. That is recorded as a needs-validation item.
+ * window past the reservation. That is recorded as a needs-validation item.
  *
  * The read-modify-write is serialised in this process. SecureStore has no
  * compare-and-set, so two JavaScript runtimes can still race; the importer's
@@ -47,7 +51,7 @@ export interface SendLedgerStorage {
 const CLAIMS_KEY = 'otp.autoSend.claims.v1';
 const SPENT_KEY = 'otp.spentCodes.v1';
 
-/** How long a claim is held from the moment it is taken, matching the window. */
+/** How long a reservation is held from the moment it is taken, matching the window. */
 const MAX_CLAIM_MS = MAX_EXPECTATION_MS;
 
 /** How long a spent code is remembered; longer than the stash TTL. */
@@ -70,9 +74,17 @@ async function serial<T>(run: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/** One stored file: the request reservations and the code reservations. */
+interface LedgerFile {
+  /** Request reservations, keyed by a hash of connection and request id. */
+  readonly requests: Record<string, number>;
+  /** Code reservations, keyed by a hash of connection and code. */
+  readonly codes: Record<string, number>;
+}
+
 /**
- * Parses the entries object, rejecting anything that is not a number map.
- * @param value - The parsed `entries` value.
+ * Parses one entry map, rejecting anything that is not a number map.
+ * @param value - The parsed map.
  * @returns The entries, or null when the shape is not one this ledger wrote.
  */
 function parseEntries(value: unknown): Record<string, number> | null {
@@ -87,19 +99,28 @@ function parseEntries(value: unknown): Record<string, number> | null {
 /**
  * Parses a stored ledger. Null means corrupt, which must fail closed; an empty
  * or absent file is an empty ledger.
+ *
+ * A file written before the code reservation existed has no `codes` map. It is
+ * read as an empty one rather than rejected, so a claim taken by an older
+ * version still blocks its request while the upgrade lands.
  * @param raw - The stored text.
- * @returns The entries, or null when the file is corrupt.
+ * @returns The file, or null when the file is corrupt.
  */
-function parseFile(raw: string | null): Record<string, number> | null {
+function parseFile(raw: string | null): LedgerFile | null {
   if (raw === null || raw === '') {
-    return {};
+    return { requests: {}, codes: {} };
   }
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       return null;
     }
-    return parseEntries((parsed as { entries?: unknown }).entries);
+    const file = parsed as { entries?: unknown; codes?: unknown };
+    const requests = parseEntries(file.entries);
+    if (requests === null) return null;
+    if (file.codes === undefined) return { requests, codes: {} };
+    const codes = parseEntries(file.codes);
+    return codes === null ? null : { requests, codes };
   } catch {
     return null;
   }
@@ -141,44 +162,60 @@ interface LedgerContext {
 async function mutate(
   context: LedgerContext,
   key: string,
-  change: (entries: Record<string, number>, at: number) => Record<string, number> | null,
+  change: (file: LedgerFile, at: number) => LedgerFile | null,
 ): Promise<boolean> {
   const raw = await context.storage.read(key);
-  const entries = parseFile(raw);
-  if (entries === null) {
+  const file = parseFile(raw);
+  if (file === null) {
     return false;
   }
   const at = context.now();
-  const next = change(prune(entries, at), at);
+  const next = change({ requests: prune(file.requests, at), codes: prune(file.codes, at) }, at);
   if (next === null) {
     return false;
   }
-  await context.storage.write(key, JSON.stringify({ entries: next }));
+  await context.storage.write(key, JSON.stringify({ entries: next.requests, codes: next.codes }));
   return true;
 }
 
-/** One request whose automatic send is being claimed. */
-interface ClaimInput {
+/** One request whose automatic send is being reserved. */
+export interface SendReservation {
+  /** The pairing the code and request belong to. */
   readonly connectionId: string;
+  /** The importer's id for the request. */
   readonly requestId: string;
+  /** The code the send would submit. */
+  readonly code: string;
+  /** When the importer stops waiting. */
   readonly expiresAt: number;
 }
 
+/** One code offered to the importer. */
+export interface CodeUse {
+  /** The pairing the code belongs to. */
+  readonly connectionId: string;
+  /** The code read from the message. */
+  readonly code: string;
+}
+
 /**
- * Claims the one automatic send for a request.
+ * Reserves the one automatic send for a request and the one use of its code.
  *
- * The claim is held for the full cap from the moment it is taken, not only
- * until the importer's current deadline. A deadline the importer later extends
- * for the same request therefore cannot reopen it; a shorter deadline costs at
- * most a same-id request being refused until the cap.
+ * Both keys are written together, so a request that starts while another
+ * request's send for the same code is still in flight is refused: the code is
+ * already reserved even though no answer has arrived. The reservation is held
+ * for the full cap from the moment it is taken, not only until the importer's
+ * current deadline. A deadline the importer later extends for the same request
+ * therefore cannot reopen it; a shorter deadline costs at most a same-id
+ * request being refused until the cap.
  *
  * @param context - The storage and clock.
- * @param input - The pairing, request and deadline.
- * @returns False when already claimed, the id is missing, the deadline cannot
- *   support a send, or the store failed.
+ * @param input - The pairing, request, code and deadline.
+ * @returns False when either key is already reserved, an id is missing, the
+ *   deadline cannot support a send, or the store failed.
  */
-async function claimEntry(context: LedgerContext, input: ClaimInput): Promise<boolean> {
-  if (input.connectionId === '' || input.requestId === '') {
+async function claimEntry(context: LedgerContext, input: SendReservation): Promise<boolean> {
+  if (input.connectionId === '' || input.requestId === '' || input.code === '') {
     return false;
   }
   return serial(async () => {
@@ -186,14 +223,22 @@ async function claimEntry(context: LedgerContext, input: ClaimInput): Promise<bo
       if (!Number.isFinite(input.expiresAt)) {
         return false;
       }
-      const digest = await hashKey(`${input.connectionId}:${input.requestId}`);
-      return await mutate(context, CLAIMS_KEY, (entries, at) => {
+      const requestKey = await hashKey(`${input.connectionId}:${input.requestId}`);
+      const codeKey = await hashKey(`${input.connectionId}:${input.code}`);
+      return await mutate(context, CLAIMS_KEY, (file, at) => {
         // A deadline that has already passed cannot name a send worth making;
-        // storing it would report a claim that the next read prunes away.
-        if (input.expiresAt <= at || Object.hasOwn(entries, digest)) {
+        // storing it would report a reservation that the next read prunes away.
+        if (input.expiresAt <= at) {
           return null;
         }
-        return { ...entries, [digest]: at + MAX_CLAIM_MS };
+        if (Object.hasOwn(file.requests, requestKey) || Object.hasOwn(file.codes, codeKey)) {
+          return null;
+        }
+        const until = at + MAX_CLAIM_MS;
+        return {
+          requests: { ...file.requests, [requestKey]: until },
+          codes: { ...file.codes, [codeKey]: until },
+        };
       });
     } catch {
       return false;
@@ -202,37 +247,43 @@ async function claimEntry(context: LedgerContext, input: ClaimInput): Promise<bo
 }
 
 /**
- * Releases a claim after a send that never started.
+ * Releases a reservation after a send that never started.
+ *
+ * Both keys go together: nothing reached the importer, so neither the request
+ * nor the code is spent. Called only for the send that took them, so it cannot
+ * remove a reservation another send owns.
  * @param context - The storage and clock.
- * @param input - The pairing and request.
+ * @param input - The pairing, request and code.
  */
 async function releaseEntry(
   context: LedgerContext,
-  input: Omit<ClaimInput, 'expiresAt'>,
+  input: Omit<SendReservation, 'expiresAt'>,
 ): Promise<void> {
   if (input.connectionId === '') {
     return;
   }
   await serial(async () => {
     try {
-      const digest = await hashKey(`${input.connectionId}:${input.requestId}`);
-      await mutate(context, CLAIMS_KEY, (entries) => {
-        if (!Object.hasOwn(entries, digest)) {
+      const requestKey = await hashKey(`${input.connectionId}:${input.requestId}`);
+      const codeKey = await hashKey(`${input.connectionId}:${input.code}`);
+      await mutate(context, CLAIMS_KEY, (file) => {
+        const ownsRequest = Object.hasOwn(file.requests, requestKey);
+        const ownsCode = Object.hasOwn(file.codes, codeKey);
+        if (!ownsRequest && !ownsCode) {
           return null;
         }
-        return Object.fromEntries(Object.entries(entries).filter(([key]) => key !== digest));
+        const drop = (entries: Record<string, number>, key: string): Record<string, number> =>
+          Object.fromEntries(Object.entries(entries).filter(([stored]) => stored !== key));
+        return {
+          requests: ownsRequest ? drop(file.requests, requestKey) : file.requests,
+          codes: ownsCode ? drop(file.codes, codeKey) : file.codes,
+        };
       });
     } catch {
-      // A claim that cannot be released expires with the request; a manual
-      // retry is still available.
+      // A reservation that cannot be released expires with the request; a
+      // manual retry is still available.
     }
   });
-}
-
-/** One submitted code. */
-interface CodeInput {
-  readonly connectionId: string;
-  readonly code: string;
 }
 
 /**
@@ -240,20 +291,20 @@ interface CodeInput {
  * @param context - The storage and clock.
  * @param input - The pairing and code.
  */
-async function markSpentEntry(context: LedgerContext, input: CodeInput): Promise<void> {
+async function markSpentEntry(context: LedgerContext, input: CodeUse): Promise<void> {
   if (input.connectionId === '') {
     return;
   }
   await serial(async () => {
     try {
       const digest = await hashKey(`${input.connectionId}:${input.code}`);
-      await mutate(context, SPENT_KEY, (entries, at) => ({
-        ...entries,
-        [digest]: at + SPENT_TTL_MS,
+      await mutate(context, SPENT_KEY, (file, at) => ({
+        requests: { ...file.requests, [digest]: at + SPENT_TTL_MS },
+        codes: file.codes,
       }));
     } catch {
-      // The code still expires with the stash; the request claim already stops a
-      // second automatic send for this request.
+      // The code still expires with the stash; the request reservation already
+      // stops a second automatic send for this request.
     }
   });
 }
@@ -264,7 +315,7 @@ async function markSpentEntry(context: LedgerContext, input: CodeInput): Promise
  * @param input - The pairing and code.
  * @returns True when spent, the id is missing, or the record cannot be read.
  */
-async function isSpentEntry(context: LedgerContext, input: CodeInput): Promise<boolean> {
+async function isSpentEntry(context: LedgerContext, input: CodeUse): Promise<boolean> {
   if (input.connectionId === '') {
     return true;
   }
@@ -272,11 +323,11 @@ async function isSpentEntry(context: LedgerContext, input: CodeInput): Promise<b
     try {
       const digest = await hashKey(`${input.connectionId}:${input.code}`);
       const raw = await context.storage.read(SPENT_KEY);
-      const entries = parseFile(raw);
-      if (entries === null) {
+      const file = parseFile(raw);
+      if (file === null) {
         return true;
       }
-      return Object.hasOwn(prune(entries, context.now()), digest);
+      return Object.hasOwn(prune(file.requests, context.now()), digest);
     } catch {
       return true;
     }
@@ -285,14 +336,17 @@ async function isSpentEntry(context: LedgerContext, input: CodeInput): Promise<b
 
 /** The automatic-send ledger. */
 export interface SendLedger {
-  /** Claims the one automatic send for a request; false means already spent. */
-  readonly claim: (connectionId: string, requestId: string, expiresAt: number) => Promise<boolean>;
-  /** Releases a claim after a send that never started. */
-  readonly release: (connectionId: string, requestId: string) => Promise<void>;
+  /**
+   * Reserves the one automatic send for a request and the one use of its code;
+   * false means either is already reserved.
+   */
+  readonly claim: (reservation: SendReservation) => Promise<boolean>;
+  /** Releases both reservations after a send that never started. */
+  readonly release: (reservation: Omit<SendReservation, 'expiresAt'>) => Promise<void>;
   /** Records a code that may already have reached the importer. */
-  readonly markSpent: (connectionId: string, code: string) => Promise<void>;
+  readonly markSpent: (use: CodeUse) => Promise<void>;
   /** Reports whether a code may already have reached the importer. */
-  readonly isSpent: (connectionId: string, code: string) => Promise<boolean>;
+  readonly isSpent: (use: CodeUse) => Promise<boolean>;
 }
 
 /**
@@ -307,11 +361,10 @@ export function createSendLedger(
 ): SendLedger {
   const context = { storage, now };
   return {
-    claim: (connectionId, requestId, expiresAt) =>
-      claimEntry(context, { connectionId, requestId, expiresAt }),
-    release: (connectionId, requestId) => releaseEntry(context, { connectionId, requestId }),
-    markSpent: (connectionId, code) => markSpentEntry(context, { connectionId, code }),
-    isSpent: (connectionId, code) => isSpentEntry(context, { connectionId, code }),
+    claim: (reservation) => claimEntry(context, reservation),
+    release: (reservation) => releaseEntry(context, reservation),
+    markSpent: (use) => markSpentEntry(context, use),
+    isSpent: (use) => isSpentEntry(context, use),
   };
 }
 

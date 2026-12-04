@@ -105,7 +105,7 @@ export async function loadBackgroundCaptureAllowed(): Promise<boolean> {
  *   or the code may already have been judged; or whatever the send threw.
  */
 export function submitWhileAllowed(send: CodeSend): Promise<SaveResult> {
-  const { session, requestId, code, claim, reserve, releaseClaim } = send;
+  const { session, requestId, code, claim, stillOpen, reserve, releaseClaim } = send;
   // Take the same lane the foreground prompt uses before reading the switches:
   // a send that waited behind another one must not act on the permission and
   // pairing it observed before the wait.
@@ -114,7 +114,9 @@ export function submitWhileAllowed(send: CodeSend): Promise<SaveResult> {
     const started = await startIfAllowed(
       () => loadBackgroundCaptureAllowed().catch(() => false),
       () => submitOtpUnattended(session, requestId, code),
-      () => currentPairing() === session.pairing && claim(),
+      // The window is re-checked here, not only when the claim was taken: the
+      // send may have waited behind a switch write past the deadline or the cap.
+      () => currentPairing() === session.pairing && stillOpen() && claim(),
     );
     if (started === null) {
       await releaseClaim();

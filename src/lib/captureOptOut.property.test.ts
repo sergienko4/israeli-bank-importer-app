@@ -39,7 +39,7 @@ type Switch = 'auto-read' | 'auto-submit' | 'channel';
 const TURN_OFF: Record<Switch, () => Promise<void>> = {
   'auto-read': () => saveOtpAutoRead(false),
   'auto-submit': () => saveOtpAutoSubmit(false),
-  channel: () => saveOtpChannel('telegram'),
+  channel: () => saveOtpChannel({ channel: 'telegram', connectionId: 'pair-1' }),
 };
 
 describe('turning capture off while it runs (property)', () => {
@@ -56,7 +56,19 @@ describe('turning capture off while it runs (property)', () => {
           const storage = new Map<string, string>([
             ['otp.autoRead.v1', 'true'],
             ['otp.autoSubmit.v1', 'true'],
-            ['otp.channel.v1', 'app'],
+            // The cached channel is bound to the pairing that confirmed it, and
+            // the gate reads that pairing from the same store.
+            ['otp.channel.v1', JSON.stringify({ connectionId: 'pair-1', channel: 'app' })],
+            [
+              'importer.connection.v2',
+              JSON.stringify({
+                connectionId: 'pair-1',
+                baseUrl: BASE_URL,
+                accessToken: 'access-0',
+                refreshToken: 'refresh-0',
+                expiresAt: NOW + TOKEN_TTL,
+              }),
+            ],
           ]);
           const events: string[] = [];
           const later = <T>(effect: () => T): Promise<T> =>
@@ -111,13 +123,13 @@ describe('turning capture off while it runs (property)', () => {
               loadSession: () => loader(),
               getPending: () => later(() => [LIVE]),
               submit: submitWhileAllowed,
-              claim: (connectionId, requestId) => {
+              claim: ({ connectionId, requestId }) => {
                 const key = `${connectionId}:${requestId}`;
                 if (claims.has(key)) return Promise.resolve(false);
                 claims.add(key);
                 return Promise.resolve(true);
               },
-              release: (connectionId, requestId) => {
+              release: ({ connectionId, requestId }) => {
                 claims.delete(`${connectionId}:${requestId}`);
                 return Promise.resolve();
               },

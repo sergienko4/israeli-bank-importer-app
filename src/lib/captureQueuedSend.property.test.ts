@@ -43,7 +43,8 @@ const CONNECTION: Connection = {
 const STORAGE = new Map([
   ['otp.autoRead.v1', 'true'],
   ['otp.autoSubmit.v1', 'true'],
-  ['otp.channel.v1', 'app'],
+  // The cached channel is bound to the pairing that confirmed it.
+  ['otp.channel.v1', JSON.stringify({ connectionId: 'pair-1', channel: 'app' })],
   ['importer.connection.v2', JSON.stringify(CONNECTION)],
 ]);
 /** A wait that is usually short, and sometimes long enough to outlast a send. */
@@ -136,13 +137,13 @@ describe('a held code sent against its deadline (property)', () => {
                 })(),
               getPending: () => Promise.resolve([live]),
               submit: submitWhileAllowed,
-              claim: (connectionId, requestId) => {
+              claim: ({ connectionId, requestId }) => {
                 const key = `${connectionId}:${requestId}`;
                 if (claims.has(key)) return Promise.resolve(false);
                 claims.add(key);
                 return Promise.resolve(true);
               },
-              release: (connectionId, requestId) => {
+              release: ({ connectionId, requestId }) => {
                 claims.delete(`${connectionId}:${requestId}`);
                 return Promise.resolve();
               },

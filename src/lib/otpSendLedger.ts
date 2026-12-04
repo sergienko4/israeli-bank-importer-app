@@ -243,6 +243,18 @@ async function mutate(
   return true;
 }
 
+/**
+ * Tells whether the spent record may name a code at a given time.
+ * @param spent - The spent record.
+ * @param codeKey - The code's digest.
+ * @param at - The time every other check of the same claim uses.
+ * @returns True when it does, or when the time is behind an expiry the record
+ *   dropped.
+ */
+function mayBeSpent(spent: LedgerFile, codeKey: string, at: number): boolean {
+  return at < spent.forgotten || Object.hasOwn(prune(spent.requests, at), codeKey);
+}
+
 /** One request whose automatic send is being reserved. */
 export interface SendReservation {
   /** The pairing the code and request belong to. */
@@ -284,8 +296,8 @@ export interface CodeUse {
  * @param context - The storage and clock.
  * @param input - The pairing, request, code and deadline.
  * @returns False when either key is already reserved, a send here is still
- *   running with the code, an id is missing, the deadline cannot support a
- *   send, or the store failed.
+ *   running with the code, the code may be spent, an id is missing, the
+ *   deadline cannot support a send, or the store failed.
  */
 async function claimEntry(context: LedgerContext, input: SendReservation): Promise<boolean> {
   if (input.connectionId === '' || input.requestId === '' || input.code === '') {
@@ -302,6 +314,11 @@ async function claimEntry(context: LedgerContext, input: SendReservation): Promi
       // once its stored hold has lapsed, and its release must clear only its
       // own mark.
       if (context.sending.has(codeKey)) return false;
+      // A send whose hold has lapsed can record the code between a caller's
+      // own check and here. It is judged at the same time as the deadline, so
+      // a clock step between reads cannot pass one check and fail the other.
+      const spent = parseFile(await context.storage.read(SPENT_KEY));
+      if (spent === null) return false;
       const taken = await mutate(context, CLAIMS_KEY, (file, at) => {
         // A deadline that has already passed cannot name a send worth making;
         // storing it would report a reservation that the next read prunes away.
@@ -310,7 +327,7 @@ async function claimEntry(context: LedgerContext, input: SendReservation): Promi
         if (input.expiresAt <= at || input.expiresAt > at + MAX_CLAIM_MS) {
           return null;
         }
-        if (at < file.forgotten) {
+        if (at < file.forgotten || mayBeSpent(spent, codeKey, at)) {
           return null;
         }
         if (Object.hasOwn(file.requests, requestKey) || Object.hasOwn(file.codes, codeKey)) {

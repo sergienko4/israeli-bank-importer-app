@@ -304,6 +304,36 @@ describe('createSendLedger', () => {
     await expect(reserve('req-3')).resolves.toBe(false);
   });
 
+  it('refuses a code recorded as spent after the caller last checked it', async () => {
+    // The first send's hold has lapsed, so only the spent record it writes
+    // between the second caller's check and its claim says the code was used.
+    await expect(ledger.claim({ ...RESERVED, expiresAt: now + MINUTE })).resolves.toBe(true);
+    now = NOW + 30 * MINUTE;
+    await expect(ledger.isSpent(RESERVED)).resolves.toBe(false);
+    await ledger.markSpent(RESERVED);
+
+    await expect(
+      ledger.claim({ ...RESERVED, requestId: 'req-2', expiresAt: now + MINUTE }),
+    ).resolves.toBe(false);
+  });
+
+  it('judges the spent record at the time the claim is taken', async () => {
+    // The clock steps back while the claims file is read. A spent entry judged
+    // before the step would look expired at a time it still names the code.
+    const expiry = NOW + 5 * MINUTE;
+    const entries = { [mockDigest(`pair-1:${CODE}`)]: expiry };
+    storage.values.set('otp.spentCodes.v1', JSON.stringify({ entries }));
+    now = expiry + 1000;
+    const read = storage.read;
+    jest.spyOn(storage, 'read').mockImplementation((key) => {
+      if (key === 'otp.autoSend.claims.v1') now = expiry - 1000;
+      return read(key);
+    });
+
+    const claim = ledger.claim({ ...RESERVED, expiresAt: expiry + MINUTE });
+    await expect(claim).resolves.toBe(false);
+  });
+
   it('refuses a code this process is still sending after its stored hold lapses', async () => {
     // That send may still reach the importer. A second send of the code would
     // spend another attempt, and the first one's release would clear the
@@ -481,14 +511,7 @@ describe('createSendLedger', () => {
 
   it('fails closed when the claims file is corrupt', async () => {
     storage.values.set('otp.autoSend.claims.v1', '{not json');
-    await expect(
-      ledger.claim({
-        connectionId: 'pair-1',
-        requestId: 'req-1',
-        code: CODE,
-        expiresAt: NOW + MINUTE,
-      }),
-    ).resolves.toBe(false);
+    await expect(ledger.claim({ ...RESERVED, expiresAt: NOW + MINUTE })).resolves.toBe(false);
   });
 
   it('fails closed when the code reservations are corrupt', async () => {
@@ -496,28 +519,14 @@ describe('createSendLedger', () => {
       'otp.autoSend.claims.v1',
       JSON.stringify({ entries: {}, codes: { a: 'soon' } }),
     );
-    await expect(
-      ledger.claim({
-        connectionId: 'pair-1',
-        requestId: 'req-1',
-        code: CODE,
-        expiresAt: NOW + MINUTE,
-      }),
-    ).resolves.toBe(false);
+    await expect(ledger.claim({ ...RESERVED, expiresAt: NOW + MINUTE })).resolves.toBe(false);
   });
 
   it('fails closed when the dropped expiry is corrupt', async () => {
     const stored = JSON.stringify({ entries: {}, codes: {}, forgotten: 'soon' });
     storage.values.set('otp.autoSend.claims.v1', stored);
     storage.values.set('otp.spentCodes.v1', stored);
-    await expect(
-      ledger.claim({
-        connectionId: 'pair-1',
-        requestId: 'req-1',
-        code: CODE,
-        expiresAt: NOW + MINUTE,
-      }),
-    ).resolves.toBe(false);
+    await expect(ledger.claim({ ...RESERVED, expiresAt: NOW + MINUTE })).resolves.toBe(false);
     await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
   });
 
@@ -546,22 +555,19 @@ describe('createSendLedger', () => {
     ).resolves.toBe(true);
   });
 
-  it('fails closed when the spent file is corrupt', async () => {
-    storage.values.set('otp.spentCodes.v1', '[]');
+  it.each([
+    ['corrupt', '[]'],
+    ['behind its dropped expiry', JSON.stringify({ entries: {}, forgotten: NOW + 1 })],
+  ])('fails closed when the spent file is %s', async (_label, raw) => {
+    storage.values.set('otp.spentCodes.v1', raw);
     await expect(ledger.isSpent({ connectionId: 'pair-1', code: CODE })).resolves.toBe(true);
+    await expect(ledger.claim({ ...RESERVED, expiresAt: NOW + MINUTE })).resolves.toBe(false);
   });
 
   it('refuses a claim when the claims file is empty text', async () => {
     // The ledger never writes empty text, so it cannot prove nothing was sent.
     storage.values.set('otp.autoSend.claims.v1', '');
-    await expect(
-      ledger.claim({
-        connectionId: 'pair-1',
-        requestId: 'req-1',
-        code: CODE,
-        expiresAt: NOW + MINUTE,
-      }),
-    ).resolves.toBe(false);
+    await expect(ledger.claim({ ...RESERVED, expiresAt: NOW + MINUTE })).resolves.toBe(false);
   });
 
   it('treats a code as spent when the spent file is empty text', async () => {

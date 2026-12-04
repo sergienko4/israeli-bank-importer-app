@@ -205,6 +205,7 @@ describe('changing the pairing while capture runs (property)', () => {
             claim: () => Promise.resolve(true),
             release: () => Promise.resolve(),
             isSpent: () => Promise.resolve(false),
+            spentAmong: () => Promise.resolve(new Set<string>()),
             markSpent: () => Promise.resolve(),
             now: () => NOW,
             remainingMs: () => 60_000,

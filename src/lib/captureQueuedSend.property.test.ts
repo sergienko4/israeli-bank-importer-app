@@ -115,6 +115,7 @@ describe('a held code sent against its deadline (property)', () => {
             },
           ];
           let acknowledged = false;
+          const claims = new Set<string>();
           mockedSubmit.mockReset();
           mockedSubmit.mockImplementation(() => {
             events.push('sent');
@@ -136,6 +137,19 @@ describe('a held code sent against its deadline (property)', () => {
                 })(),
               getPending: () => Promise.resolve([live]),
               submit: submitWhileAllowed,
+              claim: ({ connectionId, requestId }) => {
+                const key = `${connectionId}:${requestId}`;
+                if (claims.has(key)) return Promise.resolve(false);
+                claims.add(key);
+                return Promise.resolve(true);
+              },
+              release: ({ connectionId, requestId }) => {
+                claims.delete(`${connectionId}:${requestId}`);
+                return Promise.resolve();
+              },
+              isSpent: () => Promise.resolve(false),
+              spentAmong: () => Promise.resolve(new Set<string>()),
+              markSpent: () => Promise.resolve(),
               now: Date.now,
               list: () => Promise.resolve([...held]),
               consume: (id) => {

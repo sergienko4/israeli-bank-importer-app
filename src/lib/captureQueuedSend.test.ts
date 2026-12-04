@@ -43,6 +43,7 @@ const CONNECTION: Connection = {
 
 let held: StashedMessage[];
 let spent: string[];
+let claims: Set<string>;
 let drainHeld: ReturnType<typeof createSerialDrain>;
 /** Frees every queue a test held, so one failing test cannot stall the next. */
 let releases: (() => void)[];
@@ -73,6 +74,19 @@ function serialDrain(): ReturnType<typeof createSerialDrain> {
       loadSession,
       getPending: () => Promise.resolve([LIVE]),
       submit: submitWhileAllowed,
+      claim: ({ connectionId, requestId }) => {
+        const key = `${connectionId}:${requestId}`;
+        if (claims.has(key)) return Promise.resolve(false);
+        claims.add(key);
+        return Promise.resolve(true);
+      },
+      release: ({ connectionId, requestId }) => {
+        claims.delete(`${connectionId}:${requestId}`);
+        return Promise.resolve();
+      },
+      isSpent: () => Promise.resolve(false),
+      spentAmong: () => Promise.resolve(new Set<string>()),
+      markSpent: () => Promise.resolve(),
       now: Date.now,
       list: () => Promise.resolve([...held]),
       consume: (id) => {
@@ -127,6 +141,7 @@ beforeEach(() => {
     { id: 'msg-1', body: 'Your code is 481920', sender: 'BANK', receivedAt: NOW, attempted: [] },
   ];
   spent = [];
+  claims = new Set();
   releases = [];
   drainHeld = serialDrain();
 });

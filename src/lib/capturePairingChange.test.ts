@@ -143,6 +143,7 @@ function ledgerPorts() {
       return Promise.resolve();
     },
     isSpent: () => Promise.resolve(false),
+    spentAmong: () => Promise.resolve(new Set<string>()),
     markSpent: () => Promise.resolve(),
   };
 }
@@ -184,6 +185,7 @@ describe('a drain that loaded the session before the user moved away', () => {
         loadSession,
         getPending: () => Promise.resolve([LIVE]),
         submit: submitWhileAllowed,
+        ...ledgerPorts(),
         now: () => NOW,
         list: async () => {
           reads += 1;

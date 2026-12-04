@@ -1,4 +1,5 @@
 import type { SaveResult } from '../api/manifest';
+import { SendClaimedError } from './otpBackgroundSubmit';
 import { SendRefusedError } from './otpCaptureSwitch';
 import { ACK_MARGIN_MS, MIN_SEND_MS, SUBMIT_DEADLINE_MS, TASK_BUDGET_MS } from './otpDeadline';
 import { STASH_SPENT, STASH_TTL_MS, type StashedMessage } from './otpStash';
@@ -11,12 +12,19 @@ import { drainStash } from './otpStashDrain';
  *
  * This runs unattended, so the acknowledgement is the security control. A
  * submitted message must be consumed exactly once, a rejected one must be
- * recorded so it is never sent again, and a transient failure must leave the
- * message untouched so a later attempt can still use it.
+ * recorded so it is never sent again, and a send with no verdict — no answer,
+ * or one the importer gave without judging the code — must take every copy out
+ * of circulation: the request reached the importer, which may have forwarded
+ * the code before failing.
  */
 
 const NOW = 1_700_000_000_000;
-const SESSION = { baseUrl: 'https://importer.local', token: 't', pairing: 0 };
+const SESSION = {
+  baseUrl: 'https://importer.local',
+  token: 't',
+  pairing: 0,
+  connectionId: 'pair-1',
+};
 const LIVE = { id: 'req-1', bankId: 'onezero', createdAt: NOW, deadline: NOW + 60_000 };
 
 /**
@@ -58,11 +66,24 @@ function ports(overrides: Partial<StashDrainPorts> = {}) {
     },
     loadSession: () => Promise.resolve(SESSION),
     getPending: () => Promise.resolve([LIVE]),
-    submit: ({ requestId, code, claim }) => {
-      if (!claim()) return Promise.reject(new SendRefusedError());
-      submitted.push({ id: requestId, code });
-      return Promise.resolve({ ok: true });
+    // Mirrors the gate: the window is read before the claim is taken, and again
+    // with the caller's own claim in the step that sends.
+    submit: ({ requestId, code, claim, stillOpen, reserve, releaseClaim }) => {
+      if (!stillOpen()) return Promise.reject(new SendRefusedError());
+      return reserve().then((reserved) => {
+        if (!reserved) return Promise.reject(new SendClaimedError());
+        if (!stillOpen() || !claim()) {
+          return releaseClaim().then(() => Promise.reject(new SendRefusedError()));
+        }
+        submitted.push({ id: requestId, code });
+        return Promise.resolve({ ok: true });
+      });
     },
+    claim: () => Promise.resolve(true),
+    release: () => Promise.resolve(),
+    isSpent: () => Promise.resolve(false),
+    spentAmong: () => Promise.resolve(new Set<string>()),
+    markSpent: () => Promise.resolve(),
     now: () => NOW,
     stillOwned: () => true,
     remainingMs: () => TASK_BUDGET_MS,
@@ -111,22 +132,27 @@ describe('drainStash', () => {
     expect(attempts.map((attempt) => attempt.id).sort()).toEqual(['msg-1', 'msg-2']);
   });
 
-  // A 502 from a reverse proxy means the importer never judged the code. Burning
-  // the message on it would throw away a code that is still perfectly good.
+  // A 502 from a reverse proxy proves the request reached the importer, but not
+  // that the code never reached the bank: the importer may have forwarded it
+  // and failed on the way back. That is a lost verdict rather than a failure, so
+  // the code is spent, leaves circulation, and the retry loop stops.
   it.each([500, 502, 503, 504, 408, 429])(
-    'keeps the message when the importer answers %i',
+    'takes the code out of circulation when the importer answers %i',
     async (status) => {
+      const markSpent = jest.fn().mockResolvedValue(undefined);
       const {
         ports: p,
         consumed,
         attempts,
       } = ports({
+        markSpent,
         submit: () => Promise.resolve({ ok: false, error: 'later', status }),
       });
 
-      await expect(drainStash(p)).resolves.toBe('failed');
+      await expect(drainStash(p)).resolves.toBe('unknown');
+      expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
+      expect(consumed).toEqual(['msg-1']);
       expect(attempts).toEqual([]);
-      expect(consumed).toEqual([]);
     },
   );
 
@@ -160,6 +186,48 @@ describe('drainStash', () => {
     expect(consumed).toEqual(['msg-1']);
     expect(attempts).toEqual([]);
   });
+
+  it('acknowledges a twin when the send outcome is unknown', async () => {
+    const markSpent = jest.fn();
+    const { ports: p, consumed } = ports({
+      list: () =>
+        Promise.resolve([
+          held({ id: 'msg-1' }),
+          held({ id: 'msg-2', body: 'Code: 481920 (resent)' }),
+        ]),
+      submit: () => Promise.reject(new Error('offline')),
+      markSpent,
+    });
+
+    await expect(drainStash(p)).resolves.toBe('unknown');
+    expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
+    expect(consumed.sort()).toEqual(['msg-1', 'msg-2']);
+  });
+
+  it.each([500, 502, 503, 504, 408, 429])(
+    'acknowledges a twin when the importer answers %i',
+    async (status) => {
+      const markSpent = jest.fn();
+      const {
+        ports: p,
+        attempts,
+        consumed,
+      } = ports({
+        list: () =>
+          Promise.resolve([
+            held({ id: 'msg-1' }),
+            held({ id: 'msg-2', body: 'Code: 481920 (resent)' }),
+          ]),
+        submit: () => Promise.resolve({ ok: false, error: 'later', status }),
+        markSpent,
+      });
+
+      await expect(drainStash(p)).resolves.toBe('unknown');
+      expect(markSpent).toHaveBeenCalledWith({ connectionId: 'pair-1', code: '481920' });
+      expect(consumed.sort()).toEqual(['msg-1', 'msg-2']);
+      expect(attempts).toEqual([]);
+    },
+  );
 
   it('takes the code out of circulation when the send never answers', async () => {
     // Nothing underneath the send enforces a deadline, and an importer that
@@ -543,7 +611,7 @@ describe('drainStash', () => {
     });
 
     await expect(drainStash(p)).resolves.toBe('submitted');
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
     expect(submitted).toHaveLength(1);
   });
 
@@ -581,12 +649,14 @@ describe('drainStash', () => {
   it('records nothing when capture was switched off before the send', async () => {
     // The code never left the device, so it is neither spent nor judged. The
     // switch-off that refused it also empties the stash.
+    const markSpent = jest.fn();
     const {
       ports: p,
       submitted,
       consumed,
       attempts,
     } = ports({
+      markSpent,
       submit: () => Promise.reject(new SendRefusedError()),
     });
 
@@ -594,5 +664,6 @@ describe('drainStash', () => {
     expect(submitted).toEqual([]);
     expect(consumed).toEqual([]);
     expect(attempts).toEqual([]);
+    expect(markSpent).not.toHaveBeenCalled();
   });
 });

@@ -213,30 +213,37 @@ describe('submitWhileAllowed', () => {
   });
 
   it('re-checks the request window in the step that sends, not when it queued', async () => {
+    // The send can wait behind a switch write after it took its reservation.
+    // The window must be read in the turn that starts the POST, not before.
     switches(true);
     let open = true;
-    let releaseLane: () => void = () => undefined;
-    const holding = withOtpLane(
-      'req-1',
-      () =>
-        new Promise<void>((resolve) => {
-          releaseLane = resolve;
-        }),
-    );
-    const sending = submitWhileAllowed(
-      send(
+    let releaseTurn: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    const holding = writeSwitch(() => held);
+    const reserve = jest.fn().mockResolvedValue(true);
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const sending = submitWhileAllowed({
+      ...send(
         session(),
         () => true,
         () => open,
       ),
-    );
+      reserve,
+      releaseClaim,
+    });
 
-    await Promise.resolve();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(reserve).toHaveBeenCalledTimes(1);
     open = false;
-    releaseLane();
+    releaseTurn();
     await holding;
 
     await expect(sending).rejects.toBeInstanceOf(SendRefusedError);
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
     expect(mockSubmit).not.toHaveBeenCalled();
   });
 

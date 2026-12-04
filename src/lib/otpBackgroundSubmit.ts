@@ -326,9 +326,11 @@ export function neverJudged(status: number | undefined): boolean {
  * failure would invite a caller to send the same code again, and a bank grants
  * only a handful of attempts before it locks the request out.
  *
- * A refusal the importer never made is separated out for the opposite reason. A
- * 503 says the code was not looked at, so reporting it as a refusal would strand
- * an unspent code over an outage that clears in seconds.
+ * A refusal the importer never made is separated out too, but only in what it
+ * tells the user. A 503 is reported as `failed` rather than `rejected`, so the
+ * user is asked to type the code instead of being told it was wrong; the code
+ * itself is still recorded as spent, because the request reached the importer
+ * and an automatic retry could not prove the bank never saw it.
  *
  * A send refused as it would have started is the one throw that proves nothing
  * went out.

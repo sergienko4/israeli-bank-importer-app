@@ -143,6 +143,16 @@ export class StaleChannelOwnerError extends Error {
   }
 }
 
+/** Removes a stored value that can no longer be trusted, if the store allows it. */
+async function dropUntrusted(): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(CHANNEL_KEY);
+  } catch {
+    // The in-memory mark still closes this process; the next publication
+    // replaces the value.
+  }
+}
+
 /**
  * Caches the channel the importer just reported, for the pairing that asked.
  *
@@ -178,8 +188,11 @@ export async function saveOtpChannel(
       await SecureStore.setItemAsync(CHANNEL_KEY, JSON.stringify({ connectionId, channel }));
     } catch (error) {
       // The stored value still names the pairing that was replaced. Close the
-      // read path before the queue releases, not after.
+      // read path before the queue releases, not after. The mark lives only in
+      // memory, so also try to remove the old value: a restart would otherwise
+      // read it again.
       stale = true;
+      await dropUntrusted();
       throw error;
     }
     stale = false;

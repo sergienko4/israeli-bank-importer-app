@@ -68,6 +68,20 @@ function cache(store: Record<string, string>, connectionId: string, channel: str
   store[KEY] = JSON.stringify({ connectionId, channel });
 }
 
+/**
+ * Publishes "app" for the current pairing through a write that succeeds.
+ *
+ * The stale mark lives in this module, not in the mocks, so an earlier test
+ * can leave it set. A successful write clears it, so a test that relies on the
+ * mark to close the read path first proves the path was open.
+ * @param store - The backing record.
+ */
+async function publishApp(store: Record<string, string>): Promise<void> {
+  pair(store, CONN);
+  await saveOtpChannel({ channel: 'app', connectionId: CONN });
+  await expect(loadOtpChannelIsApp()).resolves.toBe(true);
+}
+
 beforeEach(() => {
   jest.resetAllMocks();
 });
@@ -170,17 +184,36 @@ describe('saveOtpChannel', () => {
   it('closes the read path before a failed write releases the queue', async () => {
     // The caller marks the cache stale too, but only after the switch queue is
     // released. A background send waiting behind this write would otherwise
-    // read the old value and still post.
+    // read the old value and still post. The delete fails too, so only the
+    // in-memory mark stands between the read and the old value.
+    await publishApp(wireSecureStore());
+    mocked.setItemAsync.mockRejectedValueOnce(new Error('keystore locked'));
+    mocked.deleteItemAsync.mockRejectedValueOnce(new Error('keystore locked'));
+
+    const saving = saveOtpChannel({ channel: 'telegram', connectionId: CONN });
+    let queuedRead: boolean | undefined;
+    const queued = writeSwitch(async () => {
+      queuedRead = await loadOtpChannelIsApp();
+    });
+
+    await expect(saving).rejects.toThrow('keystore locked');
+    await queued;
+    expect(queuedRead).toBe(false);
+    await clearOtpChannel();
+  });
+
+  it('drops the old value after a failed write, so a restart cannot read it', async () => {
+    // The stale mark lives in memory and ends with the process; the stored
+    // value would otherwise answer the next process's first read.
     const store = wireSecureStore();
-    pair(store, CONN);
-    cache(store, CONN, 'app');
-    mocked.setItemAsync.mockRejectedValue(new Error('keystore locked'));
+    await publishApp(store);
+    mocked.setItemAsync.mockRejectedValueOnce(new Error('keystore locked'));
 
     await expect(saveOtpChannel({ channel: 'telegram', connectionId: CONN })).rejects.toThrow(
       'keystore locked',
     );
 
-    await expect(loadOtpChannelIsApp()).resolves.toBe(false);
+    expect(store[KEY]).toBeUndefined();
     await clearOtpChannel();
   });
 
@@ -276,9 +309,7 @@ describe('markOtpChannelStale', () => {
   it('closes the read path before a failed delete releases the queue', async () => {
     // A read queued behind the clear runs as soon as its turn ends, before the
     // caller's own catch can mark the cache stale.
-    const store = wireSecureStore();
-    pair(store, CONN);
-    cache(store, CONN, 'app');
+    await publishApp(wireSecureStore());
     mocked.deleteItemAsync.mockRejectedValueOnce(new Error('keystore locked'));
 
     const clearing = clearOtpChannel();

@@ -36,6 +36,8 @@
  *                        the builder receives no Expo token.
  *  12. secret delivery - every reusable call passes, by name, exactly the
  *                        secrets its callee declares and reads.
+ *  13. release tooling - a release job runs security helpers from the workflow
+ *                        revision, never from the tag it publishes.
  *
  * Usage:
  *   node scripts/check-release.mjs             # fixtures + the real check
@@ -116,6 +118,27 @@ const UPDATE_LOOKUP = 'scripts/find-matching-update.mjs';
 
 /** The local SMS APK builder that generates the Android project. */
 const SMS_BUILD_SCRIPT = 'scripts/build-sms-apk.mjs';
+
+/** Where a release job stages the tooling revision it did not build from. */
+const TOOLING_PATH = '.release-tools';
+
+/** The revision a release job takes its security helpers from. */
+const TOOLING_REF = '${{ github.sha }}';
+
+/** The step that copies the trusted helpers over the release tag's checkout. */
+const TOOLING_STEP = 'Install the release tooling';
+
+/** The helpers that must come from the tooling revision, not the release tag. */
+const TOOLING_HELPERS = [
+  'eas-env.mjs',
+  'verify-standard-apk.mjs',
+  'apply-updates-url.mjs',
+  'find-matching-update.mjs',
+  'standard-apk-replacement.mjs',
+];
+
+/** The composite actions that must come from the tooling revision. */
+const TOOLING_ACTIONS = ['setup-android-build', 'guard-apk-order'];
 
 /** The CLI that compares two real APK signing profiles. */
 const APK_SIGNATURE_CHECK = 'scripts/compare-apk-signatures.mjs';
@@ -765,18 +788,27 @@ function checkApkIdentity(workflows) {
     'if [ -f security/apk-signer.sha256 ]; then',
     'exit 0',
     'fi',
-    `PREVIOUS_TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' | grep -Fvx "$RELEASE_TAG" | head -1)`,
-    'if [ -z "$PREVIOUS_TAG" ]; then',
+    'FOUND=false',
+    'while IFS= read -r PREVIOUS_TAG; do',
+    'if [ -z "$PREVIOUS_TAG" ] || [ "$PREVIOUS_TAG" = "$RELEASE_TAG" ]; then',
+    'continue',
+    'fi',
+    `if gh release view "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name=="israeli-bank-importer.apk" and .state=="uploaded") | .name' | grep -q .; then`,
+    'gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/anchor"',
+    'FOUND=true',
+    'break',
+    'fi',
+    `done <<< "$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName')"`,
+    'if [ "$FOUND" != "true" ]; then',
     'echo "::error::No previous release APK and no security/apk-signer.sha256; add the committed signer digest (owner Q9)."',
     'exit 1',
     'fi',
-    'gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/anchor"',
   ];
   check(
     rule,
     typeof anchorStep?.run === 'string' &&
       JSON.stringify(logicalShellLines(anchorStep.run)) === JSON.stringify(expectedAnchor),
-    `${STANDARD_WORKFLOW} anchor lookup should run the pinned command and exclude the current tag`,
+    `${STANDARD_WORKFLOW} anchor lookup should pin the command, skip a release without a completed APK, and exclude the current tag`,
   );
   const smsJobs = new Map(jobsOf(workflows.get(SMS_WORKFLOW)?.doc));
   const publishSteps = Array.isArray(smsJobs.get('publish')?.steps)
@@ -1150,13 +1182,102 @@ function checkProvenance(workflows) {
         verifierId !== undefined && needsOf(job).includes(verifierId),
         `${name} job ${id} checks out code, so it should need the verify job`,
       );
-      for (const step of checkouts) {
+      // A job may take its security helpers from the workflow revision while it
+      // still builds the verified tag. The app checkout must stay on the
+      // verified commit; the tooling checkout must stay on the revision the
+      // workflow itself came from, so a tag cannot supply the verifier.
+      const tooling = checkouts.filter((step) => step.with?.path === TOOLING_PATH);
+      const app = checkouts.filter((step) => step.with?.path !== TOOLING_PATH);
+      check(
+        rule,
+        app.length === 1,
+        `${name} job ${id} should check the app out exactly once, found ${app.length}`,
+      );
+      for (const step of app) {
         check(
           rule,
           verifierId !== undefined && step.with?.ref === `\${{ needs.${verifierId}.outputs.sha }}`,
           `${name} job ${id} should check out ref: \${{ needs.<verify job>.outputs.sha }}, not ${JSON.stringify(step.with?.ref ?? null)}`,
         );
       }
+      check(
+        rule,
+        tooling.length <= 1,
+        `${name} job ${id} should stage the release tooling at most once`,
+      );
+      for (const step of tooling) {
+        const sparse = String(step.with?.['sparse-checkout'] ?? '');
+        check(
+          rule,
+          step.with?.ref === TOOLING_REF,
+          `${name} job ${id} should take the release tooling from ${TOOLING_REF}, not ${JSON.stringify(step.with?.ref ?? null)}`,
+        );
+        check(
+          rule,
+          step.with?.['persist-credentials'] === false,
+          `${name} job ${id} should not persist credentials for the release tooling`,
+        );
+        check(
+          rule,
+          sparse.includes('scripts') && sparse.includes('.github'),
+          `${name} job ${id} should sparse-check out scripts and .github for the release tooling`,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Asserts rule 13: every release job that runs a security helper loads it from
+ * the tooling revision, not from the release tag it builds. A tag cut before a
+ * helper existed would otherwise fail with MODULE_NOT_FOUND, and a tag could
+ * supply a verifier of its own.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ */
+function checkReleaseTooling(workflows) {
+  const rule = 'release tooling';
+  const usesTooling = (step) =>
+    TOOLING_HELPERS.some((helper) => String(step.run ?? '').includes(`scripts/${helper}`)) ||
+    TOOLING_ACTIONS.some((action) => step.uses === `./.github/actions/${action}`);
+  const expectedInstall = [
+    'mkdir -p .github/actions scripts',
+    'cp -R .release-tools/.github/actions/. .github/actions/',
+    'for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do',
+    'cp ".release-tools/scripts/$helper" "scripts/$helper"',
+    'done',
+    'rm -rf .release-tools',
+  ];
+  for (const [name, entry] of workflows) {
+    if (name !== STANDARD_WORKFLOW && name !== SMS_WORKFLOW) {
+      continue;
+    }
+    for (const [jobId, job] of jobsOf(entry.doc)) {
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      const firstUse = steps.findIndex(usesTooling);
+      if (firstUse < 0) {
+        continue;
+      }
+      const installs = steps.filter((step) => step.name === TOOLING_STEP);
+      const checkoutIndex = steps.findIndex((step) => step.with?.path === TOOLING_PATH);
+      const installIndex = steps.indexOf(installs[0]);
+      check(
+        rule,
+        installs.length === 1 &&
+          checkoutIndex >= 0 &&
+          checkoutIndex < installIndex &&
+          installIndex < firstUse,
+        `${name} job ${jobId} should stage the release tooling before the first helper`,
+      );
+      const install = installs[0];
+      check(
+        rule,
+        typeof install?.run === 'string' &&
+          JSON.stringify(logicalShellLines(install.run)) === JSON.stringify(expectedInstall) &&
+          (install?.if === undefined || install?.if === "steps.guard.outputs.run == 'true'") &&
+          install?.['continue-on-error'] === undefined,
+        `${name} job ${jobId} should install the pinned tooling helpers and remove the staging checkout`,
+      );
     }
   }
 }
@@ -1666,6 +1787,32 @@ function checkAssetSafety(workflows, actions) {
       presentStep.run.includes('size') &&
       presentStep.run.includes('cmp -s'),
     `${STANDARD_WORKFLOW} standard-present check should require state, size and a byte comparison`,
+  );
+  const expectedPresent = [
+    `ASSET=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name=="israeli-bank-importer.apk") | "\\(.state) \\(.size)"')`,
+    'STATE=${ASSET%% *}',
+    'SIZE=${ASSET#* }',
+    'if [ "$STATE" != "uploaded" ] || [ -z "$SIZE" ] || [ "$SIZE" -le 0 ]; then',
+    'echo "::error::The standard APK is missing from the release after upload."',
+    'echo "present=false" >> "$GITHUB_OUTPUT"',
+    'exit 1',
+    'fi',
+    'mkdir -p "$RUNNER_TEMP/present"',
+    'gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/present"',
+    'if cmp -s "$RUNNER_TEMP/present/israeli-bank-importer.apk" "$RUNNER_TEMP/release-apk/israeli-bank-importer.apk"; then',
+    'echo "present=true" >> "$GITHUB_OUTPUT"',
+    'else',
+    'echo "::error::The published standard APK does not match the APK built by this run."',
+    'echo "present=false" >> "$GITHUB_OUTPUT"',
+    'exit 1',
+    'fi',
+  ];
+  check(
+    rule,
+    presentStep?.if === 'always()' &&
+      typeof presentStep?.run === 'string' &&
+      JSON.stringify(logicalShellLines(presentStep.run)) === JSON.stringify(expectedPresent),
+    `${STANDARD_WORKFLOW} standard-present check should fail the job while reporting present=false, so restoration stays skipped and the recovery note runs`,
   );
   const backupCleanup = standardSteps.find((step) => step.name === 'Remove the preserved SMS APK');
   check(
@@ -2444,13 +2591,17 @@ function checkPrivilegedJobs(workflows) {
   const signingEnvironment = (job) =>
     job?.environment === 'release-signing' ||
     (typeof job?.environment === 'object' && job.environment?.name === 'release-signing');
-  const signingSecret = (job) => /ANDROID_KEYSTORE|ANDROID_KEY_PASSWORD/u.test(JSON.stringify(job));
+  // Workflow-level env is inherited by every job, so a read-only EAS job would
+  // otherwise hold a signing password that the job object never shows.
+  const signingSecret = (job, doc) =>
+    /ANDROID_KEYSTORE|ANDROID_KEY_PASSWORD/u.test(JSON.stringify(job)) ||
+    /ANDROID_KEYSTORE|ANDROID_KEY_PASSWORD/u.test(JSON.stringify(doc?.env ?? {}));
   const isPrivileged = (job, doc) => {
     const jobContents = job?.permissions?.contents;
     const jobWriteAll = job?.permissions === 'write-all';
     const effectiveWrite =
       jobContents === 'write' || jobWriteAll || (jobContents === undefined && workflowWrite(doc));
-    return effectiveWrite || signingEnvironment(job) || signingSecret(job);
+    return effectiveWrite || signingEnvironment(job) || signingSecret(job, doc);
   };
   for (const [name, entry] of workflows) {
     for (const [jobId, job] of jobsOf(entry.doc)) {
@@ -2485,6 +2636,19 @@ function checkPrivilegedJobs(workflows) {
 function checkSecretBoundary(workflows) {
   const rule = 'secret boundary';
   const doc = workflows.get(SMS_WORKFLOW)?.doc;
+  const standardDoc = workflows.get(STANDARD_WORKFLOW)?.doc;
+  const hasWorkflowSigningSecret = (workflow) =>
+    /ANDROID_KEYSTORE|ANDROID_KEY_PASSWORD/u.test(JSON.stringify(workflow?.env ?? {}));
+  check(
+    rule,
+    !hasWorkflowSigningSecret(doc),
+    `${SMS_WORKFLOW} should not define signing secrets at the workflow level`,
+  );
+  check(
+    rule,
+    !hasWorkflowSigningSecret(standardDoc),
+    `${STANDARD_WORKFLOW} should not define signing secrets at the workflow level`,
+  );
   const jobs = new Map(jobsOf(doc));
   const stepsOfJob = (job) => (Array.isArray(job?.steps) ? job.steps : []);
   const runsEas = (job) =>
@@ -2871,6 +3035,7 @@ export function collectReleaseFailures({
       checkChannel(workflows);
     }
     checkProvenance(workflows);
+    checkReleaseTooling(workflows);
     checkToken(workflows, actions);
     checkIsolation(workflows);
     checkOrchestration(workflows);
@@ -3832,13 +3997,13 @@ const FIXTURES = [
   {
     name: 'anchor exclusion only in a comment',
     rule: 'apk-identity',
-    message: /pinned command and exclude the current tag/u,
+    message: /skip a release without a completed APK, and exclude the current tag/u,
     mutate(workflows) {
       replaceInWorkflow(
         workflows,
         STANDARD_WORKFLOW,
-        '| grep -Fvx "$RELEASE_TAG" | head -1)',
-        '| # grep -Fvx "$RELEASE_TAG"\n          head -1)',
+        '            if [ -z "$PREVIOUS_TAG" ] || [ "$PREVIOUS_TAG" = "$RELEASE_TAG" ]; then',
+        '            # if [ -z "$PREVIOUS_TAG" ] || [ "$PREVIOUS_TAG" = "$RELEASE_TAG" ]; then\n            if [ -z "$PREVIOUS_TAG" ]; then',
       );
     },
   },
@@ -4008,13 +4173,13 @@ const FIXTURES = [
   {
     name: 'standard anchor can pick the current tag',
     rule: 'apk-identity',
-    message: /pinned command and exclude the current tag/u,
+    message: /skip a release without a completed APK, and exclude the current tag/u,
     mutate(workflows) {
       replaceInWorkflow(
         workflows,
         STANDARD_WORKFLOW,
-        '| grep -Fvx "$RELEASE_TAG" | head -1',
-        '| head -1',
+        'if [ -z "$PREVIOUS_TAG" ] || [ "$PREVIOUS_TAG" = "$RELEASE_TAG" ]; then',
+        'if [ -z "$PREVIOUS_TAG" ]; then',
       );
     },
   },
@@ -4340,10 +4505,129 @@ const FIXTURES = [
       );
     },
   },
+  {
+    name: 'workflow-level signing secret inherited by an EAS job',
+    rule: 'secret boundary',
+    message: /privileged and must not run the EAS CLI/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'preview-update.yml',
+        'permissions:\n  contents: read',
+        'permissions:\n  contents: read\nenv:\n  ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}',
+      );
+    },
+  },
+  {
+    name: 'workflow-level signing secret in the SMS release',
+    rule: 'secret boundary',
+    message: /should not define signing secrets at the workflow level/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        'permissions:\n  contents: read',
+        'permissions:\n  contents: read\nenv:\n  ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}',
+      );
+    },
+  },
+  {
+    name: 'standard-present succeeds when the asset is missing',
+    rule: 'asset safety',
+    message: /fail the job while reporting present=false/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '            echo "::error::The standard APK is missing from the release after upload."\n            echo "present=false" >> "$GITHUB_OUTPUT"\n            exit 1',
+        '            echo "::error::The standard APK is missing from the release after upload."\n            echo "present=false" >> "$GITHUB_OUTPUT"\n            exit 0',
+      );
+    },
+  },
+  {
+    name: 'standard-present succeeds on a byte mismatch',
+    rule: 'asset safety',
+    message: /fail the job while reporting present=false/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '            echo "::error::The published standard APK does not match the APK built by this run."\n            echo "present=false" >> "$GITHUB_OUTPUT"\n            exit 1',
+        '            echo "::error::The published standard APK does not match the APK built by this run."\n            echo "present=false" >> "$GITHUB_OUTPUT"\n            exit 0',
+      );
+    },
+  },
+  {
+    name: 'anchor ignores the asset state',
+    rule: 'apk-identity',
+    message: /skip a release without a completed APK/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, STANDARD_WORKFLOW, ' and .state=="uploaded"', '');
+    },
+  },
+  {
+    name: 'anchor stops at the first other tag',
+    rule: 'apk-identity',
+    message: /skip a release without a completed APK/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, STANDARD_WORKFLOW, '--limit 100', '--limit 1');
+    },
+  },
+  {
+    name: 'tooling checkout uses the release commit',
+    rule: 'provenance',
+    message: /take the release tooling from/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '          ref: ${{ github.sha }}\n          path: .release-tools',
+        '          ref: ${{ needs.verify.outputs.sha }}\n          path: .release-tools',
+      );
+    },
+  },
+  {
+    name: 'tooling checkout missing before a helper',
+    rule: 'release tooling',
+    message: /stage the release tooling before the first helper/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Check out the release tooling\n        # The update lookup is a trusted helper, not app code, so it comes from\n        # the workflow revision rather than from the release tag.\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          ref: ${{ github.sha }}\n          path: .release-tools\n          persist-credentials: false\n          sparse-checkout: |\n            scripts\n            .github\n',
+        '',
+      );
+    },
+  },
+  {
+    name: 'tooling installed after the keystore',
+    rule: 'release tooling',
+    message: /stage the release tooling before the first helper/u,
+    mutate(workflows) {
+      moveBuildStep(
+        workflows,
+        (step) => step.name === 'Install the release tooling',
+        (step) => step.name === 'Write the upload keystore',
+      );
+    },
+  },
+  {
+    name: 'tooling install body changed',
+    rule: 'release tooling',
+    message: /install the pinned tooling helpers/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        '          cp ".release-tools/scripts/$helper" "scripts/$helper"',
+        '          cp "scripts/$helper" "scripts/$helper"',
+      );
+    },
+  },
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 105;
+const MIN_FIXTURES = 115;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

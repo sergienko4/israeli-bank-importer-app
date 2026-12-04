@@ -121,6 +121,7 @@ that compiles on a GitHub runner rather than on EAS. It runs Gradle through
 its version, signer and signing-scheme profile from the standard APK they
 attached, and checks its runtime against the update on `production-sms`, the
 channel only it follows.
+
 `release-ota.yml` publishes each release to both channels, one matrix leg each.
 Its signing key lives in the `release-signing` Environment, limited to `main`.
 `sms-apk-check.yml` builds the same APK with a throwaway key on pull requests,
@@ -128,6 +129,12 @@ with no secrets, and runs the native module's JVM tests. `npm run check:release`
 in CI keeps the asset names, channels and tag provenance of these workflows in
 step with the app. Every release workflow first calls `verify-release-tag.yml`
 and checks out the commit it returns.
+
+A release job builds that verified tag but runs its security helpers from the
+workflow revision (`github.sha`) staged under `.release-tools`. A tag cut before
+a verifier, sanitizer or guard existed therefore still publishes, while a tag
+cannot substitute its own helper. `check:release` pins the staging checkout, the
+install step and the helper list.
 
 Every workflow that touches EAS starts with the same `EXPO_TOKEN` guard step, so
 a fork without an Expo account gets a green skip instead of a red run. Keep that

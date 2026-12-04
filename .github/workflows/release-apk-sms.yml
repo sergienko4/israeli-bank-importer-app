@@ -107,6 +107,27 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
       - if: steps.guard.outputs.run == 'true'
+        name: Check out the release tooling
+        # A tag cut before a helper existed must still run the sanitizer this
+        # workflow trusts, so stage the helpers from the workflow revision.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - if: steps.guard.outputs.run == 'true'
+        name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
+      - if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/setup-node
       - if: steps.guard.outputs.run == 'true'
         uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
@@ -186,6 +207,25 @@ jobs:
           # check cannot change what gets built.
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
+      - name: Check out the release tooling
+        # The signing job needs the sanitizer and the update-URL helper even
+        # when the tag predates them. Keep the app sources on the verified tag.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
       - uses: ./.github/actions/setup-node
       - uses: ./.github/actions/setup-android-build
       - name: Download the sanitized EAS environment
@@ -277,6 +317,25 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
+      - name: Check out the release tooling
+        # The update lookup is a trusted helper, not app code, so it comes from
+        # the workflow revision rather than from the release tag.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
       - uses: ./.github/actions/setup-node
       - uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
         with:
@@ -311,6 +370,25 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
+      - name: Check out the release tooling
+        # Verify the downloaded APK with the workflow revision's verifier and
+        # guard, which exist even when the release tag predates them.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
       - name: Ensure the APK tools
         run: |
           if [ -z "${ANDROID_HOME:-}" ]; then

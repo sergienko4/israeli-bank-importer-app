@@ -241,23 +241,40 @@ export async function restoreConnection(): Promise<Connection | null> {
     if (stored.state !== 'paired') {
       return null;
     }
-    const connection = ensureConnectionId(stored.connection);
-    if (connection === stored.connection) {
-      return connection;
+    if (stored.connection.connectionId !== undefined) {
+      return stored.connection;
     }
-    // Share the minted id with background work before the write, so a failed
-    // write cannot leave the foreground and a headless task using two ids for
-    // one pairing. Until a later launch saves it, the id lives only here.
-    processLedger.record(stored.connection, connection);
+    // An earlier restore or background load in this process may have minted an
+    // id it could not save. Reuse it rather than mint a second one, with the
+    // live refresh token so a save cannot persist one a renewal since retired.
+    // The access token and expiry stay the stored ones: the process ledger may
+    // hold a bearer a background renewal kept from storage, and handing it to
+    // the screen would skip the unlock.
+    const head = processLedger.current(stored.connection);
+    const known = head.connectionId;
+    const connection =
+      known === undefined
+        ? ensureConnectionId(stored.connection)
+        : { ...stored.connection, connectionId: known, refreshToken: head.refreshToken };
+    if (known === undefined) {
+      // Share the minted id with background work before the write, so a
+      // failed write cannot leave the foreground and a headless task using two
+      // ids for one pairing. Until a later launch saves it, the id lives only
+      // here.
+      processLedger.record(stored.connection, connection);
+      // The held messages were captured before the pairing had an id, so they
+      // cannot be attributed to it. Dropping them costs a code the user can
+      // type. They go before the id is stored: a process that dies in between
+      // then mints and drops again on the next launch, instead of finding an id
+      // and keeping messages it never attributed.
+      await forgetHeldMessages();
+    }
     try {
       await saveConnection(connection);
     } catch {
       // A failed write must not send a signed-in user back to the browser; the
       // id is used for this run and minted again on the next launch.
     }
-    // The held messages were captured before the pairing had an id, so they
-    // cannot be attributed to it. Dropping them costs a code the user can type.
-    await forgetHeldMessages();
     return connection;
   });
 }
@@ -270,12 +287,17 @@ export async function restoreConnection(): Promise<Connection | null> {
  * from it. A failed delete also marks the cached channel stale, so an unforced
  * gate application stays closed until a new channel is published.
  *
- * A failed delete is swallowed because the pairing itself has already been
- * adopted or removed, and reporting it as a failed sign-in would leave the
- * screen disagreeing with storage.
+ * A failed delete or window close is swallowed because the pairing itself has
+ * already been adopted or removed, and reporting it as a failed sign-in would
+ * leave the screen disagreeing with storage. The close fails only when the
+ * native context has gone; the forced gate closes the same window natively.
  */
 async function clearPairingArtifacts(): Promise<void> {
-  closeAutoReadWindow();
+  try {
+    closeAutoReadWindow();
+  } catch {
+    // Carry on: the steps below are what keep the old codes from being sent.
+  }
   await forgetHeldMessages();
   try {
     await clearOtpChannel();
@@ -295,7 +317,13 @@ async function clearPairingArtifacts(): Promise<void> {
  * Held messages are forgotten once the new pair is stored, still under the
  * lock: they were captured for the pairing this replaces, and work that queued
  * on the lock behind the sign-in would otherwise spend them against the new
- * one. Clearing before the save would let a code held in between survive.
+ * one. Clearing only before the save would let a code held in between survive.
+ * Holding is also closed before the save: the native flag write empties the
+ * stash and stops the receiver adding to it, and it persists. A process that
+ * dies between the save and the later clear then leaves nothing beside the new
+ * pairing, and nothing is held again until the new importer confirms the app
+ * collects its codes. A save that then fails has cost a code the user can
+ * type.
  *
  * The pairing number changes first, before anything is written, so a
  * background send already past every other check refuses to go out over the
@@ -305,6 +333,7 @@ async function clearPairingArtifacts(): Promise<void> {
 export async function adoptConnection(connection: Connection): Promise<void> {
   await withRefreshLock(async () => {
     changePairing();
+    await applyStashGate(true);
     await saveConnection(ensureConnectionId(connection));
     processLedger.forget();
     signIns += 1;

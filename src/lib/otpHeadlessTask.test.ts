@@ -9,6 +9,7 @@ import { autoSubmitFromMessage } from './otpBackgroundSubmit';
 import { RENEWAL_GRACE_MS, TASK_BUDGET_MS } from './otpDeadline';
 import { OTP_SMS_TASK_NAME, runOtpSmsTask } from './otpHeadlessTask';
 import { RETRY_INTERVAL_MS, RETRY_WINDOW_MS } from './otpRetry';
+import { deviceSendLedger } from './otpSendLedger';
 import { drainHeldMessages } from './otpStashRunner';
 
 jest.mock('./otpBackgroundGate', () => ({
@@ -87,6 +88,21 @@ describe('runOtpSmsTask', () => {
     expect(mockSubmit).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ submit: submitWhileAllowed }),
+    );
+  });
+
+  it('binds the send to the one persisted ledger on the device', async () => {
+    // A send missing any ledger port fails closed, so a partly wired task
+    // would refuse every automatic send.
+    await runOtpSmsTask({ body: 'Your code is 123456' });
+    expect(mockSubmit).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        claim: deviceSendLedger.claim,
+        release: deviceSendLedger.release,
+        markSpent: deviceSendLedger.markSpent,
+        isSpent: deviceSendLedger.isSpent,
+      }),
     );
   });
 

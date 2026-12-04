@@ -9,6 +9,7 @@ import {
   submitWhileAllowed,
 } from './otpBackgroundGate';
 import type { CodeSend, PairedSession } from './otpBackgroundSubmit';
+import { SendClaimedError } from './otpBackgroundSubmit';
 import { SendRefusedError, writeSwitch } from './otpCaptureSwitch';
 import { loadOtpChannelIsApp } from './otpChannelStore';
 
@@ -31,10 +32,23 @@ function session() {
  * A code ready to send over a loaded session.
  * @param loaded - The session the code goes over.
  * @param claim - The caller's answer when the send claims its start.
+ * @param open - Whether the importer is still waiting for the code.
  * @returns The send, for request `req-1`.
  */
-function send(loaded: PairedSession, claim: () => boolean = () => true): CodeSend {
-  return { session: loaded, requestId: 'req-1', code: '481920', claim };
+function send(
+  loaded: PairedSession,
+  claim: () => boolean = () => true,
+  open: () => boolean = () => true,
+): CodeSend {
+  return {
+    session: loaded,
+    requestId: 'req-1',
+    code: '481920',
+    claim,
+    stillOpen: open,
+    reserve: () => Promise.resolve(true),
+    releaseClaim: () => Promise.resolve(),
+  };
 }
 
 const mockAutoRead = jest.mocked(loadOtpAutoRead);
@@ -119,6 +133,53 @@ describe('submitWhileAllowed', () => {
     expect(mockSubmit).toHaveBeenCalledWith(loaded, 'req-1', '481920');
   });
 
+  it('refuses the send when the persisted claim is already held', async () => {
+    switches(true);
+    const reserve = jest.fn().mockResolvedValue(false);
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const claimed = { ...send(session()), reserve, releaseClaim };
+
+    await expect(submitWhileAllowed(claimed)).rejects.toBeInstanceOf(SendClaimedError);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(releaseClaim).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('reads a claim that could not be taken as one already held', async () => {
+    // Nothing proves the claim is free, so the send may not start; and nothing
+    // was taken, so there is nothing to release.
+    switches(true);
+    const reserve = jest.fn().mockRejectedValue(new Error('keystore locked'));
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const failing = { ...send(session()), reserve, releaseClaim };
+
+    await expect(submitWhileAllowed(failing)).rejects.toBeInstanceOf(SendClaimedError);
+    expect(releaseClaim).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('lets only one of two sends for one request reach the importer', async () => {
+    // Both checks run inside the same lane, so the second sees the first's
+    // claim even though both were made before either had written anything.
+    switches(true);
+    let claimed = false;
+    const reserve = (): Promise<boolean> => {
+      const answer = !claimed;
+      claimed = true;
+      return Promise.resolve(answer);
+    };
+    const first = { ...send(session()), reserve };
+    const second = { ...send(session()), reserve };
+
+    const results = await Promise.allSettled([
+      submitWhileAllowed(first),
+      submitWhileAllowed(second),
+    ]);
+
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+  });
+
   it('claims its start from the caller in the step that sends it', async () => {
     switches(true);
     const order: string[] = [];
@@ -139,22 +200,166 @@ describe('submitWhileAllowed', () => {
 
   it('sends nothing, and says why, once the caller has stopped waiting for it', async () => {
     switches(true);
-    await expect(submitWhileAllowed(send(session(), () => false))).rejects.toBeInstanceOf(
-      SendRefusedError,
-    );
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const stopped = { ...send(session(), () => false), releaseClaim };
+
+    await expect(submitWhileAllowed(stopped)).rejects.toBeInstanceOf(SendRefusedError);
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
     expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('claims nothing once the request window closed before the send came due', async () => {
+    switches(true);
+    const reserve = jest.fn().mockResolvedValue(true);
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const expired = {
+      ...send(
+        session(),
+        () => true,
+        () => false,
+      ),
+      reserve,
+      releaseClaim,
+    };
+
+    await expect(submitWhileAllowed(expired)).rejects.toBeInstanceOf(SendRefusedError);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(releaseClaim).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('holds no claim while it waits behind a switch write', async () => {
+    // A task cut off while its send is queued must leave no claim behind, and
+    // the window must be read in the turn that starts the POST, not before.
+    switches(true);
+    let open = true;
+    let releaseTurn: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    const holding = writeSwitch(() => held);
+    const reserve = jest.fn().mockResolvedValue(true);
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const sending = submitWhileAllowed({
+      ...send(
+        session(),
+        () => true,
+        () => open,
+      ),
+      reserve,
+      releaseClaim,
+    });
+
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(reserve).not.toHaveBeenCalled();
+    open = false;
+    releaseTurn();
+    await holding;
+
+    await expect(sending).rejects.toBeInstanceOf(SendRefusedError);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(releaseClaim).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('reads the window again after taking the claim, and releases it once closed', async () => {
+    // Taking the claim is a storage write, and the deadline can pass during it.
+    switches(true);
+    let open = true;
+    const reserve = jest.fn(() => {
+      open = false;
+      return Promise.resolve(true);
+    });
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const sending = submitWhileAllowed({
+      ...send(
+        session(),
+        () => true,
+        () => open,
+      ),
+      reserve,
+      releaseClaim,
+    });
+
+    await expect(sending).rejects.toBeInstanceOf(SendRefusedError);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim when its caller stopped waiting while it was queued', async () => {
+    // The caller's claim on its start is read only in the step that sends, so
+    // a send queued behind another on the same request takes the claim when its
+    // turn comes, sees the caller gone, and gives the claim back.
+    switches(true);
+    let waiting = true;
+    const reserve = jest.fn().mockResolvedValue(true);
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    let releaseLane: () => void = () => undefined;
+    const holding = withOtpLane(
+      'req-1',
+      () =>
+        new Promise<void>((resolve) => {
+          releaseLane = resolve;
+        }),
+    );
+    const sending = submitWhileAllowed({
+      ...send(session(), () => waiting),
+      reserve,
+      releaseClaim,
+    });
+
+    await Promise.resolve();
+    waiting = false;
+    releaseLane();
+    await holding;
+
+    await expect(sending).rejects.toBeInstanceOf(SendRefusedError);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('does not take the claim until the lane reaches the send', async () => {
+    // A send queued behind another on the same request must not reserve from
+    // its queue position: the request may be answered before its turn comes.
+    switches(true);
+    const reserve = jest.fn().mockResolvedValue(true);
+    let releaseLane: () => void = () => undefined;
+    const holding = withOtpLane(
+      'req-1',
+      () =>
+        new Promise<void>((resolve) => {
+          releaseLane = resolve;
+        }),
+    );
+    const sending = submitWhileAllowed({ ...send(session()), reserve });
+
+    await Promise.resolve();
+    expect(reserve).not.toHaveBeenCalled();
+    releaseLane();
+    await holding;
+    await sending;
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
   });
 
   it('claims nothing for a send the switches refuse', async () => {
     // A claim answered true tells the caller the code has left the device, so
     // asking for one ahead of a refusal would turn "never sent" into "unknown".
+    // The persisted claim is not taken either, so there is nothing to release.
     switches(false);
     const claim = jest.fn(() => true);
+    const reserve = jest.fn().mockResolvedValue(true);
+    const releaseClaim = jest.fn().mockResolvedValue(undefined);
+    const refused = { ...send(session(), claim), reserve, releaseClaim };
 
-    await expect(submitWhileAllowed(send(session(), claim))).rejects.toBeInstanceOf(
-      SendRefusedError,
-    );
+    await expect(submitWhileAllowed(refused)).rejects.toBeInstanceOf(SendRefusedError);
     expect(claim).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
+    expect(releaseClaim).not.toHaveBeenCalled();
   });
 
   it('claims nothing for a send over a pairing the user has moved away from', async () => {
@@ -162,9 +367,13 @@ describe('submitWhileAllowed', () => {
     const loaded = session();
     changePairing();
     const claim = jest.fn(() => true);
+    const reserve = jest.fn().mockResolvedValue(true);
 
-    await expect(submitWhileAllowed(send(loaded, claim))).rejects.toBeInstanceOf(SendRefusedError);
+    await expect(submitWhileAllowed({ ...send(loaded, claim), reserve })).rejects.toBeInstanceOf(
+      SendRefusedError,
+    );
     expect(claim).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
   });
 
   it('sends nothing, and says why, once capture is switched off', async () => {

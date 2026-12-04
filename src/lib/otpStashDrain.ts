@@ -159,7 +159,18 @@ async function spendChoice(ports: StashDrainPorts, choice: Choice): Promise<Stas
   const allowance = sendWindow(ports);
   if (allowance === null) return 'superseded';
   const result = await sent(
-    (claim) => ports.submit({ session, requestId, code, claim }),
+    // Held copies keep their own attempt records, and the run's lease bounds
+    // the start through `claim`, so this path takes no persisted reservation.
+    (claim) =>
+      ports.submit({
+        session,
+        requestId,
+        code,
+        claim,
+        stillOpen: () => true,
+        reserve: () => Promise.resolve(true),
+        releaseClaim: () => Promise.resolve(),
+      }),
     ports,
     allowance,
   );

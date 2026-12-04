@@ -16,6 +16,7 @@ import { loadUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage, type BackgroundSubmitOutcome } from './otpBackgroundSubmit';
 import { RENEWAL_GRACE_MS, settleWithin, TASK_BUDGET_MS } from './otpDeadline';
 import { retryUntilAnswered } from './otpRetry';
+import { deviceSendLedger } from './otpSendLedger';
 import { drainHeldMessages, type RemainingBudget } from './otpStashRunner';
 
 /** Must match `TASK_NAME` in `OtpSmsAutoReadService.kt`. */
@@ -97,6 +98,10 @@ function submitBody(body: string, left: RemainingBudget): Promise<BackgroundSubm
     loadSession: () => loadUnattendedSession(left),
     getPending: getPendingOtpUnattended,
     submit: submitWhileAllowed,
+    claim: deviceSendLedger.claim,
+    release: deviceSendLedger.release,
+    markSpent: deviceSendLedger.markSpent,
+    isSpent: deviceSendLedger.isSpent,
     now: Date.now,
     remainingMs: left,
   });

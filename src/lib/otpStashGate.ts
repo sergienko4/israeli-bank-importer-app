@@ -13,7 +13,9 @@
  * Turning the flag off also empties the stash, in the same native write, so
  * "not allowed to hold" and "still holding" cannot both be true.
  */
+import { supersedeAutoReadWindow } from './otpAutoReadWindow';
 import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { duringPairingChange, pairingChangeUnderway } from './otpPairingHold';
 import { stash } from './otpStashSource';
 
 /** What syncing the flag needs, injected so it can be tested without a device. */
@@ -60,20 +62,96 @@ export async function syncStashGate(ports: StashGatePorts): Promise<StashGateRes
   }
 }
 
+/** Counts gate syncs, so an older one can tell a newer one has started. */
+let syncs = 0;
+
+/** The sync that overtook an older one, whose result the older one reports. */
+interface Overtaken {
+  /** What the newer sync reports. */
+  readonly next: Promise<StashGateResult>;
+}
+
+/** Hands the newest sync the one that overtook it; replaced by each new sync. */
+let announce: (next: Promise<StashGateResult>) => void = () => {
+  // Nothing is waiting before the first sync.
+};
+
+/**
+ * Returns the signal that tells the sync starting now which sync overtook it.
+ *
+ * @returns A promise that settles as soon as the next sync starts.
+ */
+function overtaken(): Promise<Overtaken> {
+  return new Promise<Overtaken>((resolve) => {
+    announce = (next) => {
+      resolve({ next });
+    };
+  });
+}
+
 /**
  * Syncs the flag on this device.
  *
  * Called from each switch, so the receiver's answer never lags the user's.
  *
+ * Reading the stores takes a while, and a sign-in, Disconnect, opt-out or
+ * failed channel write can force the flag off meanwhile. A read that started
+ * before a newer sync therefore writes nothing: its answer could re-open the
+ * flag after the newer sync closed it. It reports the result of the sync that
+ * overtook it as soon as that one starts, without waiting for its own read; a
+ * caller is never held up by a read that no longer decides anything, and a
+ * close settles every sync before it. A forced close is always written, since
+ * off is never the unsafe answer, and so is every sync that starts while a
+ * pairing change holds the gate closed. A close also stops any window sync still reading the
+ * switches from opening the auto-read window it shuts.
+ *
  * @param forcedOff - When true, close the flag without reading the stores; a
- *   failed channel write must not re-arm capture from a stale cached value.
+ *   failed channel write must not re-arm capture from a stale cached value,
+ *   and an opt-out must empty the stash even if the user switches back on.
  * @returns What ended up allowed, and whether the flag was actually written.
  */
-export async function applyStashGate(forcedOff = false): Promise<StashGateResult> {
-  return syncStashGate({
-    isAllowed: forcedOff ? () => Promise.resolve(false) : loadBackgroundCaptureAllowed,
-    setEnabled: stash.setEnabled,
+export function applyStashGate(forcedOff = false): Promise<StashGateResult> {
+  syncs += 1;
+  const mine = syncs;
+  const closing = forcedOff || pairingChangeUnderway();
+  // The close shuts the native window too, so a poll still reading the
+  // switches must not open it again.
+  if (closing) supersedeAutoReadWindow();
+  const predecessor = announce;
+  const successor = overtaken();
+  const own = syncStashGate({
+    isAllowed: closing ? () => Promise.resolve(false) : loadBackgroundCaptureAllowed,
+    setEnabled: (enabled) => {
+      if (!closing && syncs !== mine) return;
+      stash.setEnabled(enabled);
+    },
   });
+  // A successor starts before this read can find it has been overtaken, so it
+  // wins the race whenever this sync wrote nothing. Each overtaken sync then
+  // follows the one right after it, so a chain stops at the first close and
+  // never waits on a stalled read once a newer sync has started.
+  const run = closing
+    ? own
+    : Promise.race([own, successor]).then((result) => ('next' in result ? result.next : result));
+  predecessor(run);
+  return run;
+}
+
+/**
+ * Keeps every gate sync closed, and the auto-read window shut, while a pairing
+ * is replaced or removed.
+ *
+ * A sync that starts in that window would read the outgoing pairing's channel
+ * and could re-open the flag after the change closed it. A process that died
+ * before the change's own clean-up would then leave the receiver holding
+ * messages beside a pairing that never allowed it. A window poll would let
+ * messages reach JavaScript for it the same way.
+ *
+ * @param work - The pairing change, which closes the gate itself first.
+ * @returns What the work returned.
+ */
+export function keepStashGateClosed<T>(work: () => Promise<T>): Promise<T> {
+  return duringPairingChange(work);
 }
 
 /**

@@ -79,8 +79,9 @@ export function AutoReadCard(): ReactElement {
       persist: saveOtpAutoRead,
     });
     // The receiver reads a flag rather than the preference, so moving the
-    // switch has to move the flag too. Turning it off empties the stash.
-    await applyStashGate();
+    // switch has to move the flag too. Turning it off empties the stash, and is
+    // forced so that switching straight back on cannot overtake the close.
+    await applyStashGate(result === 'disabled');
     // The result decides the switch, not the tap: a refused permission has to
     // leave it off rather than showing a state the device never reached, and a
     // failed write has to leave it where it was rather than claiming a change.

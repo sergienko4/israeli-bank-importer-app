@@ -1,6 +1,7 @@
 import type { PendingOtpRequest } from '../api/otp';
 import { autoReadWindowDeadline, syncAutoReadWindow } from './otpAutoReadWindow';
 import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
+import { applyStashGate, keepStashGateClosed } from './otpStashGate';
 
 // Named `mock*` so Jest allows the hoisted factory below to close over them.
 // The factory delegates through arrows because it runs during the import phase,
@@ -9,6 +10,7 @@ const mockOpenWindow = jest.fn();
 const mockCloseWindow = jest.fn();
 
 jest.mock('./otpBackgroundGate', () => ({ loadBackgroundCaptureAllowed: jest.fn() }));
+jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn() } }));
 jest.mock('../../modules/otp-sms-consent/src/OtpSmsConsentModule', () => ({
   __esModule: true,
   default: {
@@ -129,6 +131,35 @@ describe('syncAutoReadWindow', () => {
     await syncAutoReadWindow([], NOW);
     allow(true);
     await stale;
+
+    expect(mockOpenWindow).not.toHaveBeenCalled();
+    expect(mockCloseWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reopen a window an opt-out shut while it was reading the switches', async () => {
+    // Turning capture off shuts the window natively. A poll that read the
+    // switches before the opt-out landed must not open it again.
+    let allow: (value: boolean) => void = () => undefined;
+    mockAllowed.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        allow = resolve;
+      }),
+    );
+
+    const stale = syncAutoReadWindow([request('a', 60_000)], NOW);
+    await applyStashGate(true);
+    allow(true);
+    await stale;
+
+    expect(mockOpenWindow).not.toHaveBeenCalled();
+  });
+
+  it('keeps the window shut for a poll that starts during a pairing change', async () => {
+    // The change has already closed the gate, but until it cleans up the
+    // switches can still name the outgoing importer's channel.
+    mockAllowed.mockResolvedValueOnce(true);
+
+    await keepStashGateClosed(() => syncAutoReadWindow([request('a', 60_000)], NOW));
 
     expect(mockOpenWindow).not.toHaveBeenCalled();
     expect(mockCloseWindow).toHaveBeenCalledTimes(1);

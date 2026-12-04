@@ -31,6 +31,7 @@ jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
 jest.mock('./otpStashGate', () => ({
   applyStashGate: jest.fn(),
   forgetHeldMessages: jest.fn(),
+  keepStashGateClosed: (work: () => Promise<unknown>) => work(),
 }));
 jest.mock('./otpChannelStore', () => ({
   ...jest.requireActual<Record<string, unknown>>('./otpChannelStore'),

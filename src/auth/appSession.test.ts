@@ -50,6 +50,7 @@ jest.mock('../lib/otpAutoReadWindow', () => ({ closeAutoReadWindow: jest.fn() })
 jest.mock('../lib/otpStashGate', () => ({
   applyStashGate: jest.fn(),
   forgetHeldMessages: jest.fn(),
+  keepStashGateClosed: (work: () => Promise<unknown>) => work(),
 }));
 jest.mock('../lib/otpChannelStore', () => ({
   ...jest.requireActual<Record<string, unknown>>('../lib/otpChannelStore'),

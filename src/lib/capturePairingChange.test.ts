@@ -17,7 +17,7 @@ import { createUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage } from './otpBackgroundSubmit';
 import type { StashedMessage } from './otpStash';
 import { drainStash } from './otpStashDrain';
-import { forgetHeldMessages } from './otpStashGate';
+import { applyStashGate, forgetHeldMessages } from './otpStashGate';
 
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
@@ -25,6 +25,14 @@ jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
 jest.mock('./otpStashGate', () => ({
   applyStashGate: jest.fn(),
   forgetHeldMessages: jest.fn(),
+  keepStashGateClosed: async (work: () => Promise<unknown>) => {
+    mockClosings += 1;
+    try {
+      return await work();
+    } finally {
+      mockClosings -= 1;
+    }
+  },
 }));
 jest.mock('./otpChannelStore', () => ({
   ...jest.requireActual<Record<string, unknown>>('./otpChannelStore'),
@@ -36,6 +44,10 @@ const mockedSet = jest.mocked(SecureStore.setItemAsync);
 const mockedDelete = jest.mocked(SecureStore.deleteItemAsync);
 const mockedSubmit = jest.mocked(submitOtpUnattended);
 const mockedForget = jest.mocked(forgetHeldMessages);
+const mockedGate = jest.mocked(applyStashGate);
+
+/** How many pairing changes hold the gate closed right now. */
+let mockClosings = 0;
 
 const NOW = 1_700_000_000_000;
 const TOKEN_TTL = 15 * 60_000;
@@ -216,6 +228,43 @@ describe('a capture from the waking message that loaded the session first', () =
 
       expect(outcome).toBe('not-allowed');
       expect(mockedSubmit).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('the receiver flag while the user moves away', () => {
+  it.each(userChanges)(
+    'holds the gate closed from before the first write until the clean-up when the user %s',
+    async (_label, change) => {
+      // A switch or channel sync that started inside this window would read
+      // the outgoing pairing's channel and could re-open holding beside it.
+      const steps: { readonly step: string; readonly closed: boolean }[] = [];
+      const note = (step: string): void => {
+        steps.push({ step, closed: mockClosings > 0 });
+      };
+      mockedSet.mockImplementation((key, value) => {
+        note(key);
+        storage.set(key, value);
+        return Promise.resolve();
+      });
+      mockedDelete.mockImplementation((key) => {
+        note(key);
+        storage.delete(key);
+        return Promise.resolve();
+      });
+      mockedGate.mockImplementation(() => {
+        note('gate');
+        return Promise.resolve({ allowed: false, pushed: true });
+      });
+
+      await change();
+
+      expect(mockedGate).toHaveBeenCalledWith(true);
+      expect(steps.filter(({ closed }) => !closed)).toEqual([]);
+      const names = steps.map(({ step }) => step);
+      expect(names.indexOf('gate')).toBeGreaterThanOrEqual(0);
+      expect(names.indexOf('gate')).toBeLessThan(names.indexOf(CONNECTION_KEY));
+      expect(mockClosings).toBe(0);
     },
   );
 });

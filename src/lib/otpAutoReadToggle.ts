@@ -94,8 +94,11 @@ export interface AutoReadStatePorts {
   readonly granted: () => Promise<boolean | null>;
   /** Writes the setting to the device's secure store. */
   readonly persist: (enabled: boolean) => Promise<void>;
-  /** Pushes the stored preferences down to the native capture flag. */
-  readonly applyGate: () => Promise<{ readonly pushed: boolean }>;
+  /**
+   * Pushes the stored preferences down to the native capture flag; forced
+   * closed after a repair, so a newer sync cannot overtake the close.
+   */
+  readonly applyGate: (forcedOff: boolean) => Promise<{ readonly pushed: boolean }>;
 }
 
 /**
@@ -129,7 +132,7 @@ export async function resolveAutoRead(ports: AutoReadStatePorts): Promise<boolea
     // The gate reports rather than throws, so asking it whether the write landed
     // is the only way to tell a flag the receiver will read from one that was
     // never written.
-    if (!(await ports.applyGate()).pushed) return false;
+    if (!(await ports.applyGate(!granted)).pushed) return false;
     return granted;
   } catch {
     // Nothing was reconciled, so nothing can be claimed. Showing on here would

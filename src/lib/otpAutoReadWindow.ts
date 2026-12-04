@@ -15,6 +15,7 @@ import OtpSmsConsentModule from '../../modules/otp-sms-consent/src/OtpSmsConsent
 import type { PendingOtpRequest } from '../api/otp';
 import { loadBackgroundCaptureAllowed } from './otpBackgroundGate';
 import { MAX_EXPECTATION_MS } from './otpExpectedWindow';
+import { pairingChangeUnderway } from './otpPairingHold';
 
 /**
  * Counts calls so a slow one can tell it has been overtaken.
@@ -66,8 +67,19 @@ export function autoReadWindowDeadline(
  * @returns Nothing.
  */
 export function closeAutoReadWindow(): void {
-  generation += 1;
+  supersedeAutoReadWindow();
   OtpSmsConsentModule?.closeAutoReadWindow();
+}
+
+/**
+ * Makes every window sync still reading the switches give up without opening.
+ *
+ * Turning capture off natively shuts the window in the same call. A poll that
+ * read the switches before that could otherwise open it again, and messages
+ * would reach JavaScript after the user said no until the next poll.
+ */
+export function supersedeAutoReadWindow(): void {
+  generation += 1;
 }
 
 /**
@@ -83,7 +95,9 @@ export function closeAutoReadWindow(): void {
  * Reading the switches means an open can land after a later call has already
  * shut the window — the poll and the screen teardown both call this. The newest
  * call therefore wins: an older one that was still reading gives up rather than
- * reopening a window nobody is watching any more.
+ * reopening a window nobody is watching any more. Nor does a call open it
+ * while a pairing change is under way: the switches it read may still be the
+ * outgoing pairing's.
  *
  * @param pending - Requests the importer reports as awaiting a code.
  * @param now - Current time in epoch milliseconds.
@@ -101,7 +115,7 @@ export async function syncAutoReadWindow(
   }
   const allowed = await loadBackgroundCaptureAllowed();
   if (mine !== generation) return;
-  if (!allowed) {
+  if (!allowed || pairingChangeUnderway()) {
     closeAutoReadWindow();
     return;
   }

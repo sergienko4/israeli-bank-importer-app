@@ -14,7 +14,7 @@ import { answerInTime } from '../api/timedFetch';
 import { authenticateBiometric } from '../lib/biometrics';
 import { closeAutoReadWindow } from '../lib/otpAutoReadWindow';
 import { clearOtpChannel, markOtpChannelStale } from '../lib/otpChannelStore';
-import { applyStashGate, forgetHeldMessages } from '../lib/otpStashGate';
+import { applyStashGate, forgetHeldMessages, keepStashGateClosed } from '../lib/otpStashGate';
 import {
   clearConnection,
   type Connection,
@@ -328,17 +328,23 @@ async function clearPairingArtifacts(): Promise<void> {
  * The pairing number changes first, before anything is written, so a
  * background send already past every other check refuses to go out over the
  * session this replaces. A save that then fails costs at most a refused send.
+ *
+ * The gate stays closed until the clean-up is done: a switch or channel sync
+ * that starts in between would read the outgoing pairing's channel and could
+ * re-open holding beside a pairing that never allowed it.
  * @param connection - The address and tokens the sign-in produced.
  */
 export async function adoptConnection(connection: Connection): Promise<void> {
-  await withRefreshLock(async () => {
-    changePairing();
-    await applyStashGate(true);
-    await saveConnection(ensureConnectionId(connection));
-    processLedger.forget();
-    signIns += 1;
-    await clearPairingArtifacts();
-  });
+  await withRefreshLock(() =>
+    keepStashGateClosed(async () => {
+      changePairing();
+      await applyStashGate(true);
+      await saveConnection(ensureConnectionId(connection));
+      processLedger.forget();
+      signIns += 1;
+      await clearPairingArtifacts();
+    }),
+  );
 }
 
 /**
@@ -350,7 +356,8 @@ export async function adoptConnection(connection: Connection): Promise<void> {
  *
  * A drop that spares a newer sign-in leaves held messages alone: that sign-in
  * already forgot the old pairing's, so what is held now is its own. It leaves
- * the pairing number alone too, for the same reason.
+ * the pairing number alone too, for the same reason. A drop that goes ahead
+ * keeps the gate closed until its clean-up is done, as a sign-in does.
  * @param pairing - The sign-in an ended renewal judged. When given, a pairing
  *   adopted since then is left alone; the user tapping Disconnect omits it.
  * @returns Whether the pairing was removed.
@@ -358,15 +365,20 @@ export async function adoptConnection(connection: Connection): Promise<void> {
 export async function dropConnection(pairing?: number): Promise<boolean> {
   return withRefreshLock(async () => {
     if (pairing !== undefined && pairing !== signIns) return false;
-    changePairing();
-    try {
-      await clearConnection();
-    } finally {
-      // Even a failed delete leaves the pairing unusable, so what it left
-      // behind must not stay armed or on offer.
-      processLedger.forget();
-      await clearPairingArtifacts();
-    }
-    return true;
+    return keepStashGateClosed(async () => {
+      changePairing();
+      // Closed before the delete, as on sign-in, so a process that dies before
+      // the clean-up leaves nothing held for a pairing that is gone.
+      await applyStashGate(true);
+      try {
+        await clearConnection();
+      } finally {
+        // Even a failed delete leaves the pairing unusable, so what it left
+        // behind must not stay armed or on offer.
+        processLedger.forget();
+        await clearPairingArtifacts();
+      }
+      return true;
+    });
   });
 }

@@ -745,6 +745,21 @@ function checkApkIdentity(workflows) {
     digestIndex >= 0 && digestIndex < smsUploadIndex,
     `${SMS_WORKFLOW} publish should check the downloaded SMS APK digest before upload`,
   );
+  const expectedDigest = [
+    'set -euo pipefail',
+    'actual="$(sha256sum "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk" | cut -d\' \' -f1)"',
+    'if [ -z "$EXPECTED" ] || [ "$actual" != "$EXPECTED" ]; then',
+    'echo "::error::The downloaded SMS APK does not match the digest built by build-apk-sms"',
+    'exit 1',
+    'fi',
+  ];
+  check(
+    rule,
+    typeof publishSteps[digestIndex]?.run === 'string' &&
+      JSON.stringify(logicalShellLines(publishSteps[digestIndex].run)) ===
+        JSON.stringify(expectedDigest),
+    `${SMS_WORKFLOW} should pin the digest comparison and fail on a mismatch`,
+  );
 }
 
 /**
@@ -3264,6 +3279,19 @@ const FIXTURES = [
     },
   },
   {
+    name: 'digest mismatch no longer fails',
+    rule: 'apk-identity',
+    message: /pin the digest comparison/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '            echo "::error::The downloaded SMS APK does not match the digest built by build-apk-sms"\n            exit 1\n',
+        '            echo "::error::The downloaded SMS APK does not match the digest built by build-apk-sms"\n            true\n',
+      );
+    },
+  },
+  {
     name: 'SMS verifier without the tag version',
     rule: 'apk-identity',
     message: /tag version/u,
@@ -3556,7 +3584,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 64;
+const MIN_FIXTURES = 65;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

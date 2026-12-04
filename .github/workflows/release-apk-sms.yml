@@ -9,11 +9,12 @@ name: Release SMS APK
 # deliberately differ. On affected devices, Play Protect blocks its browser or
 # files-app install, so ADB is the consistent installation path.
 #
-# scripts/build-sms-apk.mjs takes the version, signer and scheme profile from
-# the standard APK, refuses native mismatches, and reports the SMS APK's
-# runtime. A later workflow step uses find-matching-update.mjs to require an
-# update with that runtime, tag and commit on the branch currently mapped to
-# `production-sms`. So this runs after both APK and OTA publishers.
+# The run is split so no job mixes the EAS CLI with signing material or release
+# write authority:
+#   prepare       - runs EAS, pulls and sanitizes the environment, no secrets
+#   build-apk-sms - signs locally, runs no EAS
+#   verify-update - runs the EAS update lookup, no secrets or write token
+#   publish       - attaches the APK, runs no EAS
 #
 # Reusable rather than a `release: published` listener for the same reason as
 # release-apk.yml: releases created with GITHUB_TOKEN do not start new runs.
@@ -69,7 +70,7 @@ concurrency:
 
 jobs:
   # Runs first, holds no secret and checks out nothing: it decides which
-  # commit the job below may build (see verify-release-tag.yml).
+  # commit the jobs below may build (see verify-release-tag.yml).
   verify:
     name: Verify release tag
     permissions:
@@ -78,15 +79,14 @@ jobs:
     with:
       tag: ${{ inputs.tag }}
 
-  build-apk-sms:
-    name: Build & attach SMS APK
+  prepare:
+    name: Prepare the EAS environment
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    # The upload key lives in this Environment, which only `main` may use.
-    environment: release-signing
     permissions:
-      contents: write # `gh release upload` attaches the SMS APK to the release
+      contents: read
+    outputs:
+      run: ${{ steps.guard.outputs.run }}
     steps:
       - name: Gate on EXPO_TOKEN
         id: guard
@@ -107,11 +107,34 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
       - if: steps.guard.outputs.run == 'true'
+        name: Check out the release tooling
+        # A tag cut before a helper existed must still run the sanitizer this
+        # workflow trusts, so stage the helpers from the workflow revision.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - if: steps.guard.outputs.run == 'true'
+        name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
+      - if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/setup-node
       - if: steps.guard.outputs.run == 'true'
         uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
         with:
-          eas-version: latest
+          eas-version: 27.11.0
+          eas-cache: false
+          packager: npm
       - if: steps.guard.outputs.run == 'true'
         name: Point the build at this account's update server
         # Without the SMS flag: this writes the resolved `updates` into
@@ -120,15 +143,14 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: eas update:configure --platform android --non-interactive
       - if: steps.guard.outputs.run == 'true'
-        uses: ./.github/actions/setup-android-build
-      - if: steps.guard.outputs.run == 'true'
-        name: Download the standard APK of this release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.tag }}
+        name: Read the updates URL
         run: |
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/reference"
+          URL=$(jq -r '.expo.updates.url // empty' app.json)
+          if [ -z "$URL" ]; then
+            echo "::error::eas update:configure did not write expo.updates.url"
+            exit 1
+          fi
+          printf '%s' "$URL" > "$RUNNER_TEMP/updates-url.txt"
       - if: steps.guard.outputs.run == 'true'
         name: Pull the production EAS environment
         env:
@@ -138,7 +160,101 @@ jobs:
           eas env:pull --environment production \
             --path "$RUNNER_TEMP/eas-production.env" --non-interactive
       - if: steps.guard.outputs.run == 'true'
-        name: Write the upload keystore
+        name: Sanitize the EAS environment
+        # The raw file is untrusted input: EAS is external, and `node --env-file`
+        # would apply NODE_OPTIONS/JAVA_TOOL_OPTIONS to the signer. Keep only
+        # public Expo variables and refuse unknown or runtime-injection keys.
+        run: |
+          node scripts/eas-env.mjs \
+            --in "$RUNNER_TEMP/eas-production.env" \
+            --out "$RUNNER_TEMP/eas-production.sanitized.env"
+      - if: steps.guard.outputs.run == 'true'
+        name: Stage the sanitized environment and the URL
+        run: |
+          mkdir -p "$RUNNER_TEMP/sms-eas-env"
+          cp "$RUNNER_TEMP/eas-production.sanitized.env" "$RUNNER_TEMP/sms-eas-env/"
+          cp "$RUNNER_TEMP/updates-url.txt" "$RUNNER_TEMP/sms-eas-env/"
+      - if: steps.guard.outputs.run == 'true'
+        name: Upload the sanitized environment and the URL
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sms-eas-env
+          path: ${{ runner.temp }}/sms-eas-env
+          if-no-files-found: error
+          retention-days: 1
+
+  build-apk-sms:
+    name: Build & sign SMS APK
+    needs: [verify, prepare]
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # The upload key lives in this Environment, which only `main` may use.
+    environment: release-signing
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.mark.outputs.run }}
+      runtime: ${{ steps.build.outputs.runtime }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - name: Mark the build as run
+        id: mark
+        run: echo "run=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The verified commit, not the tag name: a tag re-pointed after the
+          # check cannot change what gets built.
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - name: Check out the release tooling
+        # The signing job needs the sanitizer and the update-URL helper even
+        # when the tag predates them. Keep the app sources on the verified tag.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
+      - uses: ./.github/actions/setup-node
+      - uses: ./.github/actions/setup-android-build
+      - name: Download the sanitized EAS environment
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sms-eas-env
+          path: ${{ runner.temp }}/sms-eas-env
+      - name: Re-sanitize the EAS environment
+        # The prepare job ran the EAS CLI. Its artifact is data; validate it
+        # again with this job's own fresh-checkout script before the signer
+        # loads it.
+        run: |
+          node scripts/eas-env.mjs \
+            --in "$RUNNER_TEMP/sms-eas-env/eas-production.sanitized.env" \
+            --out "$RUNNER_TEMP/eas-production.resanitized.env"
+      - name: Download the standard APK of this release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/reference"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/reference"
+      - name: Apply the validated update URL
+        run: |
+          node scripts/apply-updates-url.mjs \
+            --app-json app.json \
+            --url "$(cat "$RUNNER_TEMP/sms-eas-env/updates-url.txt")"
+      - name: Write the upload keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -148,13 +264,11 @@ jobs:
           fi
           umask 077
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
-      - if: steps.guard.outputs.run == 'true'
-        name: Build the SMS APK (Gradle on this runner)
+      - name: Build the SMS APK (Gradle on this runner)
         id: build
-        # The pulled file gives the build the same readable EAS `production`
-        # variables as the update. Pre-build EAS commands have exited before
-        # the keystore and passwords exist, and Node's inherited variables
-        # override that file.
+        # The sanitized file gives the build only public Expo variables.
+        # Pre-build EAS commands have exited before the keystore and passwords
+        # exist, and Node's inherited variables override that file.
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/upload.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -162,36 +276,175 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           EXPO_TOKEN: ''
         run: |
-          node --env-file="$RUNNER_TEMP/eas-production.env" scripts/build-sms-apk.mjs \
+          node --env-file="$RUNNER_TEMP/eas-production.resanitized.env" \
+            scripts/build-sms-apk.mjs \
             --reference "$RUNNER_TEMP/reference/israeli-bank-importer.apk" \
             --out israeli-bank-importer.sms.apk
+      - name: Record the built APK digest
+        id: digest
+        run: echo "sha256=$(sha256sum israeli-bank-importer.sms.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Write the runtime for the verifier
+        env:
+          RUNTIME: ${{ steps.build.outputs.runtime }}
+        run: printf '%s\n' "$RUNTIME" > "$RUNNER_TEMP/sms-runtime.txt"
       - name: Remove the build credentials
-        if: always() && steps.guard.outputs.run == 'true'
+        if: always()
         run: |
-          rm -f "$RUNNER_TEMP/upload.keystore" "$RUNNER_TEMP/eas-production.env"
+          rm -f "$RUNNER_TEMP/upload.keystore" "$RUNNER_TEMP/sms-eas-env/eas-production.sanitized.env" "$RUNNER_TEMP/eas-production.resanitized.env"
           rm -rf .eas/.env
-      - if: steps.guard.outputs.run == 'true'
-        name: Check the matching update serves production-sms
+      - name: Stage the SMS APK and runtime
+        run: |
+          mkdir -p "$RUNNER_TEMP/sms-apk"
+          cp israeli-bank-importer.sms.apk "$RUNNER_TEMP/sms-apk/"
+          cp "$RUNNER_TEMP/sms-runtime.txt" "$RUNNER_TEMP/sms-apk/"
+      - name: Upload the SMS APK and runtime
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sms-apk
+          path: ${{ runner.temp }}/sms-apk
+          if-no-files-found: error
+          retention-days: 1
+
+  verify-update:
+    name: Verify the production-sms update
+    needs: [verify, build-apk-sms]
+    if: needs.build-apk-sms.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - name: Check out the release tooling
+        # The update lookup is a trusted helper, not app code, so it comes from
+        # the workflow revision rather than from the release tag.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
+      - uses: ./.github/actions/setup-node
+      - uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
+        with:
+          eas-version: 27.11.0
+          eas-cache: false
+          packager: npm
+      - name: Resolve the pinned EAS binary
+        id: eas
+        run: echo "bin=$(command -v eas)" >> "$GITHUB_OUTPUT"
+      - name: Check the matching update serves production-sms
         # An SMS APK without its update would run this release's native code
         # with no way to receive later JavaScript fixes. The helper resolves the
         # channel's current branch, then pages through every group and reads
         # each one in full for its commit.
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_BIN: ${{ steps.eas.outputs.bin }}
           RELEASE_TAG: ${{ inputs.tag }}
           BUILD_SHA: ${{ needs.verify.outputs.sha }}
-          RUNTIME: ${{ steps.build.outputs.runtime }}
+          RUNTIME: ${{ needs.build-apk-sms.outputs.runtime }}
         run: node scripts/find-matching-update.mjs
-      - if: steps.guard.outputs.run == 'true'
-        name: Attach the SMS APK to the GitHub Release
+
+  publish:
+    name: Verify & attach SMS APK
+    needs: [verify, build-apk-sms, verify-update]
+    if: needs.build-apk-sms.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # `gh release upload` attaches the SMS APK to the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - name: Check out the release tooling
+        # Verify the downloaded APK with the workflow revision's verifier and
+        # guard, which exist even when the release tag predates them.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
+      - name: Ensure the APK tools
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            echo "::error::ANDROID_HOME is not set"
+            exit 1
+          fi
+          if ! find "$ANDROID_HOME/build-tools" -maxdepth 2 -name aapt2 -print -quit | grep -q .; then
+            echo "::error::aapt2 is missing from the runner"
+            exit 1
+          fi
+          if ! find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner -print -quit | grep -q .; then
+            echo "::error::apksigner is missing from the runner"
+            exit 1
+          fi
+      - name: Download the SMS APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sms-apk
+          path: ${{ runner.temp }}/sms-apk
+      - name: Check the SMS APK matches the built digest
+        env:
+          EXPECTED: ${{ needs.build-apk-sms.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk" | cut -d' ' -f1)"
+          if [ -z "$EXPECTED" ] || [ "$actual" != "$EXPECTED" ]; then
+            echo "::error::The downloaded SMS APK does not match the digest built by build-apk-sms"
+            exit 1
+          fi
+      - name: Download the standard APK anchor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
+          mkdir -p "$RUNNER_TEMP/anchor"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/anchor"
+      - name: Verify the SMS APK identity
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          APP_VERSION="${RELEASE_TAG#israeli-bank-importer-app-v}"
+          node scripts/verify-standard-apk.mjs \
+            --apk "$RUNNER_TEMP/sms-apk/israeli-bank-importer.sms.apk" \
+            --anchor "$RUNNER_TEMP/anchor/israeli-bank-importer.apk" \
+            --expected-version-name "$APP_VERSION"
+      - name: Attach the SMS APK to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          cd "$RUNNER_TEMP/sms-apk"
           gh release upload "$RELEASE_TAG" israeli-bank-importer.sms.apk \
             --repo "$GITHUB_REPOSITORY" --clobber
-      - if: steps.guard.outputs.run == 'true'
-        name: Keep the standard APK first for older apps
+      - name: Keep the standard APK first for older apps
+        if: always()
         uses: ./.github/actions/guard-apk-order
         with:
           release_tag: ${{ inputs.tag }}

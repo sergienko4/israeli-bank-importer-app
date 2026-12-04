@@ -78,6 +78,23 @@ override. Prefer making the test deterministic over raising the budget.
   merges `main` and normally switches auto-merge off, so use it only when a
   human will merge. Never push a human commit: `dependabot-gate` rejects it.
 
+## EAS CLI pin
+
+Every `expo/expo-github-action` step pins `eas-version: 27.11.0`,
+`eas-cache: false`, and `packager: npm`. The release workflows are split so no
+job mixes the EAS CLI with signing secrets or `contents: write`: `prepare` and
+`verify-update` run EAS read-only, `build` and `publish` run no EAS.
+`check:release` fails on `latest`, a range, an enabled cache, a missing packager, or
+an `eas` command in a job that holds release write authority, the signing
+environment, or signing secrets. The EAS env is sanitized in prepare and
+re-sanitized in build; the signer loads only `eas-production.resanitized.env`.
+
+`eas-cli` is not a dependency, so Dependabot does not manage this pin and a
+change to it must not be auto-merged. The exact version has no committed
+lockfile; its transitive tree resolves at install time. Owner: the maintainer.
+Lift: evaluate a new release, bump every workflow, run `npm run check:release`,
+and land the change as one reviewed commit.
+
 ## CI ownership
 
 Every job runs in GitHub Actions. Each job has exactly one owner — do not add a
@@ -104,6 +121,7 @@ that compiles on a GitHub runner rather than on EAS. It runs Gradle through
 its version, signer and signing-scheme profile from the standard APK they
 attached, and checks its runtime against the update on `production-sms`, the
 channel only it follows.
+
 `release-ota.yml` publishes each release to both channels, one matrix leg each.
 Its signing key lives in the `release-signing` Environment, limited to `main`.
 `sms-apk-check.yml` builds the same APK with a throwaway key on pull requests,
@@ -111,6 +129,12 @@ with no secrets, and runs the native module's JVM tests. `npm run check:release`
 in CI keeps the asset names, channels and tag provenance of these workflows in
 step with the app. Every release workflow first calls `verify-release-tag.yml`
 and checks out the commit it returns.
+
+A release job builds that verified tag but runs its security helpers from the
+workflow revision (`github.sha`) staged under `.release-tools`. A tag cut before
+a verifier, sanitizer or guard existed therefore still publishes, while a tag
+cannot substitute its own helper. `check:release` pins the staging checkout, the
+install step and the helper list.
 
 Every workflow that touches EAS starts with the same `EXPO_TOKEN` guard step, so
 a fork without an Expo account gets a green skip instead of a red run. Keep that

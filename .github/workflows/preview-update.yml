@@ -1,7 +1,7 @@
 name: Preview update
 
-# Publishes every working branch to its own EAS update branch, so a development
-# client can load a change without a new build. `main` is excluded: what ships to
+# Publishes every working branch to its own `preview/<branch>` EAS update
+# branch, so a development client can load a change without a new build. `main` is excluded: what ships to
 # users is the `production` channel, published by release-ota.yml on a tag.
 #
 # This runs on GitHub's hosted runners rather than as an EAS workflow. Publishing
@@ -63,7 +63,10 @@ jobs:
           # Read through the environment, never interpolated into the script: a
           # commit message is attacker-controlled text on a public repository.
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        # Every preview lives under preview/, so a git branch named after a
+        # release channel (production, production-sms) cannot publish onto that
+        # channel's update branch, and branch-cleanup.yml deletes only previews.
         run: |
           MESSAGE=${HEAD_MESSAGE%%$'\n'*}
-          eas update --branch "$BRANCH" --message "${MESSAGE:-$GITHUB_SHA}" \
+          eas update --branch "preview/$BRANCH" --message "${MESSAGE:-$GITHUB_SHA}" \
             --platform android --environment preview --non-interactive

@@ -1,8 +1,10 @@
 name: Branch cleanup
 
-# Deletes the EAS update branch that preview-update.yml created, once its git
-# branch is gone. Without this every merged branch keeps publishing storage and
-# clutters `eas branch:list` forever.
+# Deletes the `preview/<branch>` EAS update branch that preview-update.yml
+# created, once its git branch is gone. Without this every merged branch keeps
+# publishing storage and clutters `eas branch:list` forever. Nothing outside
+# preview/ is deleted, so removing a git branch named after a release channel
+# cannot touch that channel's update branch.
 #
 # `delete` events only ever run the workflow file as it exists on the default
 # branch, so this takes effect after it lands on `main`.
@@ -46,13 +48,13 @@ jobs:
         id: delete
         continue-on-error: true
         env:
-          BRANCH: ${{ github.event.ref }}
+          BRANCH: preview/${{ github.event.ref }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: eas branch:delete "$BRANCH" --non-interactive
       - if: steps.guard.outputs.run == 'true' && steps.delete.outcome == 'failure'
         name: Report an absent update branch
         env:
-          BRANCH: ${{ github.event.ref }}
+          BRANCH: preview/${{ github.event.ref }}
         # A branch that never published an update has nothing to delete, and
         # that is a normal outcome rather than a failed cleanup.
         run: echo "::notice::No EAS update branch named $BRANCH"

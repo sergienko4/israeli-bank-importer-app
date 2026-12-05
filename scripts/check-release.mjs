@@ -149,6 +149,15 @@ const APK_SIGNATURE_PROFILE = 'scripts/apk-signature-profile.mjs';
 /** The workflow that publishes the updates. */
 const OTA_WORKFLOW = 'release-ota.yml';
 
+/** The workflow that publishes each working branch as a preview update. */
+const PREVIEW_WORKFLOW = 'preview-update.yml';
+
+/** The workflow that deletes a preview update branch with its git branch. */
+const CLEANUP_WORKFLOW = 'branch-cleanup.yml';
+
+/** The environment every release update publish runs in. */
+const PUBLISH_ENVIRONMENT = 'release-publishing';
+
 /** The workflow that creates a release and calls each publisher. */
 const RELEASE_WORKFLOW = 'release-please.yml';
 
@@ -1000,6 +1009,72 @@ function checkUpdatesUrl(workflows) {
       (step) => typeof step.run === 'string' && step.run.includes('scripts/apply-updates-url.mjs'),
     ),
     `${SMS_WORKFLOW} should apply the update URL with scripts/apply-updates-url.mjs`,
+  );
+}
+
+/**
+ * Asserts the release-namespace boundary. Previews publish only under
+ * `preview/<branch>` and cleanup deletes only there, so a git branch named
+ * after a release channel can neither publish to nor delete that channel's
+ * update branch. Every other publish runs inside {@link PUBLISH_ENVIRONMENT}.
+ * Steps are parsed, so a comment naming the namespace satisfies nothing.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ */
+function checkReleaseNamespace(workflows) {
+  const rule = 'release namespace';
+  const publishPattern = /(?<![\w.-])eas(?:-cli)?\s+update(?=\s|$)/u;
+  const deletePattern = /(?<![\w.-])eas(?:-cli)?\s+branch:delete(?=\s|$)/u;
+  const steps = [...workflows].flatMap(([name, entry]) =>
+    jobsOf(entry.doc).flatMap(([jobId, job]) =>
+      (job.steps ?? [])
+        .filter((step) => typeof step.run === 'string')
+        .map((step) => ({ name, jobId, job, step, run: step.run })),
+    ),
+  );
+  const previewOnly = (run) =>
+    (run.match(/--branch\b/gu) ?? []).length === 1 &&
+    run.includes('--branch "preview/$BRANCH"') &&
+    !/--(?:channel|auto)\b/u.test(run);
+  const gated = (job) =>
+    (typeof job.environment === 'string' ? job.environment : job.environment?.name) ===
+    PUBLISH_ENVIRONMENT;
+
+  const publishes = steps.filter(({ run }) => publishPattern.test(run));
+  for (const { name, jobId, job, run } of publishes) {
+    check(
+      rule,
+      previewOnly(run) || gated(job),
+      `${name} job ${jobId} publishes an update outside preview/<branch> and ${PUBLISH_ENVIRONMENT}`,
+    );
+  }
+  const previews = publishes.filter(({ name }) => name === PREVIEW_WORKFLOW);
+  check(
+    rule,
+    previews.length > 0 && previews.every(({ run }) => previewOnly(run)),
+    `every ${PREVIEW_WORKFLOW} publish should target only preview/<branch>`,
+  );
+  const releases = publishes.filter(({ name }) => name === OTA_WORKFLOW);
+  check(
+    rule,
+    releases.length > 0 && releases.every(({ job }) => gated(job)),
+    `every ${OTA_WORKFLOW} publish should run inside ${PUBLISH_ENVIRONMENT}`,
+  );
+
+  const deletes = steps.filter(({ run }) => deletePattern.test(run));
+  for (const { name, jobId, step, run } of deletes) {
+    check(
+      rule,
+      (run.match(/branch:delete/gu) ?? []).length === 1 &&
+        /\beas branch:delete "\$BRANCH"(?=\s|$)/u.test(run) &&
+        step.env?.BRANCH === 'preview/${{ github.event.ref }}',
+      `${name} job ${jobId} deletes an update branch outside preview/<branch>`,
+    );
+  }
+  check(
+    rule,
+    deletes.some(({ name }) => name === CLEANUP_WORKFLOW),
+    `${CLEANUP_WORKFLOW} should delete the preview update branch`,
   );
 }
 
@@ -3030,6 +3105,7 @@ export function collectReleaseFailures({
     checkEnvSanitizer(workflows);
     checkApkIdentity(workflows);
     checkUpdatesUrl(workflows);
+    checkReleaseNamespace(workflows);
     checkPrivilegedJobs(workflows);
     if (external) {
       checkChannel(workflows);
@@ -4263,6 +4339,151 @@ const FIXTURES = [
     },
   },
   {
+    name: 'preview branch without the namespace',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--branch "preview/$BRANCH"',
+        '--branch "$BRANCH"',
+      );
+    },
+  },
+  {
+    name: 'preview publish that also names a channel',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--branch "preview/$BRANCH" --message',
+        '--branch "preview/$BRANCH" --channel production --message',
+      );
+    },
+  },
+  {
+    name: 'preview namespace only in comments',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--branch "preview/$BRANCH"',
+        '--branch "$BRANCH"',
+      );
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '        run: |\n          MESSAGE=',
+        '        # eas update --branch "preview/$BRANCH"\n        run: |\n          # --branch "preview/$BRANCH"\n          MESSAGE=',
+      );
+    },
+  },
+  {
+    name: 'cleanup outside the preview namespace',
+    rule: 'release namespace',
+    message: /deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        CLEANUP_WORKFLOW,
+        'BRANCH: preview/${{ github.event.ref }}',
+        'BRANCH: ${{ github.event.ref }}',
+      );
+    },
+  },
+  {
+    name: 'cleanup deleting a named branch',
+    rule: 'release namespace',
+    message: /deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        CLEANUP_WORKFLOW,
+        'eas branch:delete "$BRANCH"',
+        'eas branch:delete production',
+      );
+    },
+  },
+  {
+    name: 'OTA publish without release-publishing',
+    rule: 'release namespace',
+    message: /every release-ota\.yml publish should run inside release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, OTA_WORKFLOW, '    environment: release-publishing\n', '');
+    },
+  },
+  {
+    name: 'a second OTA job without release-publishing',
+    rule: 'release namespace',
+    message: /every release-ota\.yml publish should run inside release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        OTA_WORKFLOW,
+        '  publish-ota:\n',
+        '  decoy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eas update --channel production --non-interactive\n\n  publish-ota:\n',
+      );
+    },
+  },
+  {
+    name: 'a channel publish in another workflow',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: eas update --channel production --non-interactive\n',
+      );
+    },
+  },
+  {
+    name: 'preview publish moved into a script',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        'eas update --branch',
+        'node scripts/publish.mjs --branch',
+      );
+    },
+  },
+  {
+    name: 'OTA publish moved into a script',
+    rule: 'release namespace',
+    message: /every release-ota\.yml publish should run inside release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        OTA_WORKFLOW,
+        'eas update --channel',
+        'node scripts/publish.mjs --channel',
+      );
+    },
+  },
+  {
+    name: 'cleanup delete moved into a script',
+    rule: 'release namespace',
+    message: /branch-cleanup\.yml should delete the preview update branch/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        CLEANUP_WORKFLOW,
+        'eas branch:delete "$BRANCH"',
+        'node scripts/delete.mjs "$BRANCH"',
+      );
+    },
+  },
+  {
     name: 'restore without a verified standard APK',
     rule: 'asset safety',
     message: /restore SMS only after/u,
@@ -4627,7 +4848,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 115;
+const MIN_FIXTURES = 126;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked
@@ -4727,10 +4948,10 @@ function main() {
   runFixtures();
   if (observed.length === 0) {
     console.log(
-      'Release workflows agree with the app: asset names, update channels, tag\n' +
-        'provenance, gh tokens, pull-request isolation, orchestration, asset safety,\n' +
-        'paginated update lookup, local build hygiene, APK signature profiles,\n' +
-        'release-secret boundaries and secret delivery all hold.',
+      'Release workflows agree with the app: asset names, update channels, the\n' +
+        'preview namespace, tag provenance, gh tokens, pull-request isolation,\n' +
+        'orchestration, asset safety, paginated update lookup, local build hygiene,\n' +
+        'APK signature profiles, release-secret boundaries and secret delivery all hold.',
     );
   }
 }

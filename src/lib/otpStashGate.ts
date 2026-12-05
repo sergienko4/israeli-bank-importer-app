@@ -215,20 +215,15 @@ async function closeCapture(): Promise<void> {
  * agree with the grant even if a later step fails. That store decides inside
  * the switch turn and does nothing when auto-read is already off or the grant
  * is back, and then nothing else here runs either. Capture is closed in that
- * same turn, so an enable the user queues behind the repair syncs after the
- * close rather than being overtaken by it.
+ * same turn, also when the store fails and the setting may still say on, so
+ * an enable the user queues behind the repair syncs after the close rather
+ * than being overtaken by it.
  *
  * @returns True when it forced the flag off.
  */
 async function repairRevokedGrant(): Promise<boolean> {
   if (!isAutoReadBuild()) return false;
-  try {
-    return await revokeOtpAutoRead(grantStillRevoked, closeCapture);
-  } catch {
-    // The setting may still say on, so capture is still forced closed.
-    await closeCapture();
-    return true;
-  }
+  return revokeOtpAutoRead(grantStillRevoked, closeCapture);
 }
 
 /**
@@ -237,10 +232,11 @@ async function repairRevokedGrant(): Promise<boolean> {
  * Runs outside the capture-switch turn: the store it makes takes that turn,
  * and nesting it would deadlock.
  *
- * @returns Nothing; each step runs whatever the one before it did.
+ * @returns True when it closed capture; false when the setting was already off,
+ *   the grant is back or cannot be read, or this build has no receiver.
  */
-export async function revokeCapture(): Promise<void> {
-  await repairRevokedGrant();
+export function revokeCapture(): Promise<boolean> {
+  return repairRevokedGrant();
 }
 
 /**

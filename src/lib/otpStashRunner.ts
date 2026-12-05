@@ -25,8 +25,8 @@ import { stash } from './otpStashSource';
 export interface StashRunnerPorts {
   /** The switches, channel and Android grant, as one fail-closed state. */
   readonly capture: () => Promise<CaptureState>;
-  /** Repairs the device when the SMS grant was taken away. */
-  readonly revoke: () => Promise<void>;
+  /** Repairs the device when the SMS grant was taken away; the runner only waits for it. */
+  readonly revoke: () => Promise<boolean>;
   /** Spends at most one held message. */
   readonly drain: () => Promise<StashDrainOutcome>;
 }

@@ -59,12 +59,12 @@ function ports(
   outcome: StashDrainOutcome = 'submitted',
 ): {
   capture: jest.Mock<Promise<CaptureState>, []>;
-  revoke: jest.Mock<Promise<void>, []>;
+  revoke: jest.Mock<Promise<boolean>, []>;
   drain: jest.Mock<Promise<StashDrainOutcome>, []>;
 } {
   return {
     capture: jest.fn<Promise<CaptureState>, []>().mockResolvedValue(state),
-    revoke: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
+    revoke: jest.fn<Promise<boolean>, []>().mockResolvedValue(true),
     drain: jest.fn<Promise<StashDrainOutcome>, []>().mockResolvedValue(outcome),
   };
 }

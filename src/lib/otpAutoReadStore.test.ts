@@ -171,12 +171,19 @@ describe('revokeOtpAutoRead', () => {
     expect(store[KEY]).toBe('true');
   });
 
-  it('lets a store that cannot be read reach the caller', async () => {
-    // The caller cannot tell whether the setting is on, so it repairs anyway.
-    mocked.getItemAsync.mockRejectedValue(new Error('keystore locked'));
+  it.each([
+    ['read', mocked.getItemAsync],
+    ['written', mocked.setItemAsync],
+  ] as const)(
+    'closes capture in its turn when the setting cannot be %s',
+    async (_step, failing) => {
+      // It cannot tell whether the setting is still on, so capture closes anyway.
+      const store = wireSecureStore();
+      store[KEY] = 'true';
+      failing.mockRejectedValueOnce(new Error('keystore locked'));
 
-    await expect(revokeOtpAutoRead(() => Promise.resolve(true), close)).rejects.toThrow(
-      'keystore locked',
-    );
-  });
+      await expect(revokeOtpAutoRead(() => Promise.resolve(true), close)).resolves.toBe(true);
+      expect(close).toHaveBeenCalledTimes(1);
+    },
+  );
 });

@@ -193,7 +193,11 @@ describe('loadBackgroundCaptureHoldAllowed', () => {
     // The next sync re-reads the switches; with the save lost they still say
     // on, and only the grant can keep the flag closed.
     mockCheck.mockResolvedValue(false);
-    mockRevokeAutoRead.mockRejectedValue(new Error('disk full'));
+    // The store fails closed: it closes capture in its turn and says so.
+    mockRevokeAutoRead.mockImplementation(async (_stillRevoked, close) => {
+      await close();
+      return true;
+    });
 
     await reconcileCapturePermission();
     await applyStashGate();

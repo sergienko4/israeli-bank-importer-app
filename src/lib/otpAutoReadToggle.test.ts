@@ -85,7 +85,7 @@ function statePorts(overrides: Partial<AutoReadStatePorts> = {}) {
     granted: () => Promise.resolve(true),
     revoke: () => {
       revoked += 1;
-      return Promise.resolve();
+      return Promise.resolve(true);
     },
     applyGate: () => {
       gated += 1;
@@ -190,6 +190,53 @@ describe('resolveAutoRead', () => {
 
     await expect(resolveAutoRead(p)).resolves.toBe(false);
     expect(revokes()).toBe(1);
+    expect(gates()).toBe(0);
+  });
+
+  // The refusal read here can be stale by the time the repair re-reads it in
+  // the switch turn. A repair that leaves the setting on found the grant back,
+  // and showing off over it would hide a receiver that is still listening.
+  it('follows the device when the repair finds the grant back', async () => {
+    const granted = jest
+      .fn<Promise<boolean | null>, []>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    const { ports: p, gates } = statePorts({
+      granted,
+      revoke: () => Promise.resolve(false),
+    });
+
+    await expect(resolveAutoRead(p)).resolves.toBe(true);
+    expect(gates()).toBe(1);
+  });
+
+  it('shows off when the repair finds the setting already off', async () => {
+    const stored = jest
+      .fn<Promise<boolean>, []>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
+    const { ports: p, gates } = statePorts({
+      stored,
+      granted: () => Promise.resolve(false),
+      revoke: () => Promise.resolve(false),
+    });
+
+    await expect(resolveAutoRead(p)).resolves.toBe(false);
+    expect(gates()).toBe(0);
+  });
+
+  it('shows off, and repairs once, when the grant is refused again', async () => {
+    let repairs = 0;
+    const { ports: p, gates } = statePorts({
+      granted: () => Promise.resolve(false),
+      revoke: () => {
+        repairs += 1;
+        return Promise.resolve(false);
+      },
+    });
+
+    await expect(resolveAutoRead(p)).resolves.toBe(false);
+    expect(repairs).toBe(1);
     expect(gates()).toBe(0);
   });
 

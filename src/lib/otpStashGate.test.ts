@@ -342,25 +342,31 @@ describe('revokeCapture', () => {
   it('keeps an enable that lands while the settings card is still reading the grant', async () => {
     // The card reads the grant as it mounts. A user who restores the grant and
     // switches auto-read back on before that read answers must keep the enable:
-    // the refusal it carries is already stale.
+    // the refusal it carries is already stale, so the card follows the device.
     let answer: (granted: boolean) => void = () => undefined;
-    const mounting = resolveAutoRead({
-      stored: loadOtpAutoRead,
-      granted: () =>
+    const granted = jest
+      .fn<Promise<boolean | null>, []>()
+      .mockReturnValueOnce(
         new Promise<boolean>((resolve) => {
           answer = resolve;
         }),
+      )
+      .mockImplementation(checkReceiveSms);
+    jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
+    const mounting = resolveAutoRead({
+      stored: loadOtpAutoRead,
+      granted,
       revoke: revokeCapture,
       applyGate: applyStashGate,
     });
     jest.mocked(checkReceiveSms).mockResolvedValue(true);
     await saveOtpAutoRead(true);
     answer(false);
-    await mounting;
 
+    await expect(mounting).resolves.toBe(true);
     await expect(loadOtpAutoRead()).resolves.toBe(true);
     expect(stash.clear).not.toHaveBeenCalled();
-    expect(stash.setEnabled).not.toHaveBeenCalled();
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
   });
 
   it('closes the flag before an enable queued behind it can sync', async () => {
@@ -385,6 +391,34 @@ describe('revokeCapture', () => {
     await expect(loadOtpAutoRead()).resolves.toBe(true);
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false], [true]]);
   });
+
+  it.each([
+    ['read', SecureStore.getItemAsync],
+    ['written', SecureStore.setItemAsync],
+  ] as const)(
+    'closes the flag before a queued enable when the setting cannot be %s',
+    async (_step, failing) => {
+      // The repair cannot tell the setting is off, so it closes capture anyway;
+      // closing after its turn would switch off an enable queued behind it.
+      jest.mocked(failing).mockRejectedValueOnce(new Error('keystore locked'));
+      let dropped: () => void = () => undefined;
+      jest.mocked(stash.clear).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          dropped = resolve;
+        }),
+      );
+      jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
+      const repairing = revokeCapture();
+      await nextTurn();
+      jest.mocked(checkReceiveSms).mockResolvedValue(true);
+      const enabling = saveOtpAutoRead(true).then(() => applyStashGate());
+      await nextTurn();
+      dropped();
+      await Promise.all([repairing, enabling]);
+
+      expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false], [true]]);
+    },
+  );
 });
 
 describe('reconcileCapturePermission', () => {

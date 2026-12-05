@@ -9,9 +9,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import type * as ReactModule from 'react';
 
 import { checkReceiveSms, requestReceiveSms } from '../lib/otpAutoReadPermission';
-import { loadOtpAutoRead, saveOtpAutoRead } from '../lib/otpAutoReadStore';
+import { loadOtpAutoRead } from '../lib/otpAutoReadStore';
 import { loadOtpAutoSubmit } from '../lib/otpAutoSubmitStore';
-import { applyStashGate, revokeCapture } from '../lib/otpStashGate';
+import { applyStashGate } from '../lib/otpStashGate';
 import { ThemeProvider } from '../theme/ThemeContext';
 import { OtpSettingsScreen } from './OtpSettingsScreen';
 
@@ -64,7 +64,7 @@ jest.mock('../lib/otpAutoSubmitStore', () => ({
   loadOtpAutoSubmit: jest.fn(),
   saveOtpAutoSubmit: jest.fn(),
 }));
-jest.mock('../lib/otpStashGate', () => ({ applyStashGate: jest.fn(), revokeCapture: jest.fn() }));
+jest.mock('../lib/otpStashGate', () => ({ applyStashGate: jest.fn() }));
 
 const mockedGate = jest.mocked(applyStashGate);
 
@@ -124,25 +124,4 @@ describe('OtpSettingsScreen capture switches', () => {
       });
     },
   );
-
-  it('repairs a grant revoked behind its back through the shared revoke', async () => {
-    // The shared revoke decides inside the switch turn, so an enable that lands
-    // while the card was reading the grant is not overwritten by its refusal.
-    jest.mocked(checkReceiveSms).mockResolvedValue(false);
-    await render(
-      <ThemeProvider>
-        <OtpSettingsScreen onBack={jest.fn()} />
-      </ThemeProvider>,
-    );
-
-    await waitFor(() => {
-      expect(revokeCapture).toHaveBeenCalledTimes(1);
-    });
-    expect(saveOtpAutoRead).not.toHaveBeenCalled();
-    expect(mockedGate).not.toHaveBeenCalled();
-    expect(
-      screen.getByRole('switch', { name: /Read codes from messages/ }).props.accessibilityState
-        .checked,
-    ).toBe(false);
-  });
 });

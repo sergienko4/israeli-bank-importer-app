@@ -33,7 +33,7 @@ import { processLedger, type TokenLedger } from '../auth/tokenLedger';
 import { captureSendAllowed } from './otpBackgroundGate';
 import type { PairedSession } from './otpBackgroundSubmit';
 import { startIfAllowed } from './otpCaptureSwitch';
-import { forgetHeldMessages } from './otpStashGate';
+import { applyStashGate, forgetHeldMessages } from './otpStashGate';
 
 /** Saved in place of a background renewal's real expiry, so the screen never uses it unprompted. */
 export const SAVED_EXPIRED = 0;
@@ -176,6 +176,9 @@ export function createUnattendedSession(ports: UnattendedSessionPorts): Unattend
         // id is saved only once they are confirmed gone.
         if (!(await forgetHeldMessages())) return null;
         if (!(await keep(ports.save, pair))) return null;
+        // Holding stayed closed while the pairing had no stored id. Not
+        // awaited, so the send this load is for does not wait on the flag.
+        void applyStashGate();
       }
       if (pair.expiresAt - ports.now() > RENEW_WITHIN_MS) {
         if (pair.refreshToken !== stored.refreshToken) await keep(ports.save, pair);

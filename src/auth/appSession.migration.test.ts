@@ -10,9 +10,10 @@ import { randomUUID } from 'expo-crypto';
 
 import { refreshTokens } from '../api/appTokens';
 import { authenticateBiometric } from '../lib/biometrics';
-import { forgetHeldMessages } from '../lib/otpStashGate';
+import { applyStashGate, forgetHeldMessages } from '../lib/otpStashGate';
 import { refreshConnection, restoreConnection } from './appSession';
 import { type Connection, readConnection, saveConnection } from './connectionStore';
+import { refreshSettled, withRefreshLock } from './refreshLock';
 import { processLedger } from './tokenLedger';
 
 jest.mock('../api/appTokens', () => ({
@@ -21,7 +22,10 @@ jest.mock('../api/appTokens', () => ({
 }));
 jest.mock('../lib/biometrics', () => ({ authenticateBiometric: jest.fn() }));
 jest.mock('expo-crypto', () => ({ randomUUID: jest.fn(() => 'generated-id') }));
-jest.mock('../lib/otpStashGate', () => ({ forgetHeldMessages: jest.fn() }));
+jest.mock('../lib/otpStashGate', () => ({
+  applyStashGate: jest.fn(() => Promise.resolve({ allowed: true, pushed: true })),
+  forgetHeldMessages: jest.fn(),
+}));
 jest.mock('./connectionStore', () => ({
   clearConnection: jest.fn(),
   readConnection: jest.fn(),
@@ -33,6 +37,18 @@ const mockedUnlock = authenticateBiometric as jest.MockedFunction<typeof authent
 const mockedRead = readConnection as jest.MockedFunction<typeof readConnection>;
 const mockedSave = saveConnection as jest.MockedFunction<typeof saveConnection>;
 const mockedForgetHeld = forgetHeldMessages as jest.MockedFunction<typeof forgetHeldMessages>;
+
+/**
+ * Settles once a call has had ample time to finish, so a hang fails fast.
+ * @returns A marker that only wins a race against a call that is stuck.
+ */
+function stalled(): Promise<'stalled'> {
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      resolve('stalled');
+    }, 100);
+  });
+}
 
 const CONNECTION: Connection = {
   connectionId: 'pair-1',
@@ -75,6 +91,56 @@ describe('restoreConnection for a pairing stored without an id', () => {
     });
     expect(mockedSave).toHaveBeenCalledWith({ ...legacy, connectionId: 'generated-id' });
     expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-opens holding once the new id is stored', async () => {
+    // Startup synced the gate before the mint, when the pairing had no id to
+    // hold messages for, so it could only leave holding closed.
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
+    const order: string[] = [];
+    mockedSave.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      order.push('saved');
+    });
+    jest.mocked(applyStashGate).mockImplementationOnce(() => {
+      order.push('gate');
+      return Promise.resolve({ allowed: true, pushed: true });
+    });
+
+    await restoreConnection();
+
+    // Not forced: a forced sync would only close holding again.
+    expect(jest.mocked(applyStashGate).mock.calls).toEqual([[]]);
+    expect(order).toEqual(['saved', 'gate']);
+  });
+
+  it('restores, and frees the refresh lock, without waiting for holding to re-open', async () => {
+    // A stalled preference read must not keep the screen loading or hold the
+    // lock that renewals and Disconnect's forced close wait on.
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
+    let settleGate = (): void => undefined;
+    jest.mocked(applyStashGate).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settleGate = () => {
+          resolve({ allowed: false, pushed: false });
+        };
+      }),
+    );
+
+    try {
+      await expect(Promise.race([restoreConnection(), stalled()])).resolves.toMatchObject({
+        connectionId: 'generated-id',
+      });
+      await expect(
+        Promise.race([withRefreshLock(() => Promise.resolve('free')), stalled()]),
+      ).resolves.toBe('free');
+    } finally {
+      // Free the lock even on failure, so one stall does not hang later tests.
+      settleGate();
+      await refreshSettled();
+    }
   });
 
   it('drops the unattributed stash before it stores the new id', async () => {
@@ -193,5 +259,41 @@ describe('refreshConnection for a pairing stored without an id', () => {
       refreshToken: 'refresh-3',
     });
     expect(mockedForgetHeld).toHaveBeenCalledTimes(3);
+  });
+
+  it('re-opens holding once a renewal stores the first id', async () => {
+    // The restore could not clear the stash, so the id stayed out of storage
+    // and holding stayed closed. Once a renewal stores it, no later restore
+    // looks at this pairing again, so the renewal is the moment to re-open.
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
+    mockedForgetHeld.mockResolvedValueOnce(false);
+    await restoreConnection();
+    jest.mocked(applyStashGate).mockClear();
+    const order: string[] = [];
+    mockedSave.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      order.push('saved');
+    });
+    jest.mocked(applyStashGate).mockImplementationOnce(() => {
+      order.push('gate');
+      return Promise.resolve({ allowed: true, pushed: true });
+    });
+
+    await refreshConnection();
+
+    expect(mockedSave).toHaveBeenCalledWith({ ...ROTATED, connectionId: 'generated-id' });
+    expect(jest.mocked(applyStashGate).mock.calls).toEqual([[]]);
+    expect(order).toEqual(['saved', 'gate']);
+  });
+
+  it('answers a renewal without waiting for holding to re-open', async () => {
+    // The caller's wait for the renewal is bounded; a flag write that stalls
+    // must not spend it and turn a good renewal into a refusal.
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
+    jest.mocked(applyStashGate).mockReturnValueOnce(new Promise(() => undefined));
+
+    await expect(refreshConnection()).resolves.toMatchObject({ status: 'refreshed' });
   });
 });

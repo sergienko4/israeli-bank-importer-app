@@ -64,17 +64,24 @@ export async function saveOtpAutoRead(enabled: boolean): Promise<void> {
  * a setting that is already off is not rewritten on every drain.
  *
  * @param stillRevoked - Re-reads whether the grant is still withdrawn.
+ * @param close - Shuts capture down once the setting is stored off. It runs in
+ *   the same turn, so a switch the user turns back on behind it syncs after the
+ *   close instead of being overtaken by it. It must not take the turn itself.
  * @returns True when the setting was on and is now stored off.
- * @throws When the secure store cannot be read or written; the caller cannot
- *   tell the setting is off, so it must repair as though it were on.
+ * @throws When the secure store cannot be read or written, or `close` fails;
+ *   the caller cannot tell capture is off, so it must repair as though it were on.
  */
-export async function revokeOtpAutoRead(stillRevoked: () => Promise<boolean>): Promise<boolean> {
+export async function revokeOtpAutoRead(
+  stillRevoked: () => Promise<boolean>,
+  close: () => Promise<void>,
+): Promise<boolean> {
   const outcome = { revoked: false };
   await writeSwitch(async () => {
     if ((await SecureStore.getItemAsync(AUTO_READ_KEY)) !== ENABLED) return;
     if (!(await stillRevoked())) return;
     await SecureStore.setItemAsync(AUTO_READ_KEY, DISABLED);
     outcome.revoked = true;
+    await close();
   });
   return outcome.revoked;
 }

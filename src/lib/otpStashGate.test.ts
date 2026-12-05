@@ -9,6 +9,7 @@ import * as SecureStore from 'expo-secure-store';
 
 import { checkReceiveSms } from './otpAutoReadPermission';
 import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
+import { resolveAutoRead } from './otpAutoReadToggle';
 import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import {
   applyStashGate,
@@ -35,6 +36,19 @@ jest.mock('./otpAutoReadPermission', () => ({
   isAutoReadBuild: () => mockAutoReadBuild,
 }));
 jest.mock('expo-secure-store');
+
+/**
+ * Lets every promise already settled run its continuations.
+ *
+ * @returns Once the microtask queue has drained.
+ */
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(() => {
+      resolve();
+    });
+  });
+}
 
 /** Backs the secure-store mock with a plain record for the current test. */
 function wireSecureStore(): void {
@@ -323,6 +337,53 @@ describe('revokeCapture', () => {
     await older;
 
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+  });
+
+  it('keeps an enable that lands while the settings card is still reading the grant', async () => {
+    // The card reads the grant as it mounts. A user who restores the grant and
+    // switches auto-read back on before that read answers must keep the enable:
+    // the refusal it carries is already stale.
+    let answer: (granted: boolean) => void = () => undefined;
+    const mounting = resolveAutoRead({
+      stored: loadOtpAutoRead,
+      granted: () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+      revoke: revokeCapture,
+      applyGate: applyStashGate,
+    });
+    jest.mocked(checkReceiveSms).mockResolvedValue(true);
+    await saveOtpAutoRead(true);
+    answer(false);
+    await mounting;
+
+    await expect(loadOtpAutoRead()).resolves.toBe(true);
+    expect(stash.clear).not.toHaveBeenCalled();
+    expect(stash.setEnabled).not.toHaveBeenCalled();
+  });
+
+  it('closes the flag before an enable queued behind it can sync', async () => {
+    // A repair that stored the setting off is still dropping held messages when
+    // the user restores the grant and switches back on. Closing the flag after
+    // that enable synced would leave the receiver off under a switch saying on.
+    let dropped: () => void = () => undefined;
+    jest.mocked(stash.clear).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        dropped = resolve;
+      }),
+    );
+    jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
+    const repairing = revokeCapture();
+    await nextTurn();
+    jest.mocked(checkReceiveSms).mockResolvedValue(true);
+    const enabling = saveOtpAutoRead(true).then(() => applyStashGate());
+    await nextTurn();
+    dropped();
+    await Promise.all([repairing, enabling]);
+
+    await expect(loadOtpAutoRead()).resolves.toBe(true);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false], [true]]);
   });
 });
 

@@ -194,29 +194,41 @@ async function grantStillRevoked(): Promise<boolean> {
 }
 
 /**
+ * Drops the held messages and forces the flag off.
+ *
+ * The flag write also shuts the auto-read window and empties the stash. The
+ * close goes through {@link applyStashGate} rather than straight to the flag,
+ * so a sync that read the switches before the revocation cannot re-open it
+ * afterwards. Neither step takes the capture-switch turn, and neither rejects.
+ *
+ * @returns Once the flag has been written.
+ */
+async function closeCapture(): Promise<void> {
+  await forgetHeldMessages();
+  await applyStashGate(true);
+}
+
+/**
  * Repairs the device after Android took the SMS grant away, if it needs it.
  *
  * The setting is stored off first, so the next launch and the settings card
  * agree with the grant even if a later step fails. That store decides inside
  * the switch turn and does nothing when auto-read is already off or the grant
- * is back, and then nothing else here runs either. The held messages are then
- * dropped and the flag is forced off, which also shuts the auto-read window and
- * empties the stash in the same native write. The close goes through
- * {@link applyStashGate} rather than straight to the flag, so a sync that read
- * the switches before the revocation cannot re-open it afterwards.
+ * is back, and then nothing else here runs either. Capture is closed in that
+ * same turn, so an enable the user queues behind the repair syncs after the
+ * close rather than being overtaken by it.
  *
  * @returns True when it forced the flag off.
  */
 async function repairRevokedGrant(): Promise<boolean> {
   if (!isAutoReadBuild()) return false;
   try {
-    if (!(await revokeOtpAutoRead(grantStillRevoked))) return false;
+    return await revokeOtpAutoRead(grantStillRevoked, closeCapture);
   } catch {
-    // The setting may still say on, so the forced close below still runs.
+    // The setting may still say on, so capture is still forced closed.
+    await closeCapture();
+    return true;
   }
-  await forgetHeldMessages();
-  await applyStashGate(true);
-  return true;
 }
 
 /**

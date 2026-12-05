@@ -87,7 +87,7 @@ it('repairs a grant revoked behind its back through the shared repair', async ()
   );
 
   await waitFor(() => {
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
   expect(store[KEY]).toBe('false');
   expect(stash.clear).toHaveBeenCalledTimes(1);
@@ -111,7 +111,7 @@ it('repairs a refused grant even when the setting cannot be read', async () => {
   );
 
   await waitFor(() => {
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
   expect(stash.clear).toHaveBeenCalledTimes(1);
   expect(

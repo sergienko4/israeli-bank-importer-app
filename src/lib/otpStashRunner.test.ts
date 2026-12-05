@@ -363,7 +363,7 @@ describe('drainHeldMessages', () => {
 
     await expect(loadOtpAutoRead()).resolves.toBe(false);
     expect(stash.clear).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
     expect(drainStash).not.toHaveBeenCalled();
   });
 });

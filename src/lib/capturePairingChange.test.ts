@@ -267,6 +267,7 @@ describe('a capture from the waking message that loaded the session first', () =
           return [LIVE];
         },
         submit: submitWhileAllowed,
+        capturedConnectionId: IMPORTER_A,
         ...ledgerPorts(),
         now: () => NOW,
         remainingMs: () => 60_000,

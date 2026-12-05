@@ -62,10 +62,13 @@ export const OTP_SMS_TASK_NAME = 'OtpSmsAutoRead';
  *
  * @param data - The service payload, carrying the message body if there is one.
  */
-export async function runOtpSmsTask(data: { readonly body?: string }): Promise<void> {
+export async function runOtpSmsTask(data: {
+  readonly body?: string;
+  readonly connectionId?: string;
+}): Promise<void> {
   const deadline = Date.now() + TASK_BUDGET_MS;
   await settleWithin(
-    capture(data.body, () => deadline - Date.now()),
+    capture(data.body, data.connectionId, () => deadline - Date.now()),
     TASK_BUDGET_MS,
   );
   await settleWithin(refreshSettled(), RENEWAL_GRACE_MS);
@@ -75,14 +78,23 @@ export async function runOtpSmsTask(data: { readonly body?: string }): Promise<v
  * Spends the captured code, whichever way the receiver delivered it.
  *
  * @param body - The message text, when the receiver passed one over.
+ * @param connectionId - The pairing the body was captured under, when known.
  * @param left - How long this task has before it must return.
  */
-async function capture(body: string | undefined, left: RemainingBudget): Promise<void> {
+async function capture(
+  body: string | undefined,
+  connectionId: string | undefined,
+  left: RemainingBudget,
+): Promise<void> {
   const state = await captureState();
   if (state === 'revoked') await revokeCapture();
   if (state !== 'allowed') return;
   if (typeof body === 'string' && body !== '') {
-    await retryUntilAnswered({ attempt: () => submitBody(body, left), wait: sleep, now: Date.now });
+    await retryUntilAnswered({
+      attempt: () => submitBody(body, connectionId, left),
+      wait: sleep,
+      now: Date.now,
+    });
     // An earlier held message may be the one that answers the next request, and
     // nothing else will look at it if the process stops here.
     await drainHeldMessages(left);
@@ -95,14 +107,20 @@ async function capture(body: string | undefined, left: RemainingBudget): Promise
  * Submits the code in one message, if the importer is waiting for one.
  *
  * @param body - The raw message text, never stored by this path.
+ * @param connectionId - The pairing the body was captured under.
  * @param left - How long this task has before it must return.
  * @returns Why it stopped, so the caller can decide whether to look again.
  */
-function submitBody(body: string, left: RemainingBudget): Promise<BackgroundSubmitOutcome> {
+function submitBody(
+  body: string,
+  connectionId: string | undefined,
+  left: RemainingBudget,
+): Promise<BackgroundSubmitOutcome> {
   return autoSubmitFromMessage(body, {
     loadSession: () => loadUnattendedSession(left),
     getPending: getPendingOtpUnattended,
     submit: submitWhileAllowed,
+    capturedConnectionId: connectionId ?? '',
     claim: deviceSendLedger.claim,
     release: deviceSendLedger.release,
     markSpent: deviceSendLedger.markSpent,

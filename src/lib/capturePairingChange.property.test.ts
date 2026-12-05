@@ -21,6 +21,7 @@ import { captureSendAllowed, submitWhileAllowed } from './otpBackgroundGate';
 import { createUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage } from './otpBackgroundSubmit';
 import { SendRefusedError } from './otpCaptureSwitch';
+import { saveOtpChannel } from './otpChannelStore';
 import type { StashedMessage } from './otpStash';
 import { drainStash } from './otpStashDrain';
 import { forgetHeldMessages } from './otpStashGate';
@@ -96,22 +97,24 @@ function pairFor(baseUrl: string, expiresAt: number): Connection {
 }
 
 describe('changing the pairing while capture runs (property)', () => {
-  const reached: Record<Path, { sentToA: number; refused: number }> = {
-    'from-message': { sentToA: 0, refused: 0 },
-    'from-held': { sentToA: 0, refused: 0 },
+  const reached: Record<Path, { sentToA: number; refused: number; loadedB: number }> = {
+    'from-message': { sentToA: 0, refused: 0, loadedB: 0 },
+    'from-held': { sentToA: 0, refused: 0, loadedB: 0 },
   };
 
   afterAll(() => {
     // Guards against a property that holds only because the race never ran:
-    // on each path some run sent to A, and some run loaded A's session and
-    // then had its send refused because the change landed before it started.
-    // The switches stay on throughout, so only the pairing check refuses.
+    // on each path some run sent to A, some run loaded A's session and then
+    // had its send refused because the change landed before it started, and
+    // some run loaded B's session with B's channel confirmed, where nothing
+    // but the captured pairing keeps A's code from going to B.
     for (const [path, counts] of Object.entries(reached)) {
-      expect({ path, sentToA: counts.sentToA > 0, refused: counts.refused > 0 }).toEqual({
+      expect({
         path,
-        sentToA: true,
-        refused: true,
-      });
+        sentToA: counts.sentToA > 0,
+        refused: counts.refused > 0,
+        loadedB: counts.loadedB > 0,
+      }).toEqual({ path, sentToA: true, refused: true, loadedB: true });
     }
   });
 
@@ -178,8 +181,8 @@ describe('changing the pairing while capture runs (property)', () => {
               return true;
             }),
           );
-          mockedSubmit.mockImplementation((session) => {
-            events.push(`sent to ${session.baseUrl}`);
+          mockedSubmit.mockImplementation((session, requestId, code) => {
+            events.push(`sent ${code}/${requestId} to ${session.baseUrl}`);
             return later(() => ({ ok: true }));
           });
 
@@ -198,7 +201,11 @@ describe('changing the pairing while capture runs (property)', () => {
             pairing: currentPairing,
           });
           const ports = {
-            loadSession: () => loader(),
+            loadSession: async () => {
+              const session = await loader();
+              if (session !== null) events.push(`loaded ${session.baseUrl}`);
+              return session;
+            },
             getPending: () => later(() => [LIVE]),
             submit: async (...args: Parameters<typeof submitWhileAllowed>) => {
               try {
@@ -208,6 +215,7 @@ describe('changing the pairing while capture runs (property)', () => {
                 throw error;
               }
             },
+            capturedConnectionId: IMPORTER_A,
             claim: () => Promise.resolve(true),
             release: () => Promise.resolve(),
             isSpent: () => Promise.resolve(false),
@@ -245,9 +253,13 @@ describe('changing the pairing while capture runs (property)', () => {
           // and the new message after a generated number of turns, so the change
           // can land before a session is loaded, between the load and the send,
           // or after the send.
+          // A sign-in ends with the user confirming B's channel, so B can be sent
+          // to and only the captured pairing stands between A's code and B.
           const userChange = after(changeAfter, () =>
             change === 'sign-in'
-              ? adoptConnection(pairFor(IMPORTER_B, NOW + TOKEN_TTL))
+              ? adoptConnection(pairFor(IMPORTER_B, NOW + TOKEN_TTL)).then(() =>
+                  saveOtpChannel({ connectionId: IMPORTER_B, channel: 'app' }),
+                )
               : dropConnection(),
           );
 
@@ -258,10 +270,15 @@ describe('changing the pairing while capture runs (property)', () => {
           const changed = events.findIndex(
             (event) => event === 'B stored' || event === 'A cleared',
           );
-          if (events.includes(`sent to ${IMPORTER_A}`)) reached[path].sentToA += 1;
+          if (events.some((event) => event.endsWith(`to ${IMPORTER_A}`)))
+            reached[path].sentToA += 1;
           if (events.includes('refused')) reached[path].refused += 1;
+          if (events.includes(`loaded ${IMPORTER_B}`)) reached[path].loadedB += 1;
           expect(changed).toBeGreaterThanOrEqual(0);
-          expect(events.slice(changed + 1)).not.toContain(`sent to ${IMPORTER_A}`);
+          expect(
+            events.slice(changed + 1).some((event) => event.endsWith(`to ${IMPORTER_A}`)),
+          ).toBe(false);
+          expect(events).not.toContain(`sent 481920/${LIVE.id} to ${IMPORTER_B}`);
         },
       ),
       { numRuns: 1000 },

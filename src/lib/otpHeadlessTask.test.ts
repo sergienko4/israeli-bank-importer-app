@@ -114,13 +114,31 @@ describe('runOtpSmsTask', () => {
     // messages nobody may send.
     mockAllowed.mockResolvedValue('revoked');
 
-    await runOtpSmsTask({ body: 'Your code is 123456' });
+    await runOtpSmsTask({ body: 'Your code is 123456', connectionId: 'pair-1' });
 
     await expect(loadOtpAutoRead()).resolves.toBe(false);
     expect(stash.clear).toHaveBeenCalledTimes(1);
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(mockDrain).not.toHaveBeenCalled();
+  });
+
+  it('forwards the wake pairing to the direct submit', async () => {
+    await runOtpSmsTask({ body: 'Your code is 123456', connectionId: 'pair-7' });
+
+    expect(mockSubmit).toHaveBeenCalledWith(
+      'Your code is 123456',
+      expect.objectContaining({ capturedConnectionId: 'pair-7' }),
+    );
+  });
+
+  it('forwards a missing wake pairing as empty, which the gate refuses', async () => {
+    await runOtpSmsTask({ body: 'Your code is 123456' });
+
+    expect(mockSubmit).toHaveBeenCalledWith(
+      'Your code is 123456',
+      expect.objectContaining({ capturedConnectionId: '' }),
+    );
   });
 
   it('submits when the user has enabled both switches', async () => {

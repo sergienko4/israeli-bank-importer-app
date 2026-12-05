@@ -122,6 +122,15 @@ export interface BackgroundSubmitPorts {
   readonly submit: (send: CodeSend) => Promise<SaveResult>;
   /** The current time, injected so expiry is testable. */
   readonly now: () => number;
+  /**
+   * The pairing the message was captured under.
+   *
+   * A body handed over by the native window names its pairing; a body captured
+   * without one is refused rather than sent to whoever is paired now. The
+   * headless caller therefore always passes a string, using `''` when the wake
+   * carried no id.
+   */
+  readonly capturedConnectionId: string;
   /** Claims the one automatic send for a request and its code; optional for pure tests. */
   readonly claim?: (reservation: LedgerClaimInput) => Promise<boolean>;
   /** Releases both reservations after a send that never started. */
@@ -252,8 +261,8 @@ export type BackgroundSubmitOutcome =
 
 /** The pairing, ports and code a send may have spent. */
 export interface SpentContext {
-  /** The ports carrying the spent-code record. */
-  readonly ports: BackgroundSubmitPorts;
+  /** The ports carrying the spent-code record and the time left to write it. */
+  readonly ports: Pick<BackgroundSubmitPorts, 'markSpent' | 'remainingMs'>;
   /** The pairing the code belongs to. */
   readonly connectionId: string;
   /** The code that may have reached the importer. */
@@ -301,10 +310,18 @@ export async function autoSubmitFromMessage(
  */
 async function intendedRequest(
   ports: BackgroundSubmitPorts,
-): Promise<Target | 'no-session' | 'no-pending' | 'failed'> {
+): Promise<Target | 'no-session' | 'no-pending' | 'failed' | 'not-allowed'> {
+  // A body captured without a pairing can never be sent, so loading a session
+  // for it would only renew a token and risk a retry for nothing.
+  if (ports.capturedConnectionId === '') return 'not-allowed';
   try {
     const session = await ports.loadSession();
     if (session === null) return 'no-session';
+    if (ports.capturedConnectionId !== session.connectionId) {
+      // The body was captured for a pairing this device has left. Sending it
+      // over the current session would answer a request it never belonged to.
+      return 'not-allowed';
+    }
 
     const expectation = pickExpectation(await ports.getPending(session), ports.now());
     if (expectation === null) return 'no-pending';

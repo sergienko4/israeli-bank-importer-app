@@ -95,6 +95,7 @@ function ports(
     loadSession: () => Promise.resolve(SESSION),
     getPending: () => Promise.resolve([REQUEST]),
     submit: submitWhileAllowed,
+    capturedConnectionId: SESSION.connectionId ?? '',
     claim: ledger.claim,
     release: ledger.release,
     isSpent: ledger.isSpent,

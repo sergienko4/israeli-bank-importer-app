@@ -5,7 +5,11 @@
  * them, so the switches have to be re-read at the moment of use rather than
  * trusted from whenever the capture happened.
  */
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import {
+  type CaptureState,
+  loadBackgroundCaptureAllowed,
+  submitWhileAllowed,
+} from './otpBackgroundGate';
 import { loadUnattendedSession } from './otpBackgroundSession';
 import { TASK_BUDGET_MS } from './otpDeadline';
 import { drainStash, type StashDrainOutcome } from './otpStashDrain';
@@ -25,31 +29,37 @@ jest.mock('./otpBackgroundSession', () => ({ loadUnattendedSession: jest.fn() })
 jest.mock('./otpStashDrain', () => ({ drainStash: jest.fn() }));
 
 function ports(
-  allowed: boolean,
+  state: CaptureState,
   outcome: StashDrainOutcome = 'submitted',
 ): {
-  isAllowed: jest.Mock<Promise<boolean>, []>;
+  capture: jest.Mock<Promise<CaptureState>, []>;
   drain: jest.Mock<Promise<StashDrainOutcome>, []>;
 } {
   return {
-    isAllowed: jest.fn<Promise<boolean>, []>().mockResolvedValue(allowed),
+    capture: jest.fn<Promise<CaptureState>, []>().mockResolvedValue(state),
     drain: jest.fn<Promise<StashDrainOutcome>, []>().mockResolvedValue(outcome),
   };
 }
 
 describe('runStashDrain', () => {
   it('drains when both switches are on', async () => {
-    const p = ports(true);
+    const p = ports('allowed');
     await expect(runStashDrain(p)).resolves.toBe('submitted');
     expect(p.drain).toHaveBeenCalledTimes(1);
   });
 
   it('reports what the drain decided', async () => {
-    await expect(runStashDrain(ports(true, 'ambiguous'))).resolves.toBe('ambiguous');
+    await expect(runStashDrain(ports('allowed', 'ambiguous'))).resolves.toBe('ambiguous');
   });
 
   it('does not look at held messages once a switch is off', async () => {
-    const p = ports(false);
+    const p = ports('unknown');
+    await expect(runStashDrain(p)).resolves.toBe('not-allowed');
+    expect(p.drain).not.toHaveBeenCalled();
+  });
+
+  it('does not look at held messages once Android refuses the grant', async () => {
+    const p = ports('revoked');
     await expect(runStashDrain(p)).resolves.toBe('not-allowed');
     expect(p.drain).not.toHaveBeenCalled();
   });
@@ -57,17 +67,17 @@ describe('runStashDrain', () => {
   it('checks the switches before every drain, not once', async () => {
     // The window is a deadline on disk that outlives the process. Caching this
     // would let a run started before the user changed their mind still submit.
-    const p = ports(true);
+    const p = ports('allowed');
     await runStashDrain(p);
     await runStashDrain(p);
-    expect(p.isAllowed).toHaveBeenCalledTimes(2);
+    expect(p.capture).toHaveBeenCalledTimes(2);
   });
 
   it('stays quiet when reading the switches fails', async () => {
     // This runs on a poll tick with no screen attached, so there is nowhere to
     // report to and refusing is the safe answer.
-    const p = ports(true);
-    p.isAllowed.mockRejectedValue(new Error('storage unavailable'));
+    const p = ports('allowed');
+    p.capture.mockRejectedValue(new Error('storage unavailable'));
     await expect(runStashDrain(p)).resolves.toBe('not-allowed');
     expect(p.drain).not.toHaveBeenCalled();
   });
@@ -272,7 +282,7 @@ describe('drainHeldMessages', () => {
     // A renewal started after the lease ran out can outlive whoever is keeping
     // the process alive, and a process stopped mid-rotation leaves storage
     // naming a spent token.
-    jest.mocked(loadBackgroundCaptureAllowed).mockResolvedValue(true);
+    jest.mocked(loadBackgroundCaptureAllowed).mockResolvedValue('allowed');
     jest.mocked(drainStash).mockImplementation(async (drainPorts) => {
       await drainPorts.loadSession();
       return 'submitted';
@@ -289,7 +299,7 @@ describe('drainHeldMessages', () => {
   it('sends a held code only through the submit that re-reads the switches', async () => {
     // The gate above read the switches before the session and the pending
     // request were fetched, and the user can turn capture off in between.
-    jest.mocked(loadBackgroundCaptureAllowed).mockResolvedValue(true);
+    jest.mocked(loadBackgroundCaptureAllowed).mockResolvedValue('allowed');
     let submit: unknown;
     jest.mocked(drainStash).mockImplementation((drainPorts) => {
       submit = drainPorts.submit;

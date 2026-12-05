@@ -50,7 +50,7 @@ async function lateRenewal(): Promise<() => void> {
 describe('runOtpSmsTask', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockAllowed.mockResolvedValue(true);
+    mockAllowed.mockResolvedValue('allowed');
     mockSubmit.mockResolvedValue('submitted');
     mockDrain.mockResolvedValue('empty');
   });
@@ -71,8 +71,17 @@ describe('runOtpSmsTask', () => {
   });
 
   it('reads nothing at all once the user has turned a switch off', async () => {
-    mockAllowed.mockResolvedValue(false);
+    mockAllowed.mockResolvedValue('unknown');
     await runOtpSmsTask({});
+    expect(mockDrain).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing once Android refuses the grant', async () => {
+    mockAllowed.mockResolvedValue('revoked');
+
+    await runOtpSmsTask({ body: 'Your code is 123456' });
+
+    expect(mockSubmit).not.toHaveBeenCalled();
     expect(mockDrain).not.toHaveBeenCalled();
   });
 
@@ -109,7 +118,7 @@ describe('runOtpSmsTask', () => {
   it('reads no message once the user has turned a switch off', async () => {
     // The open window is a deadline on disk that outlives the process, so one
     // opened before the user changed their mind must not still submit a code.
-    mockAllowed.mockResolvedValue(false);
+    mockAllowed.mockResolvedValue('unknown');
     await runOtpSmsTask({ body: 'Your code is 123456' });
     expect(mockSubmit).not.toHaveBeenCalled();
   });
@@ -165,7 +174,7 @@ describe('runOtpSmsTask', () => {
   });
 
   it('leaves held messages alone once a switch is off', async () => {
-    mockAllowed.mockResolvedValue(false);
+    mockAllowed.mockResolvedValue('unknown');
     await runOtpSmsTask({ body: 'Your code is 123456' });
     expect(mockDrain).not.toHaveBeenCalled();
   });

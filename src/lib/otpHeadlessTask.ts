@@ -11,7 +11,11 @@ import { AppRegistry, Platform } from 'react-native';
 import { getPendingOtpUnattended } from '../api/importerClient';
 import { refreshSettled } from '../auth/refreshLock';
 import { isAutoReadBuild } from './otpAutoReadPermission';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import {
+  type CaptureState,
+  loadBackgroundCaptureAllowed,
+  submitWhileAllowed,
+} from './otpBackgroundGate';
 import { loadUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage, type BackgroundSubmitOutcome } from './otpBackgroundSubmit';
 import { RENEWAL_GRACE_MS, settleWithin, TASK_BUDGET_MS } from './otpDeadline';
@@ -73,9 +77,8 @@ export async function runOtpSmsTask(data: { readonly body?: string }): Promise<v
  * @param left - How long this task has before it must return.
  */
 async function capture(body: string | undefined, left: RemainingBudget): Promise<void> {
-  if (!(await allowed())) {
-    return;
-  }
+  const state = await captureState();
+  if (state !== 'allowed') return;
   if (typeof body === 'string' && body !== '') {
     await retryUntilAnswered({ attempt: () => submitBody(body, left), wait: sleep, now: Date.now });
     // An earlier held message may be the one that answers the next request, and
@@ -120,18 +123,20 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Reads the switches, treating a failure to read them as a no.
+ * Reads the switches, channel and grant, treating a failure to read them as a
+ * no.
  *
  * Nothing here has a screen to report a problem on, and an unreadable
  * preference is not permission. Containing the failure also keeps it from
  * rejecting the whole task, which would skip the drain that follows.
  *
- * @returns True only when both switches are readable and on.
- */ async function allowed(): Promise<boolean> {
+ * @returns The fail-closed capture state.
+ */
+async function captureState(): Promise<CaptureState> {
   try {
     return await loadBackgroundCaptureAllowed();
   } catch {
-    return false;
+    return 'unknown';
   }
 }
 

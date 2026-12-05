@@ -13,7 +13,7 @@ import { type Connection, loadConnection, saveConnection } from '../auth/connect
 import { currentPairing } from '../auth/pairingGeneration';
 import { processLedger } from '../auth/tokenLedger';
 import { closeAutoReadWindow } from './otpAutoReadWindow';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import { captureSendAllowed, submitWhileAllowed } from './otpBackgroundGate';
 import { createUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage } from './otpBackgroundSubmit';
 import { clearOtpChannel } from './otpChannelStore';
@@ -21,6 +21,10 @@ import type { StashedMessage } from './otpStash';
 import { drainStash } from './otpStashDrain';
 import { applyStashGate, forgetHeldMessages } from './otpStashGate';
 
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn().mockResolvedValue(true),
+  isAutoReadBuild: () => true,
+}));
 jest.mock('expo-secure-store');
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
 jest.mock('./biometrics', () => ({ authenticateBiometric: jest.fn() }));
@@ -107,7 +111,7 @@ let held: StashedMessage[];
  */
 function loadSession(): ReturnType<ReturnType<typeof createUnattendedSession>> {
   return createUnattendedSession({
-    allowed: loadBackgroundCaptureAllowed,
+    allowed: captureSendAllowed,
     load: loadConnection,
     save: saveConnection,
     refresh: () => Promise.reject(new Error('a live token needs no renewal')),

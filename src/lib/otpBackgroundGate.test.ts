@@ -1,22 +1,40 @@
 import { submitOtpUnattended } from '../api/importerClient';
 import { withOtpLane } from '../api/writeQueue';
 import { changePairing, currentPairing } from '../auth/pairingGeneration';
-import { loadOtpAutoRead } from './otpAutoReadStore';
+import { checkReceiveSms } from './otpAutoReadPermission';
+import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
 import { loadOtpAutoSubmit } from './otpAutoSubmitStore';
 import {
   backgroundCaptureAllowed,
+  captureSendAllowed,
+  checkCapturePermission,
   loadBackgroundCaptureAllowed,
+  loadBackgroundCaptureHoldAllowed,
   submitWhileAllowed,
 } from './otpBackgroundGate';
 import type { CodeSend, PairedSession } from './otpBackgroundSubmit';
 import { SendClaimedError } from './otpBackgroundSubmit';
 import { SendRefusedError, writeSwitch } from './otpCaptureSwitch';
 import { loadOtpChannelIsApp } from './otpChannelStore';
+import { stash } from './otpStashSource';
+
+// Named `mock*` so Jest allows the hoisted factory below to read it.
+let mockAutoReadBuild = true;
 
 jest.mock('../api/importerClient', () => ({ submitOtpUnattended: jest.fn() }));
-jest.mock('./otpAutoReadStore', () => ({ loadOtpAutoRead: jest.fn() }));
+jest.mock('./otpAutoReadStore', () => ({
+  loadOtpAutoRead: jest.fn(),
+  saveOtpAutoRead: jest.fn(),
+}));
 jest.mock('./otpAutoSubmitStore', () => ({ loadOtpAutoSubmit: jest.fn() }));
 jest.mock('./otpChannelStore', () => ({ loadOtpChannelIsApp: jest.fn() }));
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn(),
+  isAutoReadBuild: () => mockAutoReadBuild,
+}));
+jest.mock('./otpStashSource', () => ({
+  stash: { clear: jest.fn(), setEnabled: jest.fn() },
+}));
 
 const mockSubmit = jest.mocked(submitOtpUnattended);
 
@@ -54,6 +72,9 @@ function send(
 const mockAutoRead = jest.mocked(loadOtpAutoRead);
 const mockAutoSubmit = jest.mocked(loadOtpAutoSubmit);
 const mockChannelIsApp = jest.mocked(loadOtpChannelIsApp);
+const mockCheck = jest.mocked(checkReceiveSms);
+const mockSaveAutoRead = jest.mocked(saveOtpAutoRead);
+const mockStash = jest.mocked(stash);
 
 describe('backgroundCaptureAllowed', () => {
   it('allows capture only when both switches are on and this app collects codes', () => {
@@ -81,37 +102,141 @@ describe('loadBackgroundCaptureAllowed', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     mockChannelIsApp.mockResolvedValue(true);
+    mockCheck.mockResolvedValue(true);
   });
 
   it('allows capture when both stored preferences are on', async () => {
     mockAutoRead.mockResolvedValue(true);
     mockAutoSubmit.mockResolvedValue(true);
-    await expect(loadBackgroundCaptureAllowed()).resolves.toBe(true);
+    await expect(loadBackgroundCaptureAllowed()).resolves.toBe('allowed');
   });
 
   it('refuses when the stored auto-read preference is off', async () => {
     mockAutoRead.mockResolvedValue(false);
     mockAutoSubmit.mockResolvedValue(true);
-    await expect(loadBackgroundCaptureAllowed()).resolves.toBe(false);
+    await expect(loadBackgroundCaptureAllowed()).resolves.toBe('unknown');
   });
 
   it('refuses when the stored auto-submit preference is off', async () => {
     mockAutoRead.mockResolvedValue(true);
     mockAutoSubmit.mockResolvedValue(false);
-    await expect(loadBackgroundCaptureAllowed()).resolves.toBe(false);
+    await expect(loadBackgroundCaptureAllowed()).resolves.toBe('unknown');
   });
 
   it('refuses on the Telegram channel even with both switches left on', async () => {
     mockAutoRead.mockResolvedValue(true);
     mockAutoSubmit.mockResolvedValue(true);
     mockChannelIsApp.mockResolvedValue(false);
-    await expect(loadBackgroundCaptureAllowed()).resolves.toBe(false);
+    await expect(loadBackgroundCaptureAllowed()).resolves.toBe('unknown');
+  });
+
+  it('reports a grant Android explicitly refused as revoked', async () => {
+    mockAutoRead.mockResolvedValue(true);
+    mockAutoSubmit.mockResolvedValue(true);
+    mockCheck.mockResolvedValue(false);
+
+    await expect(loadBackgroundCaptureAllowed()).resolves.toBe('revoked');
+  });
+
+  it('keeps a grant it could not read apart from a revocation', async () => {
+    mockAutoRead.mockResolvedValue(true);
+    mockAutoSubmit.mockResolvedValue(true);
+    mockCheck.mockResolvedValue(null);
+
+    await expect(loadBackgroundCaptureAllowed()).resolves.toBe('unknown');
+  });
+});
+
+describe('checkCapturePermission', () => {
+  it('never reports a revocation on a build without the receiver', async () => {
+    // Such a build never declared RECEIVE_SMS, so Android refuses it on every
+    // launch; reading that as a revocation would rewrite settings that do not apply.
+    mockCheck.mockResolvedValue(false);
+    mockAutoReadBuild = false;
+    try {
+      await expect(checkCapturePermission()).resolves.toBe('unknown');
+    } finally {
+      mockAutoReadBuild = true;
+    }
+  });
+});
+
+describe('loadBackgroundCaptureHoldAllowed', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    mockAutoRead.mockResolvedValue(true);
+    mockAutoSubmit.mockResolvedValue(true);
+    mockChannelIsApp.mockResolvedValue(true);
+    mockCheck.mockResolvedValue(true);
+  });
+
+  it('holds while the switches are on and the grant stands', async () => {
+    await expect(loadBackgroundCaptureHoldAllowed()).resolves.toBe(true);
+  });
+
+  it('keeps holding through a grant it could not read', async () => {
+    // A failed check is not evidence the user withdrew anything.
+    mockCheck.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('no activity'));
+
+    await expect(loadBackgroundCaptureHoldAllowed()).resolves.toBe(true);
+    await expect(loadBackgroundCaptureHoldAllowed()).resolves.toBe(true);
+  });
+
+  it('stops holding once Android refuses the grant, whatever the switches say', async () => {
+    mockCheck.mockResolvedValue(false);
+
+    await expect(loadBackgroundCaptureHoldAllowed()).resolves.toBe(false);
+  });
+
+  it.each([
+    ['auto-read is off', mockAutoRead],
+    ['auto-submit is off', mockAutoSubmit],
+    ['the importer collects codes over Telegram', mockChannelIsApp],
+  ])('stops holding when %s, though the grant stands', async (_case, store) => {
+    store.mockResolvedValue(false);
+
+    await expect(loadBackgroundCaptureHoldAllowed()).resolves.toBe(false);
+  });
+});
+
+describe('captureSendAllowed', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    mockAutoRead.mockResolvedValue(true);
+    mockAutoSubmit.mockResolvedValue(true);
+    mockChannelIsApp.mockResolvedValue(true);
+    mockCheck.mockResolvedValue(true);
+  });
+
+  it('is true when every condition allows a send', async () => {
+    await expect(captureSendAllowed()).resolves.toBe(true);
+  });
+
+  it.each([
+    ['Android refused the grant', false],
+    ['Android would not say', null],
+  ])('is false when %s', async (_case, answer) => {
+    mockCheck.mockResolvedValue(answer);
+
+    await expect(captureSendAllowed()).resolves.toBe(false);
+  });
+
+  it('is false when the grant check itself failed', async () => {
+    mockCheck.mockRejectedValue(new Error('no activity'));
+
+    await expect(captureSendAllowed()).resolves.toBe(false);
+  });
+
+  it('is false when a switch is off, though the grant stands', async () => {
+    mockAutoSubmit.mockResolvedValue(false);
+
+    await expect(captureSendAllowed()).resolves.toBe(false);
   });
 });
 
 describe('submitWhileAllowed', () => {
   beforeEach(() => {
-    mockSubmit.mockReset();
+    jest.clearAllMocks();
     mockSubmit.mockResolvedValue({ ok: true });
   });
 
@@ -124,6 +249,7 @@ describe('submitWhileAllowed', () => {
     mockAutoRead.mockResolvedValue(on);
     mockAutoSubmit.mockResolvedValue(on);
     mockChannelIsApp.mockResolvedValue(true);
+    mockCheck.mockResolvedValue(true);
   }
 
   it('sends the code while the user allows background capture', async () => {
@@ -131,6 +257,28 @@ describe('submitWhileAllowed', () => {
     const loaded = session();
     await expect(submitWhileAllowed(send(loaded))).resolves.toEqual({ ok: true });
     expect(mockSubmit).toHaveBeenCalledWith(loaded, 'req-1', '481920');
+  });
+
+  it('refuses a revoked grant without rewriting any setting', async () => {
+    switches(true);
+    mockCheck.mockResolvedValue(false);
+
+    await expect(submitWhileAllowed(send(session()))).rejects.toBeInstanceOf(SendRefusedError);
+
+    expect(mockSaveAutoRead).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unknown grant without touching the hold flag or held messages', async () => {
+    switches(true);
+    mockCheck.mockResolvedValue(null);
+
+    await expect(submitWhileAllowed(send(session()))).rejects.toBeInstanceOf(SendRefusedError);
+
+    expect(mockSaveAutoRead).not.toHaveBeenCalled();
+    expect(mockStash.clear).not.toHaveBeenCalled();
+    expect(mockStash.setEnabled).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
   });
 
   it('refuses the send when the persisted claim is already held', async () => {
@@ -436,6 +584,8 @@ describe('submitWhileAllowed', () => {
     });
     mockAutoSubmit.mockResolvedValue(true);
     mockChannelIsApp.mockResolvedValue(true);
+    // Granted, so the pairing check is the only thing left to refuse the send.
+    mockCheck.mockResolvedValue(true);
     const sending = submitWhileAllowed(send(session()));
     await new Promise<void>((resolve) => {
       setImmediate(resolve);

@@ -9,7 +9,11 @@
  * leaving the code to be typed.
  */
 import { getPendingOtpUnattended } from '../api/importerClient';
-import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
+import {
+  type CaptureState,
+  loadBackgroundCaptureAllowed,
+  submitWhileAllowed,
+} from './otpBackgroundGate';
 import { loadUnattendedSession } from './otpBackgroundSession';
 import { settleWithin, TASK_BUDGET_MS } from './otpDeadline';
 import { deviceSendLedger } from './otpSendLedger';
@@ -18,8 +22,8 @@ import { stash } from './otpStashSource';
 
 /** What the runner needs, injected so the gate can be tested without a device. */
 export interface StashRunnerPorts {
-  /** Whether both switches are currently on. */
-  readonly isAllowed: () => Promise<boolean>;
+  /** The switches, channel and Android grant, as one fail-closed state. */
+  readonly capture: () => Promise<CaptureState>;
   /** Spends at most one held message. */
   readonly drain: () => Promise<StashDrainOutcome>;
 }
@@ -34,12 +38,8 @@ export type StashRunOutcome = StashDrainOutcome | 'not-allowed';
  * @returns What the drain decided, or `not-allowed` when it never ran.
  */
 export async function runStashDrain(ports: StashRunnerPorts): Promise<StashRunOutcome> {
-  try {
-    if (!(await ports.isAllowed())) return 'not-allowed';
-  } catch {
-    return 'not-allowed';
-  }
-  return ports.drain();
+  const state = await ports.capture().catch((): CaptureState => 'unknown');
+  return state === 'allowed' ? ports.drain() : 'not-allowed';
 }
 
 /**
@@ -157,7 +157,7 @@ function granted(budget: RemainingBudget): number {
 export const drainHeldMessages: (budget: RemainingBudget) => Promise<StashRunOutcome> =
   createSerialDrain((lease) =>
     runStashDrain({
-      isAllowed: loadBackgroundCaptureAllowed,
+      capture: loadBackgroundCaptureAllowed,
       drain: () =>
         drainStash({
           loadSession: () => loadUnattendedSession(lease.remainingMs),

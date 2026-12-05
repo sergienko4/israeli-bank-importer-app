@@ -1,10 +1,10 @@
 /**
  * Decides whether the background capture path may run at all.
  *
- * The Android grant is answered once and then stays granted, so the runtime
- * permission cannot express "stop doing this". The two switches the user can
- * still move are the only thing that can, which makes this the gate that has to
- * be consulted before a message is examined or a code is sent.
+ * The Android grant is answered once and then stays granted, but the user can
+ * still take it away in Android Settings. The two switches the user can move in
+ * this app, the channel, and the grant itself are therefore all consulted
+ * before a message is examined or a code is sent.
  *
  * Both switches are required, not either. Auto-read with auto-submit off means
  * the user wants to confirm each code, and the background path has no way to
@@ -18,11 +18,24 @@
  * for one, so a message read on this device could never be spent — and the two
  * switches are hidden on that channel, which would otherwise leave a receiver
  * collecting bank messages with nothing on screen to turn it off.
+ *
+ * The grant is the fourth. It is the one condition that can make every other
+ * answer a lie, so only its explicit answer reaches the hold flag:
+ *
+ * - `revoked` means Android says the app may not receive SMS. The native hold
+ *   flag is closed and the held messages are dropped: nothing can spend them
+ *   any more. The hold flag reads the grant itself, so it stays closed while
+ *   the stored auto-read setting still reads on.
+ * - `unknown` means the grant could not be determined, or another condition
+ *   simply does not allow a send. The send is refused, but the hold flag and
+ *   the held messages are left exactly as they were: a failed check is not
+ *   evidence the user withdrew anything.
  */
 import { submitOtpUnattended } from '../api/importerClient';
 import type { SaveResult } from '../api/manifest';
 import { withOtpLane } from '../api/writeQueue';
 import { currentPairing } from '../auth/pairingGeneration';
+import { checkReceiveSms, isAutoReadBuild } from './otpAutoReadPermission';
 import { loadOtpAutoRead } from './otpAutoReadStore';
 import { loadOtpAutoSubmit } from './otpAutoSubmitStore';
 import { type CodeSend, SendClaimedError } from './otpBackgroundSubmit';
@@ -30,7 +43,20 @@ import { SendRefusedError, startIfAllowed } from './otpCaptureSwitch';
 import { loadOtpChannelIsApp } from './otpChannelStore';
 
 /**
- * Whether the user's switches and the active channel together permit capture.
+ * What the grant and the switches together say about a background send.
+ *
+ * Both `revoked` and `unknown` refuse a send. They are kept apart because only
+ * `revoked` is Android's own answer; `unknown` is the fail-closed answer for a
+ * check that could not run or any other condition that is off.
+ */
+export type CaptureState = 'allowed' | 'revoked' | 'unknown';
+
+/**
+ * Whether the user's switches and the active channel permit capture.
+ *
+ * A pure decision over the three stored answers. The Android grant is read
+ * separately by the hold and send gates below, because they must treat a
+ * grant that could not be read differently.
  *
  * @param autoRead - Whether the user allows codes to be read from messages.
  * @param autoSubmit - Whether the user allows a code to be sent unconfirmed.
@@ -45,21 +71,85 @@ export function backgroundCaptureAllowed(
   return autoRead && autoSubmit && channelIsApp;
 }
 
+/** What the Android grant alone says. */
+export type PermissionState = 'granted' | 'revoked' | 'unknown';
+
 /**
- * Reads the stored preferences and applies {@link backgroundCaptureAllowed}.
+ * Reads the Android grant, keeping "could not tell" apart from "refused".
  *
- * Every store resolves to off when unreadable, so a broken keystore closes the
- * window rather than leaving an SMS-reading path running unseen.
+ * @returns `revoked` only when Android explicitly says no.
+ */
+export async function checkCapturePermission(): Promise<PermissionState> {
+  // A build without the receiver never declared RECEIVE_SMS; asking would
+  // report a revocation on every launch and rewrite settings that do not apply.
+  if (!isAutoReadBuild()) return 'unknown';
+  try {
+    const granted = await checkReceiveSms();
+    if (granted === true) return 'granted';
+    return granted === false ? 'revoked' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * Reads the stored switches and channel alone.
  *
  * @returns True only when both switches are on and the channel is this app.
  */
-export async function loadBackgroundCaptureAllowed(): Promise<boolean> {
+async function switchesAllow(): Promise<boolean> {
   const [autoRead, autoSubmit, channelIsApp] = await Promise.all([
     loadOtpAutoRead(),
     loadOtpAutoSubmit(),
     loadOtpChannelIsApp(),
   ]);
   return backgroundCaptureAllowed(autoRead, autoSubmit, channelIsApp);
+}
+
+/**
+ * Decides whether the native side may hold messages and open its window.
+ *
+ * Used by the native hold flag and the auto-read window. Only an explicit
+ * refusal from Android closes them here: a grant that could not be read is not
+ * evidence the user withdrew anything, so it leaves them as the switches say.
+ * A refusal closes them even while the switches still read on, because the
+ * stored setting can outlive the grant it was given under.
+ *
+ * @returns True only when both switches are on, the channel is this app, and
+ *   Android has not refused the grant.
+ */
+export async function loadBackgroundCaptureHoldAllowed(): Promise<boolean> {
+  const [switches, permission] = await Promise.all([switchesAllow(), checkCapturePermission()]);
+  return switches && permission !== 'revoked';
+}
+
+/**
+ * Reads the switches, channel and Android grant for a background send.
+ *
+ * @returns `allowed` only when every condition is on; `revoked` when Android
+ *   explicitly refuses SMS; `unknown` for a grant that could not be read or any
+ *   other condition that simply does not allow a send.
+ */
+export async function loadBackgroundCaptureAllowed(): Promise<CaptureState> {
+  try {
+    const [hold, permission] = await Promise.all([switchesAllow(), checkCapturePermission()]);
+    if (permission === 'revoked') return 'revoked';
+    return permission === 'granted' && hold ? 'allowed' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * Whether a background send may start, as a plain boolean.
+ *
+ * Used where the caller only needs the answer (a token renewal or a drain
+ * gate): a revoked grant refuses exactly as an unknown one does.
+ *
+ * @returns True only for the full `allowed` state.
+ */
+export async function captureSendAllowed(): Promise<boolean> {
+  return (await loadBackgroundCaptureAllowed()) === 'allowed';
 }
 
 /**
@@ -99,8 +189,10 @@ export async function loadBackgroundCaptureAllowed(): Promise<boolean> {
  * step that sends — releases it through `releaseClaim`, even when the caller
  * has already stopped waiting.
  *
- * A switch read that fails counts as off. Letting its error through would read
- * as a send whose fate is unknown, and spend a code that never left the device.
+ * The grant is read in the same step, and anything short of granted refuses
+ * without touching the hold flag or the held messages. A switch read that
+ * fails counts as off: letting its error through would read as a send whose
+ * fate is unknown, and spend a code that never left the device.
  *
  * @param send - The code, the request it answers, the session it goes over,
  *   the caller's claim on its start, and the persisted claim to take or release.
@@ -122,9 +214,7 @@ export function submitWhileAllowed(send: CodeSend): Promise<SaveResult> {
     const ledger: { state: 'untaken' | 'taken' | 'refused' } = { state: 'untaken' };
     const started = await startIfAllowed(
       async () => {
-        if (!(await loadBackgroundCaptureAllowed().catch(() => false)) || !current()) {
-          return false;
-        }
+        if ((await loadBackgroundCaptureAllowed()) !== 'allowed' || !current()) return false;
         ledger.state = (await reserve().catch(() => false)) ? 'taken' : 'refused';
         return ledger.state === 'taken';
       },

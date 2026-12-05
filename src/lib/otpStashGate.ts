@@ -249,9 +249,16 @@ export function revokeCapture(): Promise<boolean> {
  * An unknown grant is deliberately not repaired: a check that could not run is
  * not evidence the user withdrew anything, and the hold flag must survive it.
  *
+ * A gate sync that starts while startup is reading the grant read the switches
+ * later, so startup leaves the flag to it. A repair running beside startup can
+ * close the flag without managing to store the setting off, and a sync from
+ * those unchanged switches would re-open what it closed.
+ *
  * @returns Nothing; the next send or launch looks again.
  */
 export async function reconcileCapturePermission(): Promise<void> {
+  const seen = syncs;
   if ((await checkCapturePermission()) === 'revoked' && (await repairRevokedGrant())) return;
+  if (syncs !== seen) return;
   await applyStashGate();
 }

@@ -440,6 +440,31 @@ describe('reconcileCapturePermission', () => {
     },
   );
 
+  it('does not re-open a flag a repair closed while startup was reading the grant', async () => {
+    // An SMS task can repair a refusal while startup's first grant read is
+    // still out. If that repair could not store the setting off, the switches
+    // still say on, and a startup sync on an unknown grant would re-open the
+    // flag the repair closed from a fresher read.
+    let answer: (granted: boolean | null) => void = () => undefined;
+    jest
+      .mocked(checkReceiveSms)
+      .mockReturnValueOnce(
+        new Promise<boolean | null>((resolve) => {
+          answer = resolve;
+        }),
+      )
+      .mockResolvedValue(false);
+    jest.mocked(SecureStore.setItemAsync).mockRejectedValue(new Error('disk full'));
+    const starting = reconcileCapturePermission();
+
+    await expect(revokeCapture()).resolves.toBe(true);
+    answer(null);
+    await starting;
+
+    await expect(loadOtpAutoRead()).resolves.toBe(true);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+  });
+
   it.each([
     ['granted', true],
     ['unknown', null],

@@ -1716,7 +1716,8 @@ function checkReleaseTooling(workflows) {
   const rule = 'release tooling';
   const usesTooling = (step) =>
     TOOLING_HELPERS.some((helper) => String(step.run ?? '').includes(`scripts/${helper}`)) ||
-    TOOLING_ACTIONS.some((action) => usesRef(step.uses) === `./.github/actions/${action}`);
+    TOOLING_ACTIONS.some((action) => usesRef(step.uses) === `./.github/actions/${action}`) ||
+    leavesRepository(usesRef(step.uses));
   const expectedInstall = [
     'mkdir -p .github/actions scripts',
     'cp -R .release-tools/.github/actions/. .github/actions/',
@@ -3510,9 +3511,9 @@ function holdsPrivilege(job, doc) {
  * A step's `uses`, normalized the way the runner resolves it so an alias
  * cannot dodge a match. The runner drops empty segments from an external
  * path, splitting on either slash, and owner and repository names are
- * case-insensitive on GitHub. A local path, including a self-repository `$/`
- * one, resolves on the file system, so it keeps its case and is normalized as
- * a path.
+ * case-insensitive on GitHub. The rest of an external path, and the whole of a
+ * local one, including a self-repository `$/` path, resolves on the file
+ * system, so it is normalized as a path; a local path keeps its case.
  *
  * @param {unknown} uses - The raw `uses` value.
  * @returns {string} The comparable reference.
@@ -3525,8 +3526,23 @@ function usesRef(uses) {
     return `./${posix.normalize(relative)}`.replace(/\/+$/u, '');
   }
   const [path, ...ref] = text.split('@');
-  const segments = path.split(/[/\\]/u).filter((segment) => segment !== '');
-  return [segments.join('/'), ...ref].join('@').toLowerCase();
+  const [owner, repo, ...rest] = path.split(/[/\\]/u).filter((segment) => segment !== '');
+  const subpath = posix.normalize(rest.join('/'));
+  const resolved = [owner, repo, subpath].filter((part) => part !== undefined && part !== '.');
+  return [resolved.join('/'), ...ref].join('@').toLowerCase();
+}
+
+/**
+ * Whether a normalized reference climbs out of the repository it names. The
+ * runner follows the path on disk, where it can reach another action the job
+ * has, so the check cannot tell what it runs.
+ *
+ * @param {string} ref - A reference from usesRef.
+ * @returns {boolean} Whether the reference leaves its repository.
+ */
+function leavesRepository(ref) {
+  const [path = ''] = ref.split('@');
+  return path.split('/')[path.startsWith('./') ? 1 : 2] === '..';
 }
 
 /**
@@ -3568,6 +3584,9 @@ function cachesDependencies(step, actions, seen = new Set()) {
     value === undefined || value === '' || value === false || value === 'false';
   if (uses === `./${ACTIONS}/${NODE_ACTION}`) {
     return step.with?.cache !== false && step.with?.cache !== 'false';
+  }
+  if (leavesRepository(uses)) {
+    return true;
   }
   if (uses.startsWith('./')) {
     return localActionCaches(uses, actions, seen);
@@ -6797,6 +6816,44 @@ const FIXTURES = [
     },
   },
   {
+    name: 'refresh setup-node behind a dot segment restores the npm cache',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.refresh.steps.find((candidate) =>
+          String(candidate.uses ?? '').startsWith('actions/setup-node@'),
+        );
+        step.uses = step.uses.replace('actions/setup-node@', 'actions/setup-node/.@');
+        step.with.cache = 'npm';
+      });
+    },
+  },
+  {
+    name: 'refresh sets up Gradle through a parent segment',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({
+          uses: 'gradle/actions/wrapper/../setup-gradle@0057852bfaa89a56745cba8c7296529d2fc39830',
+        });
+      });
+    },
+  },
+  {
+    name: 'refresh runs an action from outside the repository it names',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({
+          uses: 'octo/tool/../../actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+        });
+      });
+    },
+  },
+  {
     name: 'refresh restores a cache behind a backslash',
     rule: 'privileged cache',
     message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
@@ -6966,6 +7023,7 @@ const FIXTURES = [
     ['a dot segment', `./${ACTIONS}/./${NODE_ACTION}`],
     ['backslashes and a dot segment', `.\\${ACTIONS.replaceAll('/', '\\')}\\.\\${NODE_ACTION}`],
     ['a self-repository path', `$/${ACTIONS}/${NODE_ACTION}`],
+    ['a path through the parent', `./../israeli-bank-importer-app/${ACTIONS}/${NODE_ACTION}`],
   ].map(([alias, uses]) => ({
     name: `standard build names the tag Node setup with ${alias}`,
     rule: 'release tooling',
@@ -7079,7 +7137,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 257;
+const MIN_FIXTURES = 261;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

@@ -521,10 +521,11 @@ setup is needed:
 
    With `EXPO_TOKEN` set and this Environment missing, the SMS APK job fails
    rather than skips, so a release never silently lacks its SMS APK.
-4. Limit the **`release-publishing`** Environment's deployment branches to
-   `main` as well. The over-the-air publish runs in it, and GitHub creates it
-   unprotected on the first release. `EXPO_TOKEN` stays a repository secret, so
-   this gates where a publish may run rather than who can read the token.
+4. Create a **`release-publishing`** Environment (Settings → Environments)
+   before the first release, and limit its deployment branches to `main` as
+   well. The over-the-air publish runs in it; left to the first release, GitHub
+   creates it unprotected. `EXPO_TOKEN` stays a repository secret, so this gates
+   where a publish may run rather than who can read the token.
 5. Merge the open **`release-please`** PR to tag a release. The same run attaches
    both Android APKs to the GitHub Release and publishes the over-the-air update
    to the `production` and `production-sms` channels.

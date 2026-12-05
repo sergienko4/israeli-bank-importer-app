@@ -1012,46 +1012,127 @@ function checkUpdatesUrl(workflows) {
   );
 }
 
+const EAS_ENTRY = String.raw`(?:"?\$\{?EAS_BIN\}?"?|eas(?:-cli)?)`;
+const SHELL_WORD = /(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/gu;
+const UNSAFE_SHELL = /[;&|`#]|[$<>]\(/u;
+const PREVIEW_FLAGS = new Map([
+  ['--branch', true],
+  ['--message', true],
+  ['--platform', true],
+  ['--environment', true],
+  ['--non-interactive', false],
+]);
+
+/**
+ * The commands a step's shell body runs, one per logical line. A
+ * backslash-newline is removed the way the shell removes it, and comment
+ * lines are kept: a comment that names a command fails closed rather than
+ * being trusted or skipped.
+ *
+ * @param {string} run - A workflow step's shell body.
+ * @returns {string[]} Its logical command lines.
+ */
+function codeLines(run) {
+  return logicalShellLines(run.replace(/\\\r?\n/gu, ''));
+}
+
+/**
+ * Splits a command line into its raw shell words, quotes kept.
+ *
+ * @param {string} line - One logical command line.
+ * @returns {string[] | null} Its words, or `null` when a quote is left open.
+ */
+function shellWords(line) {
+  return line.replace(SHELL_WORD, '').trim() === '' ? (line.match(SHELL_WORD) ?? []) : null;
+}
+
+/**
+ * Whether a publish line can reach only `preview/<branch>`. It must be one
+ * plain `eas update` call whose every argument is a known flag, with exactly
+ * one `--branch "preview/$BRANCH"`; anything else fails closed.
+ *
+ * @param {string} line - One logical command line.
+ * @returns {boolean} Whether it publishes only under the preview namespace.
+ */
+function previewPublishOnly(line) {
+  const words = shellWords(line);
+  if (words === null || UNSAFE_SHELL.test(line) || words[1] !== 'update') {
+    return false;
+  }
+  const flags = new Map();
+  for (let index = 2; index < words.length; index += 1) {
+    const flag = words[index];
+    if (!PREVIEW_FLAGS.has(flag) || flags.has(flag)) {
+      return false;
+    }
+    const value = PREVIEW_FLAGS.get(flag) ? (words[index + 1] ?? '-') : '';
+    if (value.replace(/^["']/u, '').startsWith('-')) {
+      return false;
+    }
+    index += PREVIEW_FLAGS.get(flag) ? 1 : 0;
+    flags.set(flag, value);
+  }
+  return (
+    new RegExp(`^${EAS_ENTRY}$`, 'u').test(words[0]) &&
+    flags.get('--branch') === '"preview/$BRANCH"'
+  );
+}
+
 /**
  * Asserts the release-namespace boundary. Previews publish only under
  * `preview/<branch>` and cleanup deletes only there, so a git branch named
  * after a release channel can neither publish to nor delete that channel's
  * update branch. Every other publish runs inside {@link PUBLISH_ENVIRONMENT}.
- * Steps are parsed, so a comment naming the namespace satisfies nothing.
+ * Each command line is judged on its own, so a comment satisfies nothing and
+ * a second command cannot hide behind the first; a command name in quotes or
+ * behind a backslash still counts. This guards reviewed workflows against
+ * drift; it is not a shell sandbox, and a command assembled from variables or
+ * `eval` is not recognized.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
  */
 function checkReleaseNamespace(workflows) {
   const rule = 'release namespace';
-  const publishPattern = /(?<![\w.-])eas(?:-cli)?\s+update(?=\s|$)/u;
-  const deletePattern = /(?<![\w.-])eas(?:-cli)?\s+branch:delete(?=\s|$)/u;
-  const steps = [...workflows].flatMap(([name, entry]) =>
+  const publishPattern = new RegExp(String.raw`(?<![\w.-])${EAS_ENTRY}\s+update(?=\s|$)`, 'u');
+  const deletePattern = new RegExp(
+    String.raw`(?<![\w.-])${EAS_ENTRY}\s+branch:delete(?=\s|$)`,
+    'u',
+  );
+  const deleteLine = new RegExp(
+    String.raw`^${EAS_ENTRY} branch:delete "\$BRANCH"(?: --[\w-]+)*$`,
+    'u',
+  );
+  const lines = [...workflows].flatMap(([name, entry]) =>
     jobsOf(entry.doc).flatMap(([jobId, job]) =>
       (job.steps ?? [])
         .filter((step) => typeof step.run === 'string')
-        .map((step) => ({ name, jobId, job, step, run: step.run })),
+        .flatMap((step) => {
+          const code = codeLines(step.run);
+          return code.map((line) => ({ name, jobId, job, step, code, line }));
+        }),
     ),
   );
-  const previewOnly = (run) =>
-    (run.match(/--branch\b/gu) ?? []).length === 1 &&
-    run.includes('--branch "preview/$BRANCH"') &&
-    !/--(?:channel|auto)\b/u.test(run);
   const gated = (job) =>
     (typeof job.environment === 'string' ? job.environment : job.environment?.name) ===
     PUBLISH_ENVIRONMENT;
 
-  const publishes = steps.filter(({ run }) => publishPattern.test(run));
-  for (const { name, jobId, job, run } of publishes) {
+  const bare = (line) => line.replace(/["'\\]/gu, '');
+  const publishes = lines.filter(({ line }) => publishPattern.test(bare(line)));
+  for (const { name, jobId, job, line } of publishes) {
     check(
       rule,
-      previewOnly(run) || gated(job),
+      previewPublishOnly(line) || gated(job),
       `${name} job ${jobId} publishes an update outside preview/<branch> and ${PUBLISH_ENVIRONMENT}`,
     );
   }
   const previews = publishes.filter(({ name }) => name === PREVIEW_WORKFLOW);
   check(
     rule,
-    previews.length > 0 && previews.every(({ run }) => previewOnly(run)),
+    previews.length > 0 &&
+      previews.every(
+        ({ step, line }) =>
+          previewPublishOnly(line) && step.env?.BRANCH === '${{ github.ref_name }}',
+      ),
     `every ${PREVIEW_WORKFLOW} publish should target only preview/<branch>`,
   );
   const releases = publishes.filter(({ name }) => name === OTA_WORKFLOW);
@@ -1061,12 +1142,12 @@ function checkReleaseNamespace(workflows) {
     `every ${OTA_WORKFLOW} publish should run inside ${PUBLISH_ENVIRONMENT}`,
   );
 
-  const deletes = steps.filter(({ run }) => deletePattern.test(run));
-  for (const { name, jobId, step, run } of deletes) {
+  const deletes = lines.filter(({ line }) => deletePattern.test(bare(line)));
+  for (const { name, jobId, step, code, line } of deletes) {
     check(
       rule,
-      (run.match(/branch:delete/gu) ?? []).length === 1 &&
-        /\beas branch:delete "\$BRANCH"(?=\s|$)/u.test(run) &&
+      code.length === 1 &&
+        deleteLine.test(line) &&
         step.env?.BRANCH === 'preview/${{ github.event.ref }}',
       `${name} job ${jobId} deletes an update branch outside preview/<branch>`,
     );
@@ -4369,17 +4450,12 @@ const FIXTURES = [
     rule: 'release namespace',
     message: /every preview-update\.yml publish should target only preview\/<branch>/u,
     mutate(workflows) {
-      replaceInWorkflow(
-        workflows,
-        PREVIEW_WORKFLOW,
-        '--branch "preview/$BRANCH"',
-        '--branch "$BRANCH"',
-      );
+      replaceInWorkflow(workflows, PREVIEW_WORKFLOW, '--branch "preview/$BRANCH" ', '');
       replaceInWorkflow(
         workflows,
         PREVIEW_WORKFLOW,
         '        run: |\n          MESSAGE=',
-        '        # eas update --branch "preview/$BRANCH"\n        run: |\n          # --branch "preview/$BRANCH"\n          MESSAGE=',
+        '        run: |\n          # eas update --branch "preview/$BRANCH"\n          MESSAGE=',
       );
     },
   },
@@ -4480,6 +4556,286 @@ const FIXTURES = [
         CLEANUP_WORKFLOW,
         'eas branch:delete "$BRANCH"',
         'node scripts/delete.mjs "$BRANCH"',
+      );
+    },
+  },
+  {
+    name: 'preview namespace only in an inline comment',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, PREVIEW_WORKFLOW, '--branch "preview/$BRANCH" ', '');
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--environment preview --non-interactive',
+        '--environment preview --non-interactive # --branch "preview/$BRANCH"',
+      );
+    },
+  },
+  {
+    name: 'a second preview publish without the namespace',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--environment preview --non-interactive',
+        '--environment preview --non-interactive\n          eas update --message again --non-interactive',
+      );
+    },
+  },
+  {
+    name: 'a preview publish chained to another command',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--environment preview --non-interactive',
+        '--environment preview --non-interactive || true',
+      );
+    },
+  },
+  {
+    name: 'a preview publish with a branch inside its message',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--branch "preview/$BRANCH" --message "${MESSAGE:-$GITHUB_SHA}"',
+        '--message "x --branch "preview/$BRANCH" y"',
+      );
+    },
+  },
+  {
+    name: 'a preview publish with an unknown flag',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--environment preview --non-interactive',
+        '--environment preview --non-interactive --chan production',
+      );
+    },
+  },
+  {
+    name: 'preview branch env already namespaced',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        'BRANCH: ${{ github.ref_name }}',
+        'BRANCH: preview/${{ github.ref_name }}',
+      );
+    },
+  },
+  {
+    name: 'a channel publish split across a continuation',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          eas \\\n            update --channel production --non-interactive\n',
+      );
+    },
+  },
+  {
+    name: 'a channel publish through EAS_BIN',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: \'"$EAS_BIN" update --channel production --non-interactive\'\n',
+      );
+    },
+  },
+  {
+    name: 'a channel publish with a quoted command name',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        "    runs-on: ubuntu-latest\n    steps:\n      - run: e'a's update --channel production --non-interactive\n",
+      );
+    },
+  },
+  {
+    name: 'cleanup reassigning the branch first',
+    rule: 'release namespace',
+    message: /deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        CLEANUP_WORKFLOW,
+        'run: eas branch:delete "$BRANCH" --non-interactive',
+        'run: |\n          BRANCH=production\n          eas branch:delete "$BRANCH" --non-interactive',
+      );
+    },
+  },
+  {
+    name: 'a delete split across a continuation',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          eas \\\n            branch:delete production --non-interactive\n',
+      );
+    },
+  },
+  {
+    name: 'a preview publish with a command in its message',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '"${MESSAGE:-$GITHUB_SHA}"',
+        '"$(eas update --channel production)"',
+      );
+    },
+  },
+  {
+    name: 'a preview publish naming a second branch',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--branch "preview/$BRANCH"',
+        '--branch production --branch "preview/$BRANCH"',
+      );
+    },
+  },
+  {
+    name: 'a preview publish whose message is a flag',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '"${MESSAGE:-$GITHUB_SHA}"',
+        '--channel=production',
+      );
+    },
+  },
+  {
+    name: 'a preview publish behind a quoted command name',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        'eas update --branch',
+        '"e"as update --branch',
+      );
+    },
+  },
+  {
+    name: 'a channel publish split inside its command name',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          ea\\\n          s update --channel production --non-interactive\n',
+      );
+    },
+  },
+  {
+    name: 'a delete with a quoted command name',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        "    runs-on: ubuntu-latest\n    steps:\n      - run: e'a's branch:delete production --non-interactive\n",
+      );
+    },
+  },
+  {
+    name: 'cleanup chaining a delete before its own',
+    rule: 'release namespace',
+    message: /deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        CLEANUP_WORKFLOW,
+        'run: eas branch:delete "$BRANCH"',
+        'run: eas branch:delete production; eas branch:delete "$BRANCH"',
+      );
+    },
+  },
+  {
+    name: 'cleanup chaining a delete after its own',
+    rule: 'release namespace',
+    message: /deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        CLEANUP_WORKFLOW,
+        '"$BRANCH" --non-interactive',
+        '"$BRANCH" --non-interactive; eas branch:delete production',
+      );
+    },
+  },
+  {
+    name: 'a preview publish with a quoted subcommand',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        'eas update --branch',
+        "eas 'update' --branch",
+      );
+    },
+  },
+  {
+    name: 'a preview publish whose quote runs onto the next line',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '"${MESSAGE:-$GITHUB_SHA}" \\',
+        '"${MESSAGE:-$GITHUB_SHA}\n          " --channel production \\',
       );
     },
   },
@@ -4848,7 +5204,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 126;
+const MIN_FIXTURES = 147;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

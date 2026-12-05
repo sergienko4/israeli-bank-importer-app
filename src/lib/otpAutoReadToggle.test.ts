@@ -75,17 +75,17 @@ describe('setAutoReadEnabled', () => {
  * Builds the ports the first read of the switch needs.
  *
  * @param overrides - Ports to replace.
- * @returns The ports plus the recorded repairs and gate calls.
+ * @returns The ports plus the recorded writes and gate calls.
  */
 function statePorts(overrides: Partial<AutoReadStatePorts> = {}) {
-  let revoked = 0;
+  const written: boolean[] = [];
   let gated = 0;
   const base: AutoReadStatePorts = {
     stored: () => Promise.resolve(true),
     granted: () => Promise.resolve(true),
-    revoke: () => {
-      revoked += 1;
-      return Promise.resolve(true);
+    persist: (enabled: boolean) => {
+      written.push(enabled);
+      return Promise.resolve();
     },
     applyGate: () => {
       gated += 1;
@@ -93,7 +93,7 @@ function statePorts(overrides: Partial<AutoReadStatePorts> = {}) {
     },
     ...overrides,
   };
-  return { ports: base, revokes: () => revoked, gates: () => gated };
+  return { ports: base, written, gates: () => gated };
 }
 
 describe('settledSwitchState', () => {
@@ -122,10 +122,10 @@ describe('resolveAutoRead', () => {
   // and switch capture off while both stored values still say on. Nothing else
   // ever puts it back, so without this the switch reads on over a dead receiver.
   it('pushes the stored setting back down when it and the permission agree', async () => {
-    const { ports: p, revokes, gates } = statePorts();
+    const { ports: p, written, gates } = statePorts();
 
     await expect(resolveAutoRead(p)).resolves.toBe(true);
-    expect(revokes()).toBe(0);
+    expect(written).toEqual([]);
     expect(gates()).toBe(1);
   });
 
@@ -151,14 +151,14 @@ describe('resolveAutoRead', () => {
   it('shows off rather than throwing when a port cannot be read', async () => {
     const {
       ports: p,
-      revokes,
+      written,
       gates,
     } = statePorts({
       stored: () => Promise.reject(new Error('keystore locked')),
     });
 
     await expect(resolveAutoRead(p)).resolves.toBe(false);
-    expect(revokes()).toBe(0);
+    expect(written).toEqual([]);
     expect(gates()).toBe(0);
   });
 
@@ -166,84 +166,57 @@ describe('resolveAutoRead', () => {
   // ask", and the repair below wipes every held message. Acting on the second
   // would throw away an opt-in the user never withdrew.
   it('changes nothing when the permission could not be determined', async () => {
-    const { ports: p, revokes, gates } = statePorts({ granted: () => Promise.resolve(null) });
+    const { ports: p, written, gates } = statePorts({ granted: () => Promise.resolve(null) });
 
     await expect(resolveAutoRead(p)).resolves.toBe(false);
-    expect(revokes()).toBe(0);
+    expect(written).toEqual([]);
     expect(gates()).toBe(0);
   });
 
   it('shows off when the setting is off, without touching anything', async () => {
-    const { ports: p, revokes, gates } = statePorts({ stored: () => Promise.resolve(false) });
+    const { ports: p, written, gates } = statePorts({ stored: () => Promise.resolve(false) });
 
     await expect(resolveAutoRead(p)).resolves.toBe(false);
-    expect(revokes()).toBe(0);
+    expect(written).toEqual([]);
     expect(gates()).toBe(0);
   });
 
   // Android tells the app nothing when a grant is taken away in Settings, so
   // this is the only moment the stored setting can be caught claiming more than
-  // the permission allows. The refusal read here can already be stale, so the
-  // shared repair re-reads it inside the switch turn, and owns the close.
-  it('hands a permission revoked behind its back to the shared repair', async () => {
-    const { ports: p, revokes, gates } = statePorts({ granted: () => Promise.resolve(false) });
+  // the permission allows. Leaving it would also leave the receiver's flag on.
+  it('turns the setting off when the permission was revoked behind its back', async () => {
+    const { ports: p, written, gates } = statePorts({ granted: () => Promise.resolve(false) });
 
     await expect(resolveAutoRead(p)).resolves.toBe(false);
-    expect(revokes()).toBe(1);
-    expect(gates()).toBe(0);
-  });
-
-  // The refusal read here can be stale by the time the repair re-reads it in
-  // the switch turn. A repair that leaves the setting on found the grant back,
-  // and showing off over it would hide a receiver that is still listening.
-  it('follows the device when the repair finds the grant back', async () => {
-    const granted = jest
-      .fn<Promise<boolean | null>, []>()
-      .mockResolvedValueOnce(false)
-      .mockResolvedValue(true);
-    const { ports: p, gates } = statePorts({
-      granted,
-      revoke: () => Promise.resolve(false),
-    });
-
-    await expect(resolveAutoRead(p)).resolves.toBe(true);
+    expect(written).toEqual([false]);
     expect(gates()).toBe(1);
   });
 
-  it('shows off when the repair finds the setting already off', async () => {
-    const stored = jest
-      .fn<Promise<boolean>, []>()
-      .mockResolvedValueOnce(true)
-      .mockResolvedValue(false);
-    const { ports: p, gates } = statePorts({
-      stored,
+  // The gate reads the preferences and never the permission, so syncing it
+  // while the store still says "on" would switch capture back on. The close is
+  // forced, so a newer sync cannot overtake it and keep the stash.
+  it('writes the repair before forcing the flag closed', async () => {
+    const order: string[] = [];
+    const { ports: p } = statePorts({
       granted: () => Promise.resolve(false),
-      revoke: () => Promise.resolve(false),
-    });
-
-    await expect(resolveAutoRead(p)).resolves.toBe(false);
-    expect(gates()).toBe(0);
-  });
-
-  it('shows off, and repairs once, when the grant is refused again', async () => {
-    let repairs = 0;
-    const { ports: p, gates } = statePorts({
-      granted: () => Promise.resolve(false),
-      revoke: () => {
-        repairs += 1;
-        return Promise.resolve(false);
+      persist: () => {
+        order.push('persist');
+        return Promise.resolve();
+      },
+      applyGate: (forcedOff) => {
+        order.push(forcedOff ? 'close' : 'sync');
+        return Promise.resolve({ pushed: true });
       },
     });
 
-    await expect(resolveAutoRead(p)).resolves.toBe(false);
-    expect(repairs).toBe(1);
-    expect(gates()).toBe(0);
+    await resolveAutoRead(p);
+    expect(order).toEqual(['persist', 'close']);
   });
 
-  it('still shows off when the repair cannot run', async () => {
+  it('still shows off when the repair cannot be written', async () => {
     const { ports: p, gates } = statePorts({
       granted: () => Promise.resolve(false),
-      revoke: () => Promise.reject(new Error('keystore locked')),
+      persist: () => Promise.reject(new Error('keystore locked')),
     });
 
     await expect(resolveAutoRead(p)).resolves.toBe(false);

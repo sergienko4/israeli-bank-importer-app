@@ -16,7 +16,7 @@ import { haptics } from '../lib/haptics';
 import { checkReceiveSms, requestReceiveSms } from '../lib/otpAutoReadPermission';
 import { loadOtpAutoRead, saveOtpAutoRead } from '../lib/otpAutoReadStore';
 import { resolveAutoRead, setAutoReadEnabled, settledSwitchState } from '../lib/otpAutoReadToggle';
-import { applyStashGate, revokeCapture } from '../lib/otpStashGate';
+import { applyStashGate } from '../lib/otpStashGate';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing } from '../theme/tokens';
 
@@ -49,13 +49,13 @@ export function AutoReadCard(): ReactElement {
     let active = true;
     const run = async (): Promise<void> => {
       // The permission can be revoked from Android Settings without this
-      // preference hearing about it, so the resolve may hand the stored value
-      // and the native flag to the shared repair before answering — hence the
-      // second guard, taken after the writes rather than before them.
+      // preference hearing about it, so the resolve may repair the stored value
+      // and the native flag before answering — hence the second guard, taken
+      // after the writes rather than before them.
       const on = await resolveAutoRead({
         stored: loadOtpAutoRead,
         granted: checkReceiveSms,
-        revoke: revokeCapture,
+        persist: saveOtpAutoRead,
         applyGate: applyStashGate,
       });
       if (active && !toggled.current) {

@@ -142,13 +142,6 @@ const TOOLING_HELPERS = [
   'standard-apk-replacement.mjs',
 ];
 
-/**
- * The composite actions that must come from the tooling revision. The Node
- * setup is one: a tag cut before it took a cache input would restore the npm
- * cache into a job that holds a release secret.
- */
-const TOOLING_ACTIONS = ['setup-android-build', 'guard-apk-order', NODE_ACTION];
-
 /** The CLI that compares two real APK signing profiles. */
 const APK_SIGNATURE_CHECK = 'scripts/compare-apk-signatures.mjs';
 
@@ -1703,21 +1696,49 @@ function checkProvenance(workflows) {
 }
 
 /**
+ * Local actions a step runs that the release tooling does not stage: its own,
+ * and those its staged composites call. Staging replaces only the actions
+ * directory, so any other local path, or one that climbs out of the repository
+ * it names, still loads from the release tag.
+ *
+ * @param {any} step - A workflow or composite step.
+ * @param {Map<string, any>} actions - Every local composite action.
+ * @param {Set<string>} seen - Local actions already expanded.
+ * @returns {string[]} The unstaged references.
+ */
+function unstagedActions(step, actions, seen = new Set()) {
+  const ref = usesRef(step?.uses);
+  const prefix = `./${ACTIONS}/`;
+  if (leavesRepository(ref) || (ref.startsWith('./') && !ref.startsWith(prefix))) {
+    return [ref];
+  }
+  if (!ref.startsWith(prefix) || seen.has(ref)) {
+    return [];
+  }
+  seen.add(ref);
+  const steps = actions.get(ref.slice(prefix.length))?.runs?.steps;
+  return (Array.isArray(steps) ? steps : []).flatMap((inner) =>
+    unstagedActions(inner, actions, seen),
+  );
+}
+
+/**
  * Asserts rule 13: every release job that runs a security helper loads it from
  * the tooling revision, not from the release tag it builds. A tag cut before a
  * helper existed would otherwise fail with MODULE_NOT_FOUND, and a tag could
- * supply a verifier of its own. The shared Node setup counts as a helper in
- * every release workflow: one from an older tag ignores the input that keeps
- * the npm cache out of a job holding a release secret.
+ * supply a verifier of its own. Every local action counts as a helper, since
+ * the other rules judge the tooling revision's copy: the Node setup from an
+ * older tag, or a wrapper around it, ignores the input that keeps the npm cache
+ * out of a job holding a release secret.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ * @param {Map<string, any>} actions - Every local composite action.
  */
-function checkReleaseTooling(workflows) {
+function checkReleaseTooling(workflows, actions) {
   const rule = 'release tooling';
   const usesTooling = (step) =>
     TOOLING_HELPERS.some((helper) => String(step.run ?? '').includes(`scripts/${helper}`)) ||
-    TOOLING_ACTIONS.some((action) => usesRef(step.uses) === `./.github/actions/${action}`) ||
-    leavesRepository(usesRef(step.uses));
+    usesRef(step.uses).startsWith('./');
   const expectedInstall = [
     'mkdir -p .github/actions scripts',
     'cp -R .release-tools/.github/actions/. .github/actions/',
@@ -1732,6 +1753,13 @@ function checkReleaseTooling(workflows) {
     }
     for (const [jobId, job] of jobsOf(entry.doc)) {
       const steps = Array.isArray(job?.steps) ? job.steps : [];
+      for (const ref of steps.flatMap((step) => unstagedActions(step, actions))) {
+        check(
+          rule,
+          false,
+          `${name} job ${jobId} runs ${ref}, which the release tooling does not stage`,
+        );
+      }
       const firstUse = steps.findIndex(usesTooling);
       if (firstUse < 0) {
         continue;
@@ -3716,7 +3744,7 @@ export function collectReleaseFailures({
       checkChannel(workflows);
     }
     checkProvenance(workflows);
-    checkReleaseTooling(workflows);
+    checkReleaseTooling(workflows, actions);
     checkToken(workflows, actions);
     checkIsolation(workflows);
     checkOrchestration(workflows);
@@ -7041,6 +7069,75 @@ const FIXTURES = [
     },
   })),
   {
+    name: 'standard build runs a local Node wrapper before staging the tooling',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk should stage the release tooling before the first helper/u,
+    mutate(workflows, actions) {
+      // The cache rule reads this wrapper from the tooling revision; the tag's
+      // copy, and the Node setup it calls, are what would run.
+      actions.set('wrap-node', {
+        runs: {
+          using: 'composite',
+          steps: [{ uses: `./${ACTIONS}/${NODE_ACTION}`, with: { cache: 'false' } }],
+        },
+      });
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        doc.jobs['build-apk'].steps.splice(2, 0, { uses: `./${ACTIONS}/wrap-node` });
+      });
+    },
+  },
+  {
+    name: 'standard build runs a local action the tooling does not stage',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs \.\/scripts\/setup-node, which the release tooling does not stage/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        const setup = doc.jobs['build-apk'].steps.find(
+          (step) => step.uses === `./${ACTIONS}/${NODE_ACTION}`,
+        );
+        setup.uses = './scripts/setup-node';
+      });
+    },
+  },
+  {
+    name: 'a staged action calls a local action the tooling does not stage',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs \.\/scripts\/node-cache, which the release tooling does not stage/u,
+    mutate(workflows, actions) {
+      actions.get(NODE_ACTION).runs.steps.push({ uses: './scripts/node-cache' });
+    },
+  },
+  {
+    name: 'a staged action that calls itself still reports what it runs',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs \.\/scripts\/node-cache, which the release tooling does not stage/u,
+    mutate(workflows, actions) {
+      actions
+        .get(NODE_ACTION)
+        .runs.steps.push(
+          { uses: `./.github/actions/${NODE_ACTION}` },
+          { uses: './scripts/node-cache' },
+        );
+    },
+  },
+  {
+    name: 'standard build reaches past an external action into the workspace',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs octo\/tool\/\.\.\/\.\.\/\.\.\/\.\.\/repo\/repo\/scripts\/setup@0057852bfaa89a56745cba8c7296529d2fc39830, which the release tooling does not stage/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        doc.jobs['build-apk'].steps.splice(5, 0, {
+          uses: 'octo/tool/../../../../repo/repo/scripts/setup@0057852bfaa89a56745cba8c7296529d2fc39830',
+        });
+      });
+    },
+  },
+  {
     name: 'update publish runs the Node setup from the tag',
     rule: 'release tooling',
     message:
@@ -7137,7 +7234,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 261;
+const MIN_FIXTURES = 266;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

@@ -40,6 +40,7 @@ function held(over: Partial<StashedMessage> = {}): StashedMessage {
     sender: '+972500000000',
     receivedAt: NOW - 1000,
     attempted: [],
+    connectionId: 'pair-1',
     ...over,
   };
 }
@@ -450,6 +451,24 @@ describe('drainStash', () => {
     });
 
     await expect(drainStash(p)).resolves.toBe('empty');
+    expect(submitted).toEqual([]);
+  });
+
+  // A session with no pairing id owns nothing, not even a message that names no
+  // pairing either, so there is nothing to ask the importer about.
+  it('finds nothing to answer for a session with no pairing id', async () => {
+    let asked = false;
+    const { ports: p, submitted } = ports({
+      list: () => Promise.resolve([held({ connectionId: '' })]),
+      loadSession: () => Promise.resolve({ ...SESSION, connectionId: '' }),
+      getPending: () => {
+        asked = true;
+        return Promise.resolve([LIVE]);
+      },
+    });
+
+    await expect(drainStash(p)).resolves.toBe('empty');
+    expect(asked).toBe(false);
     expect(submitted).toEqual([]);
   });
 

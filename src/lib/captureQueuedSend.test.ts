@@ -142,7 +142,14 @@ beforeEach(() => {
   mockedGet.mockImplementation((key) => Promise.resolve(storage.get(key) ?? null));
   mockedSubmit.mockResolvedValue({ ok: true });
   held = [
-    { id: 'msg-1', body: 'Your code is 481920', sender: 'BANK', receivedAt: NOW, attempted: [] },
+    {
+      id: 'msg-1',
+      body: 'Your code is 481920',
+      sender: 'BANK',
+      receivedAt: NOW,
+      attempted: [],
+      connectionId: 'pair-1',
+    },
   ];
   spent = [];
   claims = new Set();

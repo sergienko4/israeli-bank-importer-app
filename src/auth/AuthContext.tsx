@@ -35,6 +35,7 @@ import {
   ensureConnectionId,
   refreshConnection,
   restoreConnection,
+  settledPairing,
   toSession,
 } from './appSession';
 import { connectionRenewal } from './connectionRenewal';
@@ -267,6 +268,21 @@ function joinRenewal(
 }
 
 /**
+ * Waits for a pairing change, settling the screen before reporting a failure.
+ * @param change - The sign-in or Disconnect under way.
+ * @param settle - Brings the screen in line with what the failure left.
+ * @returns What the change returned.
+ */
+async function settleOnFailure<T>(change: Promise<T>, settle: () => Promise<void>): Promise<T> {
+  try {
+    return await change;
+  } catch (error: unknown) {
+    await settle();
+    throw error;
+  }
+}
+
+/**
  * Removes the secrets an older version left behind, without letting a failed
  * delete hide a connection that is still perfectly good.
  */
@@ -305,12 +321,22 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       });
   }, [publish]);
 
+  // A sign-in or Disconnect that failed to write has still changed the pairing
+  // number, so the pairing the screen keeps takes the number it now answers to,
+  // or no renewal would accept it again. A change that landed since owns the
+  // screen, and a pairing the screen had already let go of stays gone.
+  const relabel = useCallback(async () => {
+    const pairing = await settledPairing();
+    const shown = latest();
+    if (shown !== null && currentPairing() === pairing) publish({ ...shown, pairing });
+  }, [latest, publish]);
+
   const forget = useCallback(
     async (reason?: string, pairing?: number) => {
       // An ended renewal passes the pairing it judged, so a sign-in that landed
       // after it is not removed; Disconnect passes none and always removes. The
       // drop also forgets the messages held for the pairing it removes.
-      if (!(await dropConnection(pairing))) return;
+      if (!(await settleOnFailure(dropConnection(pairing), relabel))) return;
       const old = latest();
       publish(null);
       if (old) enqueuePush((step) => releasePushToken(toSession(old), step));
@@ -318,7 +344,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       setEndedReason(reason ?? null);
       setStatus('disconnected');
     },
-    [latest, publish, enqueuePush],
+    [latest, publish, enqueuePush, relabel],
   );
 
   const connect = useCallback(
@@ -331,7 +357,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
         refreshToken: tokens.refreshToken,
         expiresAt: tokens.expiresAt,
       });
-      await adoptConnection(next);
+      await settleOnFailure(adoptConnection(next), relabel);
       const old = latest();
       publish({ ...next, pairing: currentPairing() });
       setSessionExpired(false);
@@ -339,7 +365,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       setStatus('connected');
       queuePushHandover(enqueuePush, old, next);
     },
-    [latest, publish, enqueuePush],
+    [latest, publish, enqueuePush, relabel],
   );
 
   const renew = useCallback(

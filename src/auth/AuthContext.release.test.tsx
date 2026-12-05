@@ -8,6 +8,8 @@
  *
  * A renewal can outlive its pairing the same way, so what it reports once a
  * Disconnect and a new sign-in have landed must leave the new pairing alone.
+ * A Disconnect or sign-in that fails to write changes the pairing number all
+ * the same, and the pairing that survives it must stay renewable.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { type ReactElement, useEffect } from 'react';
@@ -25,6 +27,7 @@ import {
   refreshConnection,
   type RefreshOutcome,
   restoreConnection,
+  settledPairing,
   toSession,
 } from './appSession';
 import { AuthProvider, useAuth } from './AuthContext';
@@ -48,6 +51,7 @@ jest.mock('./appSession', () => ({
   isExpiring: jest.fn(() => false),
   refreshConnection: jest.fn(),
   restoreConnection: jest.fn(),
+  settledPairing: jest.fn(),
   toSession: jest.fn((connection: Connection) => ({
     baseUrl: connection.baseUrl,
     token: connection.accessToken,
@@ -64,6 +68,7 @@ const mockedAdopt = jest.mocked(adoptConnection);
 const mockedDrop = jest.mocked(dropConnection);
 const mockedRestore = jest.mocked(restoreConnection);
 const mockedRefresh = jest.mocked(refreshConnection);
+const mockedSettled = jest.mocked(settledPairing);
 const mockedExpiring = jest.mocked(isExpiring);
 const mockedCleanLegacy = jest.mocked(migrateLegacySecrets);
 const mockedNormalize = jest.mocked(normalizeBaseUrl);
@@ -77,6 +82,17 @@ const OLD: Connection = {
   refreshToken: 'old-refresh',
   expiresAt: 2_000_000_000_000,
 };
+
+/**
+ * Lets pending renewals and the renders they cause settle.
+ */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  });
+}
 
 /**
  * Renders the auth state and the actions under test.
@@ -108,7 +124,7 @@ function Probe(): ReactElement {
       <Pressable
         accessibilityRole="button"
         onPress={() => {
-          void auth.disconnect();
+          void auth.disconnect().catch(() => undefined);
         }}
       >
         <Text>disconnect</Text>
@@ -140,6 +156,7 @@ beforeEach(() => {
     changePairing();
     return Promise.resolve(true);
   });
+  mockedSettled.mockImplementation(() => Promise.resolve(currentPairing()));
   mockedSignIn.mockResolvedValue({
     accessToken: 'new-bearer',
     refreshToken: 'new-refresh',
@@ -320,17 +337,6 @@ describe('the pairing a release reads', () => {
 
 describe('a renewal that outlived its pairing', () => {
   /**
-   * Lets pending renewals and the renders they cause settle.
-   */
-  async function settle(): Promise<void> {
-    await act(async () => {
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-    });
-  }
-
-  /**
    * Starts a renewal, then Disconnects and signs in again while it is held.
    * @returns Answers the renewal started for the pairing that was replaced.
    */
@@ -493,5 +499,137 @@ describe('a renewal that outlived its pairing', () => {
     expect(mockedRefresh).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('expired')).toHaveTextContent('false');
     expect(screen.getByTestId('status')).toHaveTextContent('connected');
+  });
+});
+
+describe('a pairing change that failed to write', () => {
+  const RENEWED: Connection = {
+    ...OLD,
+    accessToken: 'renewed-bearer',
+    refreshToken: 'renewed-refresh',
+    expiresAt: 2_000_001_800_000,
+  };
+
+  /**
+   * Makes the next pairing change bump the pairing number, then fail to write.
+   * @returns The rejected write.
+   */
+  function failedWrite(): Promise<never> {
+    changePairing();
+    return Promise.reject(new Error('Keystore unavailable.'));
+  }
+
+  beforeEach(() => {
+    // Renews only the pairing it is asked for, as the real renewal does.
+    mockedRefresh.mockImplementation((expected) =>
+      Promise.resolve(
+        expected === currentPairing()
+          ? { status: 'refreshed', connection: RENEWED, pairing: expected }
+          : { status: 'superseded' },
+      ),
+    );
+  });
+
+  it.each([
+    ['Disconnect', 'disconnect', () => mockedDrop.mockImplementationOnce(failedWrite)],
+    ['sign-in', 'connect', () => mockedAdopt.mockImplementationOnce(failedWrite)],
+  ])('keeps the pairing a failed %s left renewable', async (_change, action, fail) => {
+    fail();
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('connected');
+
+    await fireEvent.press(screen.getByText(action));
+    await settle();
+    await fireEvent.press(screen.getByText('renew'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bearer')).toHaveTextContent('renewed-bearer');
+    });
+    expect(mockedRefresh).toHaveBeenLastCalledWith(currentPairing());
+    expect(screen.getByTestId('status')).toHaveTextContent('connected');
+  });
+
+  it('still ignores a renewal that began before the change failed', async () => {
+    let answer: (outcome: RefreshOutcome) => void = () => undefined;
+    mockedRefresh.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    mockedDrop.mockImplementationOnce(failedWrite);
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('connected');
+    await fireEvent.press(screen.getByText('renew'));
+    const asked = currentPairing();
+
+    await fireEvent.press(screen.getByText('disconnect'));
+    await settle();
+    answer({ status: 'refreshed', connection: RENEWED, pairing: asked });
+    await settle();
+
+    expect(screen.getByTestId('bearer')).toHaveTextContent('old-bearer');
+  });
+
+  it('does not bring back a pairing the screen had already let go of', async () => {
+    mockedRestore.mockResolvedValueOnce(null);
+    mockedAdopt.mockImplementationOnce(failedWrite);
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('disconnected');
+
+    await fireEvent.press(screen.getByText('connect'));
+    await settle();
+    await fireEvent.press(screen.getByText('renew'));
+    await settle();
+
+    expect(mockedSettled).toHaveBeenCalledTimes(1);
+    expect(mockedRefresh).not.toHaveBeenCalled();
+    expect(screen.getByTestId('status')).toHaveTextContent('disconnected');
+  });
+
+  it('leaves the screen to a change that landed after the number was read', async () => {
+    let release: () => void = () => undefined;
+    mockedSettled.mockImplementationOnce(() => {
+      const pairing = currentPairing();
+      return new Promise((resolve) => {
+        release = () => {
+          resolve(pairing);
+        };
+      });
+    });
+    mockedDrop.mockImplementationOnce(failedWrite);
+    await render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('connected');
+    await fireEvent.press(screen.getByText('disconnect'));
+    await settle();
+    await fireEvent.press(screen.getByText('connect'));
+    await waitFor(() => {
+      expect(screen.getByTestId('bearer')).toHaveTextContent('new-bearer');
+    });
+
+    release();
+    await settle();
+    await fireEvent.press(screen.getByText('renew'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bearer')).toHaveTextContent('renewed-bearer');
+    });
+    expect(mockedRefresh).toHaveBeenLastCalledWith(currentPairing());
   });
 });

@@ -444,3 +444,22 @@ export async function dropConnection(pairing?: number): Promise<boolean> {
     });
   });
 }
+
+/**
+ * Reads the pairing number once every pairing change queued before it is done.
+ *
+ * A sign-in or Disconnect changes the number before it writes, so when the
+ * write fails, the pairing the screen still shows carries a number no renewal
+ * accepts any more; the screen relabels it with this one. Read under the
+ * refresh lock, it is the number of what storage holds now: a change already
+ * running finishes first, and none starts until it is read.
+ *
+ * Only the number is read. A renewal renews what storage holds, never the
+ * screen's copy, so the next one judges what the failed write left, and ends
+ * the pairing if storage no longer names it. A renewal that began before the
+ * change still carries the old number, and stays refused.
+ * @returns The pairing number storage now answers to.
+ */
+export function settledPairing(): Promise<number> {
+  return withRefreshLock(() => Promise.resolve(currentPairing()));
+}

@@ -116,8 +116,9 @@ export interface AutoReadStatePorts {
  * So this is the one place both are put right. A revoked permission is not
  * repaired here: the answer read above can be stale by the time it lands, so a
  * user who restored the grant and switched back on would lose that enable to
- * it. The shared repair decides again inside the switch turn instead, and when
- * it leaves the setting alone the switch reads the device afresh.
+ * it. Every refusal goes to the shared repair instead, which decides again
+ * inside the switch turn, and when it leaves the setting alone the switch reads
+ * the grant afresh. The setting is read only once the grant is confirmed.
  *
  * @param ports - The injected store, permission check, repair and gate.
  * @returns True only when the setting and the permission agree and the device
@@ -125,19 +126,20 @@ export interface AutoReadStatePorts {
  */
 export async function resolveAutoRead(ports: AutoReadStatePorts): Promise<boolean> {
   try {
-    let [stored, granted] = await Promise.all([ports.stored(), ports.granted()]);
-    if (stored && granted === false) {
+    let granted = await ports.granted();
+    // A setting that cannot be read reads as off, so a refusal goes to the
+    // repair before the setting is read; the repair reads it in its own turn.
+    if (granted === false) {
       if (await ports.revoke()) return false;
-      // The repair found the setting off or the grant back, so the refusal read
-      // above was stale. Showing off over a setting still on would hide a
-      // receiver that is listening; one fresh read settles it, and a refusal
-      // seen again is left for the next mount.
-      [stored, granted] = await Promise.all([ports.stored(), ports.granted()]);
+      // The repair found the setting off or the grant back. Showing off over a
+      // setting still on would hide a receiver that is listening; one fresh
+      // read settles it, and a refusal seen again is left for the next mount.
+      granted = await ports.granted();
     }
-    if (!stored) return false;
-    // A check that could not run has not told us the permission is gone, and
-    // what follows would wipe the messages being held on the strength of it.
+    // Neither a check that could not run nor a refusal seen again says the
+    // grant is there, so the flag is not opened on either.
     if (granted !== true) return false;
+    if (!(await ports.stored())) return false;
     // The gate reports rather than throws, so asking it whether the write landed
     // is the only way to tell a flag the receiver will read from one that was
     // never written.

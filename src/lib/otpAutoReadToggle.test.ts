@@ -193,6 +193,26 @@ describe('resolveAutoRead', () => {
     expect(gates()).toBe(0);
   });
 
+  // A setting that cannot be read reads as off, so a refusal cannot wait on it.
+  // The shared repair reads the setting inside the switch turn; reading it
+  // here first would only add a keystore read the answer does not depend on.
+  it('hands a refusal to the shared repair before it reads the setting', async () => {
+    const stored = jest.fn<Promise<boolean>, []>().mockResolvedValue(false);
+    const {
+      ports: p,
+      revokes,
+      gates,
+    } = statePorts({
+      stored,
+      granted: () => Promise.resolve(false),
+    });
+
+    await expect(resolveAutoRead(p)).resolves.toBe(false);
+    expect(revokes()).toBe(1);
+    expect(gates()).toBe(0);
+    expect(stored).not.toHaveBeenCalled();
+  });
+
   // The refusal read here can be stale by the time the repair re-reads it in
   // the switch turn. A repair that leaves the setting on found the grant back,
   // and showing off over it would hide a receiver that is still listening.
@@ -210,14 +230,14 @@ describe('resolveAutoRead', () => {
     expect(gates()).toBe(1);
   });
 
-  it('shows off when the repair finds the setting already off', async () => {
-    const stored = jest
-      .fn<Promise<boolean>, []>()
-      .mockResolvedValueOnce(true)
-      .mockResolvedValue(false);
+  it('shows off when the repair finds the grant back but the setting off', async () => {
+    const granted = jest
+      .fn<Promise<boolean | null>, []>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
     const { ports: p, gates } = statePorts({
-      stored,
-      granted: () => Promise.resolve(false),
+      stored: () => Promise.resolve(false),
+      granted,
       revoke: () => Promise.resolve(false),
     });
 
@@ -225,9 +245,14 @@ describe('resolveAutoRead', () => {
     expect(gates()).toBe(0);
   });
 
+  // Every user who never turned auto-read on lands here on each mount: the
+  // repair finds the setting off and the grant is still refused. The setting
+  // has nothing left to decide, so it is not read.
   it('shows off, and repairs once, when the grant is refused again', async () => {
     let repairs = 0;
+    const stored = jest.fn<Promise<boolean>, []>().mockResolvedValue(false);
     const { ports: p, gates } = statePorts({
+      stored,
       granted: () => Promise.resolve(false),
       revoke: () => {
         repairs += 1;
@@ -238,6 +263,7 @@ describe('resolveAutoRead', () => {
     await expect(resolveAutoRead(p)).resolves.toBe(false);
     expect(repairs).toBe(1);
     expect(gates()).toBe(0);
+    expect(stored).not.toHaveBeenCalled();
   });
 
   it('still shows off when the repair cannot run', async () => {

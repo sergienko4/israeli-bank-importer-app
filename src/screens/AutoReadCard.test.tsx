@@ -60,7 +60,18 @@ function wireSecureStore(): Record<string, string> {
 }
 
 beforeEach(() => {
+  // resetAllMocks would also wipe the React Native preset's native mocks, so
+  // only the fakes this file programs are reset, and no test inherits another's.
   jest.clearAllMocks();
+  for (const fake of [
+    SecureStore.getItemAsync,
+    SecureStore.setItemAsync,
+    checkReceiveSms,
+    stash.setEnabled,
+    stash.clear,
+  ]) {
+    jest.mocked(fake).mockReset();
+  }
 });
 
 it('repairs a grant revoked behind its back through the shared repair', async () => {
@@ -79,6 +90,29 @@ it('repairs a grant revoked behind its back through the shared repair', async ()
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
   });
   expect(store[KEY]).toBe('false');
+  expect(stash.clear).toHaveBeenCalledTimes(1);
+  expect(
+    screen.getByRole('switch', { name: /Read codes from messages/ }).props.accessibilityState
+      .checked,
+  ).toBe(false);
+});
+
+it('repairs a refused grant even when the setting cannot be read', async () => {
+  // A locked keystore reads the setting as off. That must not leave an open
+  // flag and held messages behind a refusal Android has already given.
+  jest.mocked(SecureStore.getItemAsync).mockRejectedValue(new Error('keystore locked'));
+  jest.mocked(checkReceiveSms).mockResolvedValue(false);
+  jest.mocked(stash.clear).mockResolvedValue(undefined);
+
+  await render(
+    <ThemeProvider>
+      <AutoReadCard />
+    </ThemeProvider>,
+  );
+
+  await waitFor(() => {
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+  });
   expect(stash.clear).toHaveBeenCalledTimes(1);
   expect(
     screen.getByRole('switch', { name: /Read codes from messages/ }).props.accessibilityState

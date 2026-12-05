@@ -202,6 +202,15 @@ class SmsStashConcurrencyTest {
 
   private fun heldBodies() = SmsStash.all(context).map { it.body }
 
+  private fun passFor(owner: String, mark: String = SmsStash.wipeMark()) =
+    SmsStash.putFor(context, owner, mark, Arrival(BANK, now, OLD_CODE))
+
+  /** Holds a message a merged start was passed, the way the service does. */
+  private fun holdPassed(sentAt: Long): Boolean {
+    val passed = checkNotNull(passedMessage(OLD_CODE, PAIRING_ID, SmsStash.wipeMark(), BANK, sentAt))
+    return SmsStash.putFor(context, passed.connectionId, passed.stashMark, passed.arrival)
+  }
+
   @Test
   fun `a message arriving during a clear does not bring back what was cleared`() {
     SmsStash.setEnabled(context, true, PAIRING_ID)
@@ -515,6 +524,102 @@ class SmsStashConcurrencyTest {
     assertEquals("", SmsStash.connectionId(context))
     assertEquals("", stashPrefs.getString("connectionId", ""))
     assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a message passed to a busy task is held for the pairing it was captured under`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    assertTrue(passFor(PAIRING_ID))
+
+    assertEquals(PAIRING_ID, SmsStash.all(context).single().connectionId)
+    assertEquals(listOf(OLD_CODE), heldBodies())
+  }
+
+  @Test
+  fun `a passed message is held with the sender and age of its SMS`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    val sentAt = now - 2 * MINUTE_MILLIS
+
+    assertTrue(holdPassed(sentAt))
+
+    val held = SmsStash.all(context).single()
+    assertEquals(BANK, held.sender)
+    assertEquals(sentAt, held.receivedAt)
+  }
+
+  @Test
+  fun `a passed message whose SMS is already past its time is not held`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    assertFalse(holdPassed(now - 11 * MINUTE_MILLIS))
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a passed message captured under a pairing since replaced is not held`() {
+    SmsStash.setEnabled(context, true, "pair-2")
+
+    assertFalse(passFor(PAIRING_ID))
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a passed message is not held while holding is off`() {
+    SmsStash.setEnabled(context, false, "")
+
+    assertFalse(passFor(PAIRING_ID))
+    assertFalse(passFor(""))
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a passed message read before holding was switched off and on again is not held`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    val mark = SmsStash.wipeMark()
+    SmsStash.setEnabled(context, false, "")
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    assertFalse(passFor(PAIRING_ID, mark))
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a passed message read before a clear is not held`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    val mark = SmsStash.wipeMark()
+    SmsStash.clear(context)
+
+    assertFalse(passFor(PAIRING_ID, mark))
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a passed message read in another process is not held`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    assertFalse(passFor(PAIRING_ID, "another-process:0"))
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a pairing change during a passed hold leaves nothing held for the old pairing`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    raceInsideTheWrite(
+      stashPrefs,
+      frozen = { passFor(PAIRING_ID) },
+      competing = { SmsStash.setEnabled(context, true, "pair-2") },
+    )
+
+    assertEquals(emptyList<String>(), heldBodies())
+    assertEquals("pair-2", SmsStash.connectionId(context))
   }
 
   @Test

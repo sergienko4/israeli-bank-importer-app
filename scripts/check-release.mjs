@@ -1699,7 +1699,9 @@ function checkProvenance(workflows) {
  * Local actions a step runs that the release tooling does not stage: its own,
  * and those its staged composites call. Staging replaces only the actions
  * directory, so any other local path, or one that climbs out of the repository
- * it names, still loads from the release tag.
+ * it names, still loads from the release tag. Staging also merges into the
+ * tag's actions directory, so an action the tooling revision does not have
+ * still runs from the tag.
  *
  * @param {any} step - A workflow or composite step.
  * @param {Map<string, any>} actions - Every local composite action.
@@ -1715,8 +1717,12 @@ function unstagedActions(step, actions, seen = new Set()) {
   if (!ref.startsWith(prefix) || seen.has(ref)) {
     return [];
   }
+  const action = actions.get(ref.slice(prefix.length));
+  if (action === undefined) {
+    return [ref];
+  }
   seen.add(ref);
-  const steps = actions.get(ref.slice(prefix.length))?.runs?.steps;
+  const steps = action.runs?.steps;
   return (Array.isArray(steps) ? steps : []).flatMap((inner) =>
     unstagedActions(inner, actions, seen),
   );
@@ -7111,6 +7117,17 @@ const FIXTURES = [
     },
   },
   {
+    name: 'standard build runs an action only the tag has',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs \.\/\.github\/actions\/tag-only, which the release tooling does not stage/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        doc.jobs['build-apk'].steps.push({ uses: './.github/actions/tag-only' });
+      });
+    },
+  },
+  {
     name: 'a staged action that calls itself still reports what it runs',
     rule: 'release tooling',
     message:
@@ -7234,7 +7251,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 266;
+const MIN_FIXTURES = 267;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

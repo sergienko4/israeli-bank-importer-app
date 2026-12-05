@@ -345,3 +345,84 @@ describe('a replacement session from another origin', () => {
     expect(authHeaders).toEqual(['Bearer old', 'Bearer old']);
   });
 });
+
+describe('a re-auth handler replaced while an attempt is under way', () => {
+  // The auth layer installs a new handler whenever the connection on screen
+  // changes. A sign-in or Disconnect that failed to write keeps the pairing at
+  // the same address and id, so only the handler tells the attempts apart.
+  const fresh: Session = { ...session, token: 'fresh' };
+
+  beforeEach(() => {
+    globalThis.fetch = jest.fn((_url: string, init?: RequestInit) =>
+      Promise.resolve(
+        authOf(init) === 'Bearer fresh' ? fakeResponse(200, { ok: true }) : fakeResponse(401, {}),
+      ),
+    ) as unknown as typeof fetch;
+  });
+
+  /**
+   * A handler whose answer the test gives later.
+   * @returns The handler, how often it ran, and a way to answer it.
+   */
+  function heldHandler(): {
+    handler: (refused: Session) => Promise<Session | null>;
+    calls: () => number;
+    answer: (renewed: Session | null) => void;
+  } {
+    const answers: ((renewed: Session | null) => void)[] = [];
+    return {
+      handler: () =>
+        new Promise((resolve) => {
+          answers.push(resolve);
+        }),
+      calls: () => answers.length,
+      answer: (renewed) => {
+        for (const resolve of answers) resolve(renewed);
+      },
+    };
+  }
+
+  /** Lets every queued request reach its re-auth. */
+  async function drain(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+
+  it('renews under the handler now installed, not the attempt it replaced', async () => {
+    const earlier = heldHandler();
+    setReauthHandler(earlier.handler);
+    const before = getConfig(session).catch((error: unknown) => error);
+    await drain();
+    const current = jest.fn(() => Promise.resolve(fresh));
+    setReauthHandler(current);
+
+    const after = getConfig(session);
+    await drain();
+    earlier.answer(null);
+
+    await expect(after).resolves.toEqual({ ok: true });
+    expect(current).toHaveBeenCalledTimes(1);
+    await expect(before).resolves.toBeInstanceOf(Error);
+  });
+
+  it('keeps sharing the current attempt after the replaced one settles', async () => {
+    const earlier = heldHandler();
+    setReauthHandler(earlier.handler);
+    const before = getConfig(session).catch((error: unknown) => error);
+    await drain();
+    const current = heldHandler();
+    setReauthHandler(current.handler);
+    const first = getConfig(session);
+    await drain();
+
+    earlier.answer(null);
+    await before;
+    const second = getConfig(session);
+    await drain();
+    current.answer(fresh);
+
+    await expect(Promise.all([first, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
+    expect(current.calls()).toBe(1);
+  });
+});

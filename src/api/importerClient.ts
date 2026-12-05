@@ -21,6 +21,7 @@ import {
   readWithinDeadline,
 } from './responseBody';
 import { sameSessionOrigin, type Session } from './session';
+import { sharedReauth } from './sharedReauth';
 import type { RunEntry } from './status';
 import { timedFetch } from './timedFetch';
 import { createWriteQueue, serializeWrite, withOtpLane } from './writeQueue';
@@ -159,8 +160,6 @@ export type ReauthHandler = (refused: Session) => Promise<Session | null>;
 export type SessionGuard = (session: Session) => Promise<Session>;
 
 let reauthHandler: ReauthHandler | null = null;
-/** Re-authentications under way, one per pairing they were asked to renew. */
-const inFlightReauth = new Map<string, Promise<Session | null>>();
 let sessionGuard: SessionGuard | null = null;
 
 /**
@@ -186,13 +185,7 @@ export function setSessionGuard(guard: SessionGuard | null): void {
 }
 
 /**
- * Runs the reauth handler, de-duplicating concurrent 401s from one pairing so
- * only one re-authentication is attempted for it at a time.
- *
- * A request from a pairing that was since replaced can still be in flight, and
- * the handler declines it. Sharing that answer with the current pairing's 401
- * would fail a request the handler could have renewed, so each pairing waits
- * only on its own attempt.
+ * Runs the reauth handler, sharing one attempt among the 401s from one pairing.
  * @param refused - The session the importer refused.
  * @returns A fresh session, or null when reauth is unavailable or fails.
  */
@@ -203,18 +196,7 @@ async function tryReauth(refused: Session): Promise<Session | null> {
   }
   // The refused address was already sent to, so it normalizes without throwing.
   const key = JSON.stringify([normalizeBaseUrl(refused.baseUrl), refused.connectionId ?? '']);
-  const running = inFlightReauth.get(key);
-  if (running) {
-    return running;
-  }
-  const attempt = Promise.resolve()
-    .then(() => handler(refused))
-    .catch(() => null)
-    .finally(() => {
-      inFlightReauth.delete(key);
-    });
-  inFlightReauth.set(key, attempt);
-  return attempt;
+  return sharedReauth(key, handler, refused);
 }
 
 /**

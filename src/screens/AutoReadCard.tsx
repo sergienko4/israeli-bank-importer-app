@@ -16,7 +16,7 @@ import { haptics } from '../lib/haptics';
 import { checkReceiveSms, requestReceiveSms } from '../lib/otpAutoReadPermission';
 import { loadOtpAutoRead, saveOtpAutoRead } from '../lib/otpAutoReadStore';
 import { resolveAutoRead, setAutoReadEnabled, settledSwitchState } from '../lib/otpAutoReadToggle';
-import { applyStashGate, revokeCapture } from '../lib/otpStashGate';
+import { applyStashGate, revokeCapture, withdrawUnheldAutoRead } from '../lib/otpStashGate';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing } from '../theme/tokens';
 
@@ -32,6 +32,10 @@ const ERRORS = {
     'Android will not ask again. To turn this on, allow SMS for this app in Android Settings › Apps › Permissions.',
   failed: 'Could not save the auto-read setting.',
 } as const;
+
+/** Shown when the preference saved but the receiver refused to start holding codes. */
+const NOT_HELD =
+  'Could not turn on reading codes from messages; codes still need the consent prompt.';
 
 /**
  * Renders the auto-read switch and the disclosure that belongs with it.
@@ -52,15 +56,33 @@ export function AutoReadCard(): ReactElement {
       // preference hearing about it, so the resolve may hand the stored value
       // and the native flag to the shared repair before answering — hence the
       // second guard, taken after the writes rather than before them.
+      const gate = { pushed: true };
       const on = await resolveAutoRead({
         stored: loadOtpAutoRead,
         granted: checkReceiveSms,
         revoke: revokeCapture,
-        applyGate: applyStashGate,
+        applyGate: async () => {
+          gate.pushed = (await applyStashGate()).pushed;
+          return gate;
+        },
       });
-      if (active && !toggled.current) {
-        setEnabled(on);
+      // An opt-in the receiver could not take holds nothing, so it is withdrawn
+      // as a refused enable is, unless a tap or a newer card has decided the
+      // switch since. Checked before the turn too: a failed read inside it
+      // closes capture without asking.
+      const untouched = (): boolean => active && !toggled.current;
+      const withdrawal =
+        !gate.pushed && untouched() ? await withdrawUnheldAutoRead(untouched) : 'kept';
+      if (!untouched()) return;
+      // A setting that could not be stored off still lets the window reader
+      // open capture again, so the switch stays on, as after a failed save.
+      if (withdrawal === 'unsaved') {
+        setEnabled(true);
+        setError(ERRORS.failed);
+        return;
       }
+      setEnabled(on);
+      if (withdrawal === 'stored') setError(NOT_HELD);
     };
     void run();
     return () => {
@@ -82,7 +104,22 @@ export function AutoReadCard(): ReactElement {
     // switch has to move the flag too. Every outcome but a grant or a failed
     // write stored the switch off, which empties the stash; the close is forced
     // so that switching straight back on cannot overtake it.
-    await applyStashGate(result !== 'enabled' && result !== 'failed');
+    const gate = await applyStashGate(result !== 'enabled' && result !== 'failed');
+    // A receiver that could not take the flag holds nothing, so an enable it
+    // refused is undone through the same path as switching off: the window
+    // reader and the capture mode read the stored setting, and leaving it on
+    // would keep reading codes behind a switch that shows off.
+    if (result === 'enabled' && !gate.pushed) {
+      const undone = await setAutoReadEnabled(false, {
+        request: requestReceiveSms,
+        persist: saveOtpAutoRead,
+      });
+      await applyStashGate(true);
+      setEnabled(settledSwitchState(undone, true));
+      haptics.warning();
+      setError(undone === 'failed' ? ERRORS.failed : NOT_HELD);
+      return;
+    }
     // The result decides the switch, not the tap: a refused permission has to
     // leave it off rather than showing a state the device never reached, and a
     // failed write has to leave it where it was rather than claiming a change.

@@ -5,10 +5,11 @@
  * it cannot consult the stored preferences. It reads a flag that lives beside
  * the held messages instead, and this is the only thing that writes it.
  *
- * Everything here fails closed. A preference that cannot be read, or a device
- * with no receiver to tell, both end with holding switched off: the cost is a
- * code the user types by hand, against the alternative of a receiver quietly
- * collecting messages after the user has said no.
+ * The flag is paired with the connection id so every held message can name the
+ * pairing it arrived under. A preference that cannot be read, a device with no
+ * receiver to tell, or a pairing with no id all end with holding switched off:
+ * the cost is a code the user types by hand, against the alternative of a
+ * receiver quietly collecting messages that belong to nobody.
  *
  * The hold flag reads the Android grant only for an explicit refusal. A
  * permission check that cannot run is not evidence the user withdrew anything,
@@ -18,8 +19,13 @@
  * Turning the flag off also empties the stash, in the same native write, so
  * "not allowed to hold" and "still holding" cannot both be true.
  */
+import { loadConnection } from '../auth/connectionStore';
 import { isAutoReadBuild } from './otpAutoReadPermission';
-import { revokeOtpAutoRead } from './otpAutoReadStore';
+import {
+  type AutoReadWithdrawal,
+  revokeOtpAutoRead,
+  withdrawOtpAutoRead,
+} from './otpAutoReadStore';
 import { supersedeAutoReadWindow } from './otpAutoReadWindow';
 import { checkCapturePermission, loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { duringPairingChange, pairingChangeUnderway } from './otpPairingHold';
@@ -29,8 +35,10 @@ import { stash } from './otpStashSource';
 export interface StashGatePorts {
   /** Whether both user switches are currently on. */
   readonly isAllowed: () => Promise<boolean>;
-  /** Writes the flag the receiver reads. */
-  readonly setEnabled: (enabled: boolean) => void;
+  /** The pairing the held messages would belong to. */
+  readonly connectionId: () => Promise<string>;
+  /** Writes the flag and pairing the receiver reads. */
+  readonly setEnabled: (enabled: boolean, connectionId: string) => void;
 }
 
 /** What a sync ended up doing, so a caller can tell "off" from "never written". */
@@ -51,17 +59,19 @@ export interface StashGateResult {
 /**
  * Writes the user's current answer where the receiver can read it.
  *
- * @param ports - The injected preferences and native flag.
+ * @param ports - The injected preferences, pairing and native flag.
  * @returns What ended up allowed, and whether the flag was actually written.
  */
 export async function syncStashGate(ports: StashGatePorts): Promise<StashGateResult> {
   try {
-    const allowed = await ports.isAllowed();
-    ports.setEnabled(allowed);
-    return { allowed, pushed: true };
+    const [allowed, connectionId] = await Promise.all([ports.isAllowed(), ports.connectionId()]);
+    // A pair with no id cannot own what is held, so it is not allowed to hold.
+    const enabled = allowed && connectionId !== '';
+    ports.setEnabled(enabled, enabled ? connectionId : '');
+    return { allowed: enabled, pushed: true };
   } catch {
     try {
-      ports.setEnabled(false);
+      ports.setEnabled(false, '');
     } catch {
       // No receiver to tell, so there is nothing holding anything either.
     }
@@ -128,10 +138,11 @@ export function applyStashGate(forcedOff = false): Promise<StashGateResult> {
   const successor = overtaken();
   const own = syncStashGate({
     isAllowed: closing ? () => Promise.resolve(false) : loadBackgroundCaptureHoldAllowed,
-    setEnabled: (enabled) => {
+    connectionId: closing ? () => Promise.resolve('') : storedConnectionId,
+    setEnabled: (enabled, connectionId) => {
       if (!closing && syncs !== mine) return;
       if (!enabled) supersedeAutoReadWindow();
-      stash.setEnabled(enabled);
+      stash.setEnabled(enabled, connectionId);
     },
   });
   // A successor starts before this read can find it has been overtaken, so it
@@ -143,6 +154,15 @@ export function applyStashGate(forcedOff = false): Promise<StashGateResult> {
     : Promise.race([own, successor]).then((result) => ('next' in result ? result.next : result));
   predecessor(run);
   return run;
+}
+
+/**
+ * Reads the id of the stored pairing, the one held messages would belong to.
+ *
+ * @returns The id, or empty when unpaired or when the pairing predates ids.
+ */
+async function storedConnectionId(): Promise<string> {
+  return (await loadConnection())?.connectionId ?? '';
 }
 
 /**
@@ -237,6 +257,24 @@ async function repairRevokedGrant(): Promise<boolean> {
  */
 export function revokeCapture(): Promise<boolean> {
   return repairRevokedGrant();
+}
+
+/**
+ * Stores auto-read off because the receiver could not take the hold it asks for.
+ *
+ * Left on, the window reader and the capture mode would keep reading codes
+ * behind a switch that shows off. Like the grant repair, it decides inside the
+ * switch turn: a setting already off is not rewritten, and a tap that began
+ * after the caller read the setting keeps its own answer.
+ *
+ * Runs outside the capture-switch turn, for the same reason as the repair.
+ *
+ * @param untouched - Whether no tap has changed the switch since it was read.
+ * @returns Whether it stored the setting off, closed capture without managing
+ *   to, or left both alone.
+ */
+export function withdrawUnheldAutoRead(untouched: () => boolean): Promise<AutoReadWithdrawal> {
+  return withdrawOtpAutoRead(() => Promise.resolve(untouched()), closeCapture);
 }
 
 /**

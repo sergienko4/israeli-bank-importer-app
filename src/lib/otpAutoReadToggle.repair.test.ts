@@ -8,6 +8,7 @@
  */
 import * as SecureStore from 'expo-secure-store';
 
+import { saveConnection } from '../auth/connectionStore';
 import { checkReceiveSms } from './otpAutoReadPermission';
 import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
 import { resolveAutoRead } from './otpAutoReadToggle';
@@ -41,6 +42,13 @@ function wireSecureStore(): void {
 beforeEach(async () => {
   jest.resetAllMocks();
   wireSecureStore();
+  await saveConnection({
+    connectionId: 'pair-1',
+    baseUrl: 'https://importer.example',
+    accessToken: 'access',
+    refreshToken: 'refresh',
+    expiresAt: 0,
+  });
   await saveOtpAutoRead(true);
   jest.mocked(checkReceiveSms).mockResolvedValue(false);
   jest.mocked(stash.clear).mockResolvedValue(undefined);
@@ -73,5 +81,5 @@ it('keeps an enable that lands while the settings card is still reading the gran
   await expect(mounting).resolves.toBe(true);
   await expect(loadOtpAutoRead()).resolves.toBe(true);
   expect(stash.clear).not.toHaveBeenCalled();
-  expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
+  expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true, 'pair-1']]);
 });

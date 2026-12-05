@@ -7,6 +7,7 @@
  */
 import * as SecureStore from 'expo-secure-store';
 
+import { type Connection, loadConnection } from '../auth/connectionStore';
 import { checkReceiveSms } from './otpAutoReadPermission';
 import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
 import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
@@ -60,14 +61,25 @@ function wireSecureStore(): void {
     .mocked(SecureStore.getItemAsync)
     .mockImplementation((key) => Promise.resolve(store[key] ?? null));
 }
+jest.mock('../auth/connectionStore', () => ({ loadConnection: jest.fn() }));
+
+const PAIRED: Connection = {
+  connectionId: 'pair-1',
+  baseUrl: 'https://importer.example',
+  accessToken: 'access',
+  refreshToken: 'refresh',
+  expiresAt: 0,
+};
 
 function ports(allowed: boolean): {
   isAllowed: jest.Mock<Promise<boolean>, []>;
-  setEnabled: jest.Mock<undefined, [boolean]>;
+  connectionId: jest.Mock<Promise<string>, []>;
+  setEnabled: jest.Mock<undefined, [boolean, string]>;
 } {
   return {
     isAllowed: jest.fn<Promise<boolean>, []>().mockResolvedValue(allowed),
-    setEnabled: jest.fn<undefined, [boolean]>(),
+    connectionId: jest.fn<Promise<string>, []>().mockResolvedValue('pair-1'),
+    setEnabled: jest.fn<undefined, [boolean, string]>(),
   };
 }
 
@@ -75,13 +87,13 @@ describe('syncStashGate', () => {
   it('lets the receiver hold messages while both switches are on', async () => {
     const p = ports(true);
     await expect(syncStashGate(p)).resolves.toEqual({ allowed: true, pushed: true });
-    expect(p.setEnabled).toHaveBeenCalledWith(true);
+    expect(p.setEnabled).toHaveBeenCalledWith(true, 'pair-1');
   });
 
   it('stops the receiver holding messages once a switch is off', async () => {
     const p = ports(false);
     await expect(syncStashGate(p)).resolves.toEqual({ allowed: false, pushed: true });
-    expect(p.setEnabled).toHaveBeenCalledWith(false);
+    expect(p.setEnabled).toHaveBeenCalledWith(false, '');
   });
 
   it('stops holding when the switches cannot be read', async () => {
@@ -90,7 +102,15 @@ describe('syncStashGate', () => {
     const p = ports(true);
     p.isAllowed.mockRejectedValue(new Error('keystore unavailable'));
     await expect(syncStashGate(p)).resolves.toEqual({ allowed: false, pushed: false });
-    expect(p.setEnabled).toHaveBeenCalledWith(false);
+    expect(p.setEnabled).toHaveBeenCalledWith(false, '');
+  });
+
+  it('stops holding when the pairing cannot be read', async () => {
+    // Without the id, nothing held could be attributed to this pairing.
+    const p = ports(true);
+    p.connectionId.mockRejectedValue(new Error('keystore unavailable'));
+    await expect(syncStashGate(p)).resolves.toEqual({ allowed: false, pushed: false });
+    expect(p.setEnabled).toHaveBeenCalledWith(false, '');
   });
 
   it('survives a device with no receiver to tell', async () => {
@@ -99,6 +119,14 @@ describe('syncStashGate', () => {
       throw new Error('no native module');
     });
     await expect(syncStashGate(p)).resolves.toEqual({ allowed: false, pushed: false });
+  });
+
+  it('refuses to hold for a pairing with no id', async () => {
+    const p = ports(true);
+    p.connectionId.mockResolvedValue('');
+
+    await expect(syncStashGate(p)).resolves.toEqual({ allowed: false, pushed: true });
+    expect(p.setEnabled).toHaveBeenCalledWith(false, '');
   });
 
   // The fallback writes "off" rather than what the preferences asked for, so the
@@ -110,25 +138,42 @@ describe('syncStashGate', () => {
       throw new Error('no context');
     });
     await expect(syncStashGate(p)).resolves.toEqual({ allowed: false, pushed: false });
-    expect(p.setEnabled).toHaveBeenNthCalledWith(2, false);
+    expect(p.setEnabled).toHaveBeenNthCalledWith(2, false, '');
   });
 });
 
 describe('applyStashGate', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(loadConnection).mockResolvedValue(PAIRED);
   });
 
   it('closes the flag without reading the stores when forced off', async () => {
     // A failed channel clear leaves the old importer's "app" value behind, so
     // the gate must not ask the stores what they say: they would re-arm it.
+    // Nor may it wait on the pairing lookup, which here never answers.
     const mockAllowed = jest.mocked(loadBackgroundCaptureHoldAllowed);
     const mockSet = jest.mocked(stash.setEnabled);
     mockAllowed.mockResolvedValue(true);
+    jest.mocked(loadConnection).mockReturnValue(new Promise(() => undefined));
 
-    await expect(applyStashGate(true)).resolves.toEqual({ allowed: false, pushed: true });
+    const waiting = new Promise((resolve) => setTimeout(resolve, 0, 'still waiting'));
+    const closed = { allowed: false, pushed: true };
+    await expect(Promise.race([applyStashGate(true), waiting])).resolves.toEqual(closed);
     expect(mockAllowed).not.toHaveBeenCalled();
-    expect(mockSet).toHaveBeenCalledWith(false);
+    expect(mockSet).toHaveBeenCalledWith(false, '');
+  });
+
+  it.each([
+    ['a pairing stored before ids', { ...PAIRED, connectionId: undefined }],
+    ['no pairing at all', null],
+  ])('keeps holding off for %s', async (_label, stored) => {
+    // Nothing held could name its pairing, so no drain could ever send it.
+    jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
+    jest.mocked(loadConnection).mockResolvedValue(stored);
+
+    await expect(applyStashGate()).resolves.toEqual({ allowed: false, pushed: true });
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   /**
@@ -157,7 +202,27 @@ describe('applyStashGate', () => {
 
     const closed = { allowed: false, pushed: true };
     await expect(Promise.all([older, forced])).resolves.toEqual([closed, closed]);
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
+  });
+
+  it('does not let a stalled pairing lookup re-open a flag a forced close shut', async () => {
+    // The switches answer at once but the pairing lookup lags, and a Disconnect
+    // closes the flag meanwhile. The id it finds, landing after the close, must
+    // not re-open holding for the pairing being removed.
+    let answerLookup: (connection: Connection) => void = () => undefined;
+    jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
+    jest.mocked(loadConnection).mockReturnValueOnce(
+      new Promise<Connection>((resolve) => {
+        answerLookup = resolve;
+      }),
+    );
+    const older = applyStashGate();
+    const forced = applyStashGate(true);
+    answerLookup(PAIRED);
+
+    const closed = { allowed: false, pushed: true };
+    await expect(Promise.all([older, forced])).resolves.toEqual([closed, closed]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it('lets only the newest of two reads write the flag', async () => {
@@ -170,7 +235,7 @@ describe('applyStashGate', () => {
     answerOlder(false);
 
     await expect(older).resolves.toEqual({ allowed: true, pushed: true });
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true, 'pair-1']]);
   });
 
   it('writes a forced close even when a newer read has started', async () => {
@@ -182,7 +247,10 @@ describe('applyStashGate', () => {
 
     await expect(forced).resolves.toEqual({ allowed: false, pushed: true });
     await expect(later).resolves.toEqual({ allowed: true, pushed: true });
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false], [true]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([
+      [false, ''],
+      [true, 'pair-1'],
+    ]);
   });
 
   it('settles every overtaken caller once a forced close starts, stalled read or not', async () => {
@@ -202,7 +270,7 @@ describe('applyStashGate', () => {
     await expect(forced).resolves.toEqual(closed);
     const settled = Promise.race([Promise.all([older, stalled]), waiting]);
     await expect(settled).resolves.toEqual([closed, closed]);
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it('settles a read overtaken by a forced close even if a stalled read follows at once', async () => {
@@ -229,6 +297,7 @@ describe('keepStashGateClosed', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
+    jest.mocked(loadConnection).mockResolvedValue(PAIRED);
   });
 
   it('closes a sync that starts while a pairing change is under way', async () => {
@@ -236,7 +305,7 @@ describe('keepStashGateClosed', () => {
     // re-open the flag the change has just closed.
     await expect(keepStashGateClosed(() => applyStashGate())).resolves.toEqual(closed);
     expect(loadBackgroundCaptureHoldAllowed).not.toHaveBeenCalled();
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it.each([
@@ -246,7 +315,7 @@ describe('keepStashGateClosed', () => {
     await keepStashGateClosed(work).catch(() => undefined);
 
     await expect(applyStashGate()).resolves.toEqual({ allowed: true, pushed: true });
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true, 'pair-1']]);
   });
 });
 
@@ -256,6 +325,7 @@ describe('revokeCapture', () => {
     wireSecureStore();
     await saveOtpAutoRead(true);
     jest.mocked(checkReceiveSms).mockResolvedValue(false);
+    jest.mocked(loadConnection).mockResolvedValue(PAIRED);
     jest.mocked(stash.clear).mockResolvedValue(undefined);
   });
 
@@ -264,7 +334,7 @@ describe('revokeCapture', () => {
 
     await expect(loadOtpAutoRead()).resolves.toBe(false);
     expect(stash.clear).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it('touches nothing once the setting is off', async () => {
@@ -301,7 +371,7 @@ describe('revokeCapture', () => {
 
     await revokeCapture();
 
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it('touches nothing on a build without the receiver', async () => {
@@ -335,7 +405,7 @@ describe('revokeCapture', () => {
     answer(true);
     await older;
 
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it('closes the flag before an enable queued behind it can sync', async () => {
@@ -358,7 +428,10 @@ describe('revokeCapture', () => {
     await Promise.all([repairing, enabling]);
 
     await expect(loadOtpAutoRead()).resolves.toBe(true);
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false], [true]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([
+      [false, ''],
+      [true, 'pair-1'],
+    ]);
   });
 
   it.each([
@@ -385,7 +458,10 @@ describe('revokeCapture', () => {
       dropped();
       await Promise.all([repairing, enabling]);
 
-      expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false], [true]]);
+      expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([
+        [false, ''],
+        [true, 'pair-1'],
+      ]);
     },
   );
 });
@@ -395,6 +471,7 @@ describe('reconcileCapturePermission', () => {
     jest.resetAllMocks();
     wireSecureStore();
     await saveOtpAutoRead(true);
+    jest.mocked(loadConnection).mockResolvedValue(PAIRED);
     jest.mocked(stash.clear).mockResolvedValue(undefined);
     jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
   });
@@ -409,7 +486,7 @@ describe('reconcileCapturePermission', () => {
     await expect(loadOtpAutoRead()).resolves.toBe(false);
     expect(stash.clear).toHaveBeenCalledTimes(1);
     expect(loadBackgroundCaptureHoldAllowed).not.toHaveBeenCalled();
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it('syncs the flag from the switches when a refused grant had nothing to repair', async () => {
@@ -421,7 +498,7 @@ describe('reconcileCapturePermission', () => {
 
     expect(stash.clear).not.toHaveBeenCalled();
     expect(loadBackgroundCaptureHoldAllowed).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it.each([
@@ -436,7 +513,7 @@ describe('reconcileCapturePermission', () => {
 
       await expect(loadOtpAutoRead()).resolves.toBe(true);
       expect(stash.clear).not.toHaveBeenCalled();
-      expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
+      expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true, 'pair-1']]);
     },
   );
 
@@ -462,7 +539,7 @@ describe('reconcileCapturePermission', () => {
     await starting;
 
     await expect(loadOtpAutoRead()).resolves.toBe(true);
-    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false, '']]);
   });
 
   it.each([
@@ -479,7 +556,7 @@ describe('reconcileCapturePermission', () => {
       await reconcileCapturePermission();
 
       expect(stash.clear).not.toHaveBeenCalled();
-      expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
+      expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true, 'pair-1']]);
     },
   );
 });

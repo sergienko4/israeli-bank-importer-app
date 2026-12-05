@@ -2,7 +2,11 @@
  * Covers the rules the headless capture runs under, where nobody is watching:
  * which messages it acts on, and which it ignores.
  */
+import * as SecureStore from 'expo-secure-store';
+
 import { withRefreshLock } from '../auth/refreshLock';
+import { checkReceiveSms } from './otpAutoReadPermission';
+import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
 import { loadBackgroundCaptureAllowed, submitWhileAllowed } from './otpBackgroundGate';
 import { loadUnattendedSession } from './otpBackgroundSession';
 import { autoSubmitFromMessage } from './otpBackgroundSubmit';
@@ -10,14 +14,22 @@ import { RENEWAL_GRACE_MS, TASK_BUDGET_MS } from './otpDeadline';
 import { OTP_SMS_TASK_NAME, runOtpSmsTask } from './otpHeadlessTask';
 import { RETRY_INTERVAL_MS, RETRY_WINDOW_MS } from './otpRetry';
 import { deviceSendLedger } from './otpSendLedger';
-import { revokeCapture } from './otpStashGate';
 import { drainHeldMessages } from './otpStashRunner';
+import { stash } from './otpStashSource';
 
+// The revoked-grant repair runs for real, down to the keystore, the Android
+// permission API and the native stash.
 jest.mock('./otpBackgroundGate', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./otpBackgroundGate'),
   loadBackgroundCaptureAllowed: jest.fn(),
   submitWhileAllowed: jest.fn(),
 }));
-jest.mock('./otpStashGate', () => ({ revokeCapture: jest.fn() }));
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn(),
+  isAutoReadBuild: () => true,
+}));
+jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn(), clear: jest.fn() } }));
+jest.mock('expo-secure-store');
 jest.mock('./otpBackgroundSession', () => ({ loadUnattendedSession: jest.fn() }));
 jest.mock('./otpBackgroundSubmit', () => ({ autoSubmitFromMessage: jest.fn() }));
 jest.mock('./otpStashRunner', () => ({ drainHeldMessages: jest.fn() }));
@@ -26,7 +38,18 @@ const mockAllowed = jest.mocked(loadBackgroundCaptureAllowed);
 const mockSubmit = jest.mocked(autoSubmitFromMessage);
 const mockDrain = jest.mocked(drainHeldMessages);
 const mockLoadSession = jest.mocked(loadUnattendedSession);
-const mockRevoke = jest.mocked(revokeCapture);
+
+/** Backs the secure-store mock with a plain record for the current test. */
+function wireSecureStore(): void {
+  const store: Record<string, string> = {};
+  jest.mocked(SecureStore.setItemAsync).mockImplementation((key, value) => {
+    store[key] = value;
+    return Promise.resolve();
+  });
+  jest
+    .mocked(SecureStore.getItemAsync)
+    .mockImplementation((key) => Promise.resolve(store[key] ?? null));
+}
 
 /**
  * Holds the refresh lock the way a renewal whose reply is late does.
@@ -51,8 +74,14 @@ async function lateRenewal(): Promise<() => void> {
 }
 
 describe('runOtpSmsTask', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.resetAllMocks();
+    // Every test starts with a repair that would land: setting on, grant
+    // refused. A repair run on the wrong path then shows up as a closed flag.
+    wireSecureStore();
+    await saveOtpAutoRead(true);
+    jest.mocked(checkReceiveSms).mockResolvedValue(false);
+    jest.mocked(stash.clear).mockResolvedValue(undefined);
     mockAllowed.mockResolvedValue('allowed');
     mockSubmit.mockResolvedValue('submitted');
     mockDrain.mockResolvedValue('empty');
@@ -77,15 +106,19 @@ describe('runOtpSmsTask', () => {
     mockAllowed.mockResolvedValue('unknown');
     await runOtpSmsTask({});
     expect(mockDrain).not.toHaveBeenCalled();
-    expect(mockRevoke).not.toHaveBeenCalled();
+    expect(stash.setEnabled).not.toHaveBeenCalled();
   });
 
   it('repairs a revoked grant and sends nothing', async () => {
+    // Refusing alone would leave the setting on and the receiver holding
+    // messages nobody may send.
     mockAllowed.mockResolvedValue('revoked');
 
     await runOtpSmsTask({ body: 'Your code is 123456' });
 
-    expect(mockRevoke).toHaveBeenCalledTimes(1);
+    await expect(loadOtpAutoRead()).resolves.toBe(false);
+    expect(stash.clear).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(mockDrain).not.toHaveBeenCalled();
   });
@@ -93,7 +126,7 @@ describe('runOtpSmsTask', () => {
   it('submits when the user has enabled both switches', async () => {
     await runOtpSmsTask({ body: 'Your code is 123456' });
     expect(mockSubmit).toHaveBeenCalledTimes(1);
-    expect(mockRevoke).not.toHaveBeenCalled();
+    expect(stash.setEnabled).not.toHaveBeenCalled();
   });
 
   it('sends the code only through the submit that re-reads the switches', async () => {
@@ -177,7 +210,7 @@ describe('runOtpSmsTask', () => {
     await expect(runOtpSmsTask({ body: 'Your code is 123456' })).resolves.toBeUndefined();
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(mockDrain).not.toHaveBeenCalled();
-    expect(mockRevoke).not.toHaveBeenCalled();
+    expect(stash.setEnabled).not.toHaveBeenCalled();
   });
 
   it('leaves held messages alone once a switch is off', async () => {

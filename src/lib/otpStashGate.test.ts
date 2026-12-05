@@ -5,8 +5,11 @@
  * still wants messages held. It reads a flag instead, and this keeps that flag
  * honest.
  */
-import { revokeOtpAutoRead } from './otpAutoReadStore';
-import { checkCapturePermission, loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
+import * as SecureStore from 'expo-secure-store';
+
+import { checkReceiveSms } from './otpAutoReadPermission';
+import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
+import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import {
   applyStashGate,
   forgetHeldMessages,
@@ -20,13 +23,30 @@ import { stash } from './otpStashSource';
 // Named `mock*` so Jest allows the hoisted factory below to read it.
 let mockAutoReadBuild = true;
 
+// The repair runs for real: its setting store and grant check are mocked only
+// at the keystore and the Android permission API.
 jest.mock('./otpBackgroundGate', () => ({
-  checkCapturePermission: jest.fn(),
+  ...jest.requireActual<Record<string, unknown>>('./otpBackgroundGate'),
   loadBackgroundCaptureHoldAllowed: jest.fn(),
 }));
 jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn(), clear: jest.fn() } }));
-jest.mock('./otpAutoReadStore', () => ({ revokeOtpAutoRead: jest.fn() }));
-jest.mock('./otpAutoReadPermission', () => ({ isAutoReadBuild: () => mockAutoReadBuild }));
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn(),
+  isAutoReadBuild: () => mockAutoReadBuild,
+}));
+jest.mock('expo-secure-store');
+
+/** Backs the secure-store mock with a plain record for the current test. */
+function wireSecureStore(): void {
+  const store: Record<string, string> = {};
+  jest.mocked(SecureStore.setItemAsync).mockImplementation((key, value) => {
+    store[key] = value;
+    return Promise.resolve();
+  });
+  jest
+    .mocked(SecureStore.getItemAsync)
+    .mockImplementation((key) => Promise.resolve(store[key] ?? null));
+}
 
 function ports(allowed: boolean): {
   isAllowed: jest.Mock<Promise<boolean>, []>;
@@ -218,47 +238,52 @@ describe('keepStashGateClosed', () => {
 });
 
 describe('revokeCapture', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.resetAllMocks();
-    jest.mocked(revokeOtpAutoRead).mockResolvedValue(true);
+    wireSecureStore();
+    await saveOtpAutoRead(true);
+    jest.mocked(checkReceiveSms).mockResolvedValue(false);
     jest.mocked(stash.clear).mockResolvedValue(undefined);
   });
 
   it('turns the setting off, drops held messages and closes the flag', async () => {
     await revokeCapture();
 
-    expect(revokeOtpAutoRead).toHaveBeenCalledTimes(1);
+    await expect(loadOtpAutoRead()).resolves.toBe(false);
     expect(stash.clear).toHaveBeenCalledTimes(1);
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
   });
 
-  it('touches nothing once the setting is off or the grant is back', async () => {
+  it('touches nothing once the setting is off', async () => {
     // A user who never turned auto-read on, or whose repair already landed,
     // would otherwise pay a keystore write and a stash wipe on every drain.
-    jest.mocked(revokeOtpAutoRead).mockResolvedValue(false);
+    await saveOtpAutoRead(false);
+    jest.mocked(SecureStore.setItemAsync).mockClear();
 
     await revokeCapture();
 
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
     expect(stash.clear).not.toHaveBeenCalled();
     expect(stash.setEnabled).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['revoked', true],
-    ['granted', false],
-    ['unknown', false],
-  ] as const)('counts a grant re-read as %s as still withdrawn: %s', async (state, expected) => {
+    ['restored', true],
+    ['unreadable', null],
+  ] as const)('leaves everything alone when the grant re-reads as %s', async (_state, answer) => {
     // Only an explicit refusal may rewrite the setting; a grant the user has
-    // restored, or one that cannot be read, leaves it as it stands.
-    await revokeCapture();
-    const [stillRevoked] = jest.mocked(revokeOtpAutoRead).mock.calls[0];
-    jest.mocked(checkCapturePermission).mockResolvedValue(state);
+    // restored, or one that cannot be read, leaves it and what is held alone.
+    jest.mocked(checkReceiveSms).mockResolvedValue(answer);
 
-    await expect(stillRevoked()).resolves.toBe(expected);
+    await revokeCapture();
+
+    await expect(loadOtpAutoRead()).resolves.toBe(true);
+    expect(stash.clear).not.toHaveBeenCalled();
+    expect(stash.setEnabled).not.toHaveBeenCalled();
   });
 
   it('closes the flag even when the setting could not be saved or the stash cleared', async () => {
-    jest.mocked(revokeOtpAutoRead).mockRejectedValue(new Error('disk full'));
+    jest.mocked(SecureStore.setItemAsync).mockRejectedValue(new Error('disk full'));
     jest.mocked(stash.clear).mockRejectedValue(new Error('storage unavailable'));
 
     await revokeCapture();
@@ -267,7 +292,9 @@ describe('revokeCapture', () => {
   });
 
   it('touches nothing on a build without the receiver', async () => {
-    // Such a build has no auto-read setting or stash of its own to repair.
+    // Such a build has no auto-read setting or stash of its own to repair, so
+    // a locked keystore must not send it down the repair's failure path.
+    jest.mocked(SecureStore.getItemAsync).mockRejectedValue(new Error('keystore locked'));
     mockAutoReadBuild = false;
     try {
       await revokeCapture();
@@ -275,7 +302,7 @@ describe('revokeCapture', () => {
       mockAutoReadBuild = true;
     }
 
-    expect(revokeOtpAutoRead).not.toHaveBeenCalled();
+    expect(checkReceiveSms).not.toHaveBeenCalled();
     expect(stash.clear).not.toHaveBeenCalled();
     expect(stash.setEnabled).not.toHaveBeenCalled();
   });
@@ -300,9 +327,10 @@ describe('revokeCapture', () => {
 });
 
 describe('reconcileCapturePermission', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.resetAllMocks();
-    jest.mocked(revokeOtpAutoRead).mockResolvedValue(true);
+    wireSecureStore();
+    await saveOtpAutoRead(true);
     jest.mocked(stash.clear).mockResolvedValue(undefined);
     jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(true);
   });
@@ -310,19 +338,19 @@ describe('reconcileCapturePermission', () => {
   it('repairs a grant Android refused and leaves the flag it closed alone', async () => {
     // A sync after the forced close would re-read the switches and the grant
     // only to reach the same answer, or, on a read that failed, the wrong one.
-    jest.mocked(checkCapturePermission).mockResolvedValue('revoked');
+    jest.mocked(checkReceiveSms).mockResolvedValue(false);
 
     await reconcileCapturePermission();
 
-    expect(revokeOtpAutoRead).toHaveBeenCalledTimes(1);
+    await expect(loadOtpAutoRead()).resolves.toBe(false);
     expect(stash.clear).toHaveBeenCalledTimes(1);
     expect(loadBackgroundCaptureHoldAllowed).not.toHaveBeenCalled();
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
   });
 
   it('syncs the flag from the switches when a refused grant had nothing to repair', async () => {
-    jest.mocked(checkCapturePermission).mockResolvedValue('revoked');
-    jest.mocked(revokeOtpAutoRead).mockResolvedValue(false);
+    await saveOtpAutoRead(false);
+    jest.mocked(checkReceiveSms).mockResolvedValue(false);
     jest.mocked(loadBackgroundCaptureHoldAllowed).mockResolvedValue(false);
 
     await reconcileCapturePermission();
@@ -332,14 +360,35 @@ describe('reconcileCapturePermission', () => {
     expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
   });
 
-  it.each(['granted', 'unknown'] as const)(
+  it.each([
+    ['granted', true],
+    ['unknown', null],
+  ] as const)(
     'leaves a %s grant and the held messages alone, and syncs the flag',
-    async (state) => {
-      jest.mocked(checkCapturePermission).mockResolvedValue(state);
+    async (_state, answer) => {
+      jest.mocked(checkReceiveSms).mockResolvedValue(answer);
 
       await reconcileCapturePermission();
 
-      expect(revokeOtpAutoRead).not.toHaveBeenCalled();
+      await expect(loadOtpAutoRead()).resolves.toBe(true);
+      expect(stash.clear).not.toHaveBeenCalled();
+      expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
+    },
+  );
+
+  it.each([
+    ['granted', true],
+    ['unknown', null],
+  ] as const)(
+    'keeps held messages on a %s grant when the keystore is locked',
+    async (_state, answer) => {
+      // Only a refused grant may reach the repair, whose failure path wipes
+      // what is held on the chance the setting is still on.
+      jest.mocked(checkReceiveSms).mockResolvedValue(answer);
+      jest.mocked(SecureStore.getItemAsync).mockRejectedValue(new Error('keystore locked'));
+
+      await reconcileCapturePermission();
+
       expect(stash.clear).not.toHaveBeenCalled();
       expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[true]]);
     },

@@ -5,6 +5,10 @@
  * them, so the switches have to be re-read at the moment of use rather than
  * trusted from whenever the capture happened.
  */
+import * as SecureStore from 'expo-secure-store';
+
+import { checkReceiveSms } from './otpAutoReadPermission';
+import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
 import {
   type CaptureState,
   loadBackgroundCaptureAllowed,
@@ -13,7 +17,6 @@ import {
 import { loadUnattendedSession } from './otpBackgroundSession';
 import { TASK_BUDGET_MS } from './otpDeadline';
 import { drainStash, type StashDrainOutcome } from './otpStashDrain';
-import { revokeCapture } from './otpStashGate';
 import {
   createSerialDrain,
   drainHeldMessages,
@@ -21,14 +24,35 @@ import {
   runStashDrain,
   type StashRunOutcome,
 } from './otpStashRunner';
+import { stash } from './otpStashSource';
 
+// The revoked-grant repair runs for real, down to the keystore, the Android
+// permission API and the native stash.
 jest.mock('./otpBackgroundGate', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./otpBackgroundGate'),
   loadBackgroundCaptureAllowed: jest.fn(),
   submitWhileAllowed: jest.fn(),
 }));
 jest.mock('./otpBackgroundSession', () => ({ loadUnattendedSession: jest.fn() }));
 jest.mock('./otpStashDrain', () => ({ drainStash: jest.fn() }));
-jest.mock('./otpStashGate', () => ({ revokeCapture: jest.fn() }));
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn(),
+  isAutoReadBuild: () => true,
+}));
+jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn(), clear: jest.fn() } }));
+jest.mock('expo-secure-store');
+
+/** Backs the secure-store mock with a plain record for the current test. */
+function wireSecureStore(): void {
+  const store: Record<string, string> = {};
+  jest.mocked(SecureStore.setItemAsync).mockImplementation((key, value) => {
+    store[key] = value;
+    return Promise.resolve();
+  });
+  jest
+    .mocked(SecureStore.getItemAsync)
+    .mockImplementation((key) => Promise.resolve(store[key] ?? null));
+}
 
 function ports(
   state: CaptureState,
@@ -290,6 +314,10 @@ describe('createSerialDrain', () => {
 });
 
 describe('drainHeldMessages', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+  });
+
   it('gives every session it loads what is left of its lease', async () => {
     // A renewal started after the lease ran out can outlive whoever is keeping
     // the process alive, and a process stopped mid-rotation leaves storage
@@ -325,13 +353,17 @@ describe('drainHeldMessages', () => {
   it('repairs the device through the shared revoke once the grant is gone', async () => {
     // Only the shared revoke turns the setting off, drops what is held and
     // closes the flag, so a runner wired to anything else leaves all three.
+    wireSecureStore();
+    await saveOtpAutoRead(true);
+    jest.mocked(checkReceiveSms).mockResolvedValue(false);
+    jest.mocked(stash.clear).mockResolvedValue(undefined);
     jest.mocked(loadBackgroundCaptureAllowed).mockResolvedValue('revoked');
-    jest.mocked(revokeCapture).mockResolvedValue(undefined);
-    jest.mocked(drainStash).mockClear();
 
     await expect(drainHeldMessages(() => 10_000)).resolves.toBe('not-allowed');
 
-    expect(revokeCapture).toHaveBeenCalledTimes(1);
+    await expect(loadOtpAutoRead()).resolves.toBe(false);
+    expect(stash.clear).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
     expect(drainStash).not.toHaveBeenCalled();
   });
 });

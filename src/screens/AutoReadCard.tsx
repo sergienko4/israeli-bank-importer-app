@@ -33,6 +33,10 @@ const ERRORS = {
   failed: 'Could not save the auto-read setting.',
 } as const;
 
+/** Shown when the preference saved but the receiver refused to start holding codes. */
+const NOT_HELD =
+  'Could not turn on reading codes from messages; codes still need the consent prompt.';
+
 /**
  * Renders the auto-read switch and the disclosure that belongs with it.
  * @returns The auto-read card.
@@ -82,7 +86,22 @@ export function AutoReadCard(): ReactElement {
     // switch has to move the flag too. Every outcome but a grant or a failed
     // write stored the switch off, which empties the stash; the close is forced
     // so that switching straight back on cannot overtake it.
-    await applyStashGate(result !== 'enabled' && result !== 'failed');
+    const gate = await applyStashGate(result !== 'enabled' && result !== 'failed');
+    // A receiver that could not take the flag holds nothing, so an enable it
+    // refused is undone through the same path as switching off: the window
+    // reader and the capture mode read the stored setting, and leaving it on
+    // would keep reading codes behind a switch that shows off.
+    if (result === 'enabled' && !gate.pushed) {
+      const undone = await setAutoReadEnabled(false, {
+        request: requestReceiveSms,
+        persist: saveOtpAutoRead,
+      });
+      await applyStashGate(true);
+      setEnabled(settledSwitchState(undone, true));
+      haptics.warning();
+      setError(undone === 'failed' ? ERRORS.failed : NOT_HELD);
+      return;
+    }
     // The result decides the switch, not the tap: a refused permission has to
     // leave it off rather than showing a state the device never reached, and a
     // failed write has to leave it where it was rather than claiming a change.

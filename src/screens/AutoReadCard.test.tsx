@@ -5,11 +5,11 @@
  * so a grant revoked behind the card's back runs the same store decision,
  * permission re-read and close as the background path.
  */
-import { render, screen, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as SecureStore from 'expo-secure-store';
 import type * as ReactModule from 'react';
 
-import { checkReceiveSms } from '../lib/otpAutoReadPermission';
+import { checkReceiveSms, requestReceiveSms } from '../lib/otpAutoReadPermission';
 import { stash } from '../lib/otpStashSource';
 import { ThemeProvider } from '../theme/ThemeContext';
 import { AutoReadCard } from './AutoReadCard';
@@ -67,6 +67,7 @@ beforeEach(() => {
     SecureStore.getItemAsync,
     SecureStore.setItemAsync,
     checkReceiveSms,
+    requestReceiveSms,
     stash.setEnabled,
     stash.clear,
   ]) {
@@ -118,4 +119,51 @@ it('repairs a refused grant even when the setting cannot be read', async () => {
     screen.getByRole('switch', { name: /Read codes from messages/ }).props.accessibilityState
       .checked,
   ).toBe(false);
+});
+
+it('leaves the switch off and says so when the receiver cannot take the enable', async () => {
+  // A binary built before the pairing-aware receiver rejects the pairing, so
+  // the stash source forces holding off and the gate reports nothing written.
+  // A switch showing on would claim codes are read while none are held.
+  const store = wireSecureStore();
+  store['otp.autoSubmit.v1'] = 'true';
+  store['otp.channel.v1'] = JSON.stringify({ connectionId: 'pair-1', channel: 'app' });
+  store['importer.connection.v2'] = JSON.stringify({
+    connectionId: 'pair-1',
+    baseUrl: 'https://importer.example',
+    accessToken: 'access',
+    refreshToken: 'refresh',
+    expiresAt: 0,
+  });
+  jest.mocked(checkReceiveSms).mockResolvedValue(true);
+  jest.mocked(requestReceiveSms).mockResolvedValue('granted');
+  jest.mocked(stash.setEnabled).mockImplementation((enabled) => {
+    if (enabled) throw new Error('Received 2 arguments, but 1 was expected');
+  });
+  await render(
+    <ThemeProvider>
+      <AutoReadCard />
+    </ThemeProvider>,
+  );
+  const row = screen.getByRole('switch', { name: /Read codes from messages/ });
+
+  await fireEvent.press(row);
+
+  await waitFor(() => {
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([
+      [true, 'pair-1'],
+      [false, ''],
+      [false, ''],
+    ]);
+  });
+  await waitFor(() => {
+    expect(screen.getByText(/Could not turn on reading codes/)).toBeTruthy();
+  });
+  expect(
+    screen.getByRole('switch', { name: /Read codes from messages/ }).props.accessibilityState
+      .checked,
+  ).toBe(false);
+  // The window reader and the capture mode both read the stored setting, so
+  // leaving it on would keep reading codes behind a switch that shows off.
+  expect(store['otp.autoRead.v1']).toBe('false');
 });

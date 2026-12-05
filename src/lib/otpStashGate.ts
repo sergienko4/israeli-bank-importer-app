@@ -21,7 +21,11 @@
  */
 import { loadConnection } from '../auth/connectionStore';
 import { isAutoReadBuild } from './otpAutoReadPermission';
-import { revokeOtpAutoRead } from './otpAutoReadStore';
+import {
+  type AutoReadWithdrawal,
+  revokeOtpAutoRead,
+  withdrawOtpAutoRead,
+} from './otpAutoReadStore';
 import { supersedeAutoReadWindow } from './otpAutoReadWindow';
 import { checkCapturePermission, loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { duringPairingChange, pairingChangeUnderway } from './otpPairingHold';
@@ -266,10 +270,11 @@ export function revokeCapture(): Promise<boolean> {
  * Runs outside the capture-switch turn, for the same reason as the repair.
  *
  * @param untouched - Whether no tap has changed the switch since it was read.
- * @returns True when it closed capture.
+ * @returns Whether it stored the setting off, closed capture without managing
+ *   to, or left both alone.
  */
-export function withdrawUnheldAutoRead(untouched: () => boolean): Promise<boolean> {
-  return revokeOtpAutoRead(() => Promise.resolve(untouched()), closeCapture);
+export function withdrawUnheldAutoRead(untouched: () => boolean): Promise<AutoReadWithdrawal> {
+  return withdrawOtpAutoRead(() => Promise.resolve(untouched()), closeCapture);
 }
 
 /**

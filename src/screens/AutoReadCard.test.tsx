@@ -275,3 +275,24 @@ it('leaves the opt-in to the next card once this one has gone', async () => {
   });
   expect(store[KEY]).toBe('true');
 });
+
+it('keeps the switch on with the save error when the opt-in cannot be stored off', async () => {
+  // Capture is closed either way, but a setting still stored on lets the
+  // window reader open again, so showing off would hide a receiver that reads.
+  const store = wirePairedStore('true');
+  jest.mocked(stash.setEnabled).mockImplementation(refusePairedEnable);
+  jest.mocked(SecureStore.setItemAsync).mockRejectedValue(new Error('keystore locked'));
+
+  await render(
+    <ThemeProvider>
+      <AutoReadCard />
+    </ThemeProvider>,
+  );
+
+  await waitFor(() => {
+    expect(screen.getByText('Could not save the auto-read setting.')).toBeTruthy();
+  });
+  expect(switchShowsOn()).toBe(true);
+  expect(store[KEY]).toBe('true');
+  expect(stash.setEnabled).toHaveBeenLastCalledWith(false, '');
+});

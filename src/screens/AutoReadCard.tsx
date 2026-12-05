@@ -71,11 +71,18 @@ export function AutoReadCard(): ReactElement {
       // switch since. Checked before the turn too: a failed read inside it
       // closes capture without asking.
       const untouched = (): boolean => active && !toggled.current;
-      const withdrawn = !gate.pushed && untouched() && (await withdrawUnheldAutoRead(untouched));
-      if (untouched()) {
-        setEnabled(on);
-        if (withdrawn) setError(NOT_HELD);
+      const withdrawal =
+        !gate.pushed && untouched() ? await withdrawUnheldAutoRead(untouched) : 'kept';
+      if (!untouched()) return;
+      // A setting that could not be stored off still lets the window reader
+      // open capture again, so the switch stays on, as after a failed save.
+      if (withdrawal === 'unsaved') {
+        setEnabled(true);
+        setError(ERRORS.failed);
+        return;
       }
+      setEnabled(on);
+      if (withdrawal === 'stored') setError(NOT_HELD);
     };
     void run();
     return () => {

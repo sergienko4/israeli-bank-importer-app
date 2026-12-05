@@ -56,16 +56,23 @@ export async function saveOtpAutoRead(enabled: boolean): Promise<void> {
 }
 
 /**
- * Stores auto-read off because capture can no longer run behind it, as when
- * Android withdrew the SMS grant or the receiver refused the hold.
+ * What a withdrawal of the auto-read setting did.
+ *
+ * `kept` left the setting alone. `stored` stored it off and closed capture.
+ * `unsaved` closed capture but could not store it off, so the setting may still
+ * say on and anything that reads it may open capture again.
+ */
+export type AutoReadWithdrawal = 'kept' | 'stored' | 'unsaved';
+
+/**
+ * Stores auto-read off because Android withdrew the SMS grant behind it.
  *
  * Unlike a save, this decides inside the switch turn. The stored value and the
  * grant are both re-read there, so a user who restored the grant and turned
  * auto-read back on while this waited is not overruled by a stale refusal, and
  * a setting that is already off is not rewritten on every drain.
  *
- * @param stillRevoked - Re-reads whether that reason still holds, such as the
- *   grant still being withdrawn.
+ * @param stillRevoked - Re-reads whether the grant is still withdrawn.
  * @param close - Shuts capture down once the setting is stored off, or once the
  *   store fails and it cannot tell. It runs in the same turn, so a switch the
  *   user turns back on behind it syncs after the close instead of being
@@ -77,29 +84,48 @@ export async function revokeOtpAutoRead(
   stillRevoked: () => Promise<boolean>,
   close: () => Promise<void>,
 ): Promise<boolean> {
-  const outcome = { closed: false };
-  await writeSwitch(async () => {
-    if (!(await storeRevocation(stillRevoked))) return;
-    await close();
-    outcome.closed = true;
-  });
-  return outcome.closed;
+  return (await withdrawOtpAutoRead(stillRevoked, close)) !== 'kept';
 }
 
 /**
- * Stores auto-read off if it is on and the grant is still withdrawn.
+ * Stores auto-read off, deciding inside the switch turn, and closes capture.
  *
- * @param stillRevoked - Re-reads whether the grant is still withdrawn.
- * @returns True when capture must close: the setting is now stored off, or the
- *   store failed and the setting may still say on.
+ * The decision is the same as {@link revokeOtpAutoRead}'s for any reason the
+ * caller re-reads, and the answer says whether the setting was stored off.
+ *
+ * @param stillDue - Re-reads, inside the turn, whether the withdrawal still applies.
+ * @param close - Shuts capture down, as for {@link revokeOtpAutoRead}.
+ * @returns What the withdrawal did.
+ * @throws Only what `close` throws.
  */
-async function storeRevocation(stillRevoked: () => Promise<boolean>): Promise<boolean> {
+export async function withdrawOtpAutoRead(
+  stillDue: () => Promise<boolean>,
+  close: () => Promise<void>,
+): Promise<AutoReadWithdrawal> {
+  const outcome: { value: AutoReadWithdrawal } = { value: 'kept' };
+  await writeSwitch(async () => {
+    const stored = await storeWithdrawal(stillDue);
+    if (stored === 'kept') return;
+    await close();
+    outcome.value = stored;
+  });
+  return outcome.value;
+}
+
+/**
+ * Stores auto-read off if it is on and the withdrawal still applies.
+ *
+ * @param stillDue - Re-reads whether the withdrawal still applies.
+ * @returns `kept` when nothing is to close; otherwise whether the setting is
+ *   now stored off, or the store failed and the setting may still say on.
+ */
+async function storeWithdrawal(stillDue: () => Promise<boolean>): Promise<AutoReadWithdrawal> {
   try {
-    if ((await SecureStore.getItemAsync(AUTO_READ_KEY)) !== ENABLED) return false;
-    if (!(await stillRevoked())) return false;
+    if ((await SecureStore.getItemAsync(AUTO_READ_KEY)) !== ENABLED) return 'kept';
+    if (!(await stillDue())) return 'kept';
     await SecureStore.setItemAsync(AUTO_READ_KEY, DISABLED);
-    return true;
+    return 'stored';
   } catch {
-    return true;
+    return 'unsaved';
   }
 }

@@ -14,7 +14,7 @@ import * as fc from 'fast-check';
 import { type AppTokens, refreshTokens, SessionEndedError } from '../api/appTokens';
 import { authenticateBiometric } from '../lib/biometrics';
 import { createUnattendedSession } from '../lib/otpBackgroundSession';
-import { adoptConnection, dropConnection, refreshConnection } from './appSession';
+import { adoptConnection, dropConnection, refreshConnection, settledPairing } from './appSession';
 import {
   clearConnection,
   type Connection,
@@ -178,17 +178,26 @@ describe('refresh-token ownership across screen and background (property)', () =
             pairing: currentPairing,
           });
 
+          // Mirrors the auth context: a change that failed to write relabels
+          // the pairing the screen still shows, unless another change landed
+          // since.
+          const relabel = async (): Promise<void> => {
+            const pairing = await settledPairing();
+            if (screen !== null && currentPairing() === pairing) screenPairing = pairing;
+          };
+
           // Mirrors the auth context's forget: the screen clears only when the
           // removal resolves true, and a failed removal throws before it clears.
           // Resolves whether the removal finished without throwing.
-          const forget = (pairing?: number): Promise<boolean> =>
-            dropConnection(pairing).then(
-              (removed) => {
-                if (removed) screen = null;
-                return true;
-              },
-              () => false,
-            );
+          const forget = async (pairing?: number): Promise<boolean> => {
+            try {
+              if (await dropConnection(pairing)) screen = null;
+              return true;
+            } catch {
+              await relabel();
+              return false;
+            }
+          };
 
           // Mirrors the auth context's renew. It renews only the pairing the
           // screen showed, and ignores the answer once a sign-in or Disconnect
@@ -231,6 +240,7 @@ describe('refresh-token ownership across screen and background (property)', () =
                 try {
                   await adoptConnection(next);
                 } catch {
+                  await relabel();
                   return;
                 }
                 screen = next;
@@ -244,16 +254,19 @@ describe('refresh-token ownership across screen and background (property)', () =
 
           // Read through a function: the ops reassign these inside closures,
           // which the compiler's narrowing from the declarations cannot see.
-          const settled = (): { stored: Connection | null; screen: Connection | null } => ({
-            stored,
-            screen,
-          });
+          const settled = (): {
+            stored: Connection | null;
+            screen: Connection | null;
+            screenPairing: number;
+          } => ({ stored, screen, screenPairing });
           const end = settled();
           expect(importer.replays).toEqual([]);
           expect(captureErrors).toEqual([]);
           expect(importer.sessionOf(end.stored)).toBe(expected);
           expect(importer.sessionOf(end.screen)).toBe(expected);
           expect(importer.backgroundAccess.has(end.stored?.accessToken ?? '')).toBe(false);
+          // A screen left showing a pairing must be able to renew it.
+          if (end.screen !== null) expect(end.screenPairing).toBe(currentPairing());
         },
       ),
       // Disconnect landing between a capture's read and its save is a narrow

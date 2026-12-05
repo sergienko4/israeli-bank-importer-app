@@ -59,7 +59,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
 
@@ -3507,16 +3507,26 @@ function holdsPrivilege(job, doc) {
 }
 
 /**
- * A step's `uses`, normalized so a trailing slash or a capital letter cannot
- * dodge a match. Owner and repository names are case-insensitive on GitHub; a
- * local path keeps its case because the runner's file system does not ignore it.
+ * A step's `uses`, normalized the way the runner resolves it so an alias
+ * cannot dodge a match. The runner drops empty segments from an external
+ * path, splitting on either slash, and owner and repository names are
+ * case-insensitive on GitHub. A local path, including a self-repository `$/`
+ * one, resolves on the file system, so it keeps its case and is normalized as
+ * a path.
  *
  * @param {unknown} uses - The raw `uses` value.
  * @returns {string} The comparable reference.
  */
 function usesRef(uses) {
   const text = String(uses ?? '').trim();
-  return text.startsWith('./') ? text.replace(/\/+$/u, '') : text.toLowerCase();
+  const local = /^(?:\.[/\\]|\$\/)/u.exec(text);
+  if (local !== null) {
+    const relative = text.slice(local[0].length).replaceAll('\\', '/').replace(/^\/+/u, '');
+    return `./${posix.normalize(relative)}`.replace(/\/+$/u, '');
+  }
+  const [path, ...ref] = text.split('@');
+  const segments = path.split(/[/\\]/u).filter((segment) => segment !== '');
+  return [segments.join('/'), ...ref].join('@').toLowerCase();
 }
 
 /**
@@ -3599,7 +3609,7 @@ function checkPrivilegedCache(workflows, actions) {
       if (name !== REFRESH_WORKFLOW && !holdsPrivilege(job, doc)) {
         continue;
       }
-      if (job.uses === `./${WORKFLOWS}/${PR_CHECK}`) {
+      if (usesRef(job.uses) === `./${WORKFLOWS}/${PR_CHECK}`) {
         check(
           rule,
           job.with?.cache === false,
@@ -6773,6 +6783,85 @@ const FIXTURES = [
     },
   },
   {
+    name: 'refresh setup-node behind a trailing slash restores the npm cache',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.refresh.steps.find((candidate) =>
+          String(candidate.uses ?? '').startsWith('actions/setup-node@'),
+        );
+        step.uses = step.uses.replace('actions/setup-node@', 'actions/setup-node/@');
+        step.with.cache = 'npm';
+      });
+    },
+  },
+  {
+    name: 'refresh restores a cache behind a backslash',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({
+          uses: 'actions\\cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+          with: { path: '~/.npm', key: 'npm' },
+        });
+      });
+    },
+  },
+  {
+    name: 'refresh sets up Gradle behind a doubled slash',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({
+          uses: 'gradle//actions/setup-gradle/@0057852bfaa89a56745cba8c7296529d2fc39830',
+        });
+      });
+    },
+  },
+  {
+    name: 'release job reaches the Node setup as a self-repository path',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        OTA_WORKFLOW,
+        CACHE_OFF,
+        '        uses: $/.github/actions/setup-node\n',
+      );
+    },
+  },
+  {
+    name: 'release job reaches the Node setup through backslashes',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        OTA_WORKFLOW,
+        CACHE_OFF,
+        '        uses: .\\.github\\actions\\setup-node\n',
+      );
+    },
+  },
+  {
+    name: 'refresh calls the native check through a doubled slash with the cache on',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job native must pass cache: false/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '    uses: ./.github/workflows/sms-apk-check.yml\n',
+        '    uses: .//.github/workflows/sms-apk-check.yml\n',
+      );
+      replaceInWorkflow(workflows, REFRESH_WORKFLOW, '      cache: false\n', '');
+    },
+  },
+  {
     name: 'refresh calls the native check with the cache on',
     rule: 'privileged cache',
     message: /expo-sdk-refresh\.yml job native must pass cache: false/u,
@@ -6871,8 +6960,14 @@ const FIXTURES = [
       });
     },
   },
-  {
-    name: 'standard build names the tag Node setup with a trailing slash',
+  // The runner resolves each of these to the shared Node setup in the tag.
+  ...[
+    ['a trailing slash', `./${ACTIONS}/${NODE_ACTION}/`],
+    ['a dot segment', `./${ACTIONS}/./${NODE_ACTION}`],
+    ['backslashes and a dot segment', `.\\${ACTIONS.replaceAll('/', '\\')}\\.\\${NODE_ACTION}`],
+    ['a self-repository path', `$/${ACTIONS}/${NODE_ACTION}`],
+  ].map(([alias, uses]) => ({
+    name: `standard build names the tag Node setup with ${alias}`,
     rule: 'release tooling',
     message:
       /release-apk\.yml job build-apk should stage the release tooling before the first helper/u,
@@ -6883,10 +6978,10 @@ const FIXTURES = [
           (step) => !String(step.name ?? '').endsWith('release tooling'),
         );
         const setup = job.steps.find((step) => step.uses === `./${ACTIONS}/${NODE_ACTION}`);
-        setup.uses = `./${ACTIONS}/${NODE_ACTION}/`;
+        setup.uses = uses;
       });
     },
-  },
+  })),
   {
     name: 'update publish runs the Node setup from the tag',
     rule: 'release tooling',
@@ -6984,7 +7079,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 248;
+const MIN_FIXTURES = 257;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

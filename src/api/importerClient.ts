@@ -20,7 +20,7 @@ import {
   readJsonOrUndefined,
   readWithinDeadline,
 } from './responseBody';
-import type { Session } from './session';
+import { sameSessionOrigin, type Session } from './session';
 import type { RunEntry } from './status';
 import { timedFetch } from './timedFetch';
 import { createWriteQueue, serializeWrite, withOtpLane } from './writeQueue';
@@ -149,8 +149,11 @@ export async function checkAuthorized(baseUrl: string, token: string): Promise<b
   return (authStatus as { authorized?: unknown } | undefined)?.authorized === true;
 }
 
-/** Produces a fresh session (e.g. by re-authenticating), or null when it cannot. */
-export type ReauthHandler = () => Promise<Session | null>;
+/**
+ * Produces a fresh session (e.g. by re-authenticating), or null when it cannot.
+ * Receives the session the importer refused, so it can decline one it does not own.
+ */
+export type ReauthHandler = (refused: Session) => Promise<Session | null>;
 
 /** Renews a session that is about to expire, or returns it unchanged. */
 export type SessionGuard = (session: Session) => Promise<Session>;
@@ -184,15 +187,16 @@ export function setSessionGuard(guard: SessionGuard | null): void {
 /**
  * Runs the reauth handler, de-duplicating concurrent 401s so only one
  * re-authentication is attempted at a time.
+ * @param refused - The session the importer refused.
  * @returns A fresh session, or null when reauth is unavailable or fails.
  */
-async function tryReauth(): Promise<Session | null> {
+async function tryReauth(refused: Session): Promise<Session | null> {
   const handler = reauthHandler;
   if (!handler) {
     return null;
   }
   inFlightReauth ??= Promise.resolve()
-    .then(() => handler())
+    .then(() => handler(refused))
     .catch(() => null)
     .finally(() => {
       inFlightReauth = null;
@@ -238,13 +242,24 @@ async function authedRequest(
       );
     return beforeSend ? beforeSend(start) : start();
   };
-  const current = sessionGuard ? await sessionGuard(session).catch(() => session) : session;
-  const res = await send(current);
+  const guarded = sessionGuard ? await sessionGuard(session).catch(() => session) : session;
+  // A guard that queued behind a sign-in may name a different importer. The
+  // request belongs to the original origin, so it is sent there rather than to
+  // the replacement.
+  const same = sameSessionOrigin(session, guarded, normalizeBaseUrl);
+  const res = await send(same ? guarded : session);
   if (res.status !== 401) {
     return res;
   }
-  const refreshed = await tryReauth();
-  return refreshed ? send(refreshed) : res;
+  // A guard that already named another origin is not a recovery for this
+  // request; do not spend a biometric prompt or refresh token on it.
+  const refreshed = same ? await tryReauth(session) : null;
+  // A re-auth for another pairing is not a recovery for this request. Return
+  // the original 401 so the caller reports signed-out instead of retrying a
+  // second origin.
+  return refreshed !== null && sameSessionOrigin(session, refreshed, normalizeBaseUrl)
+    ? send(refreshed)
+    : res;
 }
 
 /**

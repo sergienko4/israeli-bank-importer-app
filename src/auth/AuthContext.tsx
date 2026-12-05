@@ -33,11 +33,11 @@ import {
   adoptConnection,
   dropConnection,
   ensureConnectionId,
-  isExpiring,
   refreshConnection,
   restoreConnection,
   toSession,
 } from './appSession';
+import { connectionRenewal } from './connectionRenewal';
 import { type Connection, migrateLegacySecrets } from './connectionStore';
 import { currentPairing } from './pairingGeneration';
 
@@ -328,13 +328,8 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
   }, [renew]);
 
   useEffect(() => {
-    const guard = async (active: Session): Promise<Session> => {
-      if (!connection || !isExpiring(connection)) {
-        return active;
-      }
-      return (await reauthenticate()) ?? active;
-    };
-    setReauthHandler(reauthenticate);
+    const { guard, reauth } = connectionRenewal(connection, reauthenticate);
+    setReauthHandler(reauth);
     setSessionGuard(guard);
     return () => {
       setReauthHandler(null);

@@ -1136,9 +1136,13 @@ function checkReleaseNamespace(workflows) {
     `every ${PREVIEW_WORKFLOW} publish should target only preview/<branch>`,
   );
   const releases = publishes.filter(({ name }) => name === OTA_WORKFLOW);
+  // Presence needs a line that runs `eas update`, so a comment that only
+  // names it cannot stand in for the publish.
+  const runsUpdate = new RegExp(String.raw`^${EAS_ENTRY}\s+update(?=\s|$)`, 'u');
   check(
     rule,
-    releases.length > 0 && releases.every(({ job }) => gated(job)),
+    releases.some(({ line }) => runsUpdate.test(bare(line))) &&
+      releases.every(({ job }) => gated(job)),
     `every ${OTA_WORKFLOW} publish should run inside ${PUBLISH_ENVIRONMENT}`,
   );
 
@@ -4547,6 +4551,32 @@ const FIXTURES = [
     },
   },
   {
+    name: 'OTA publish moved into a script behind a comment',
+    rule: 'release namespace',
+    message: /every release-ota\.yml publish should run inside release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        OTA_WORKFLOW,
+        '          eas update --channel',
+        '          # eas update moved into the script\n          node scripts/publish.mjs --channel',
+      );
+    },
+  },
+  {
+    name: 'OTA publish moved into a script behind a trailing comment',
+    rule: 'release namespace',
+    message: /every release-ota\.yml publish should run inside release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        OTA_WORKFLOW,
+        '          eas update --channel',
+        '          : # eas update moved into the script\n          node scripts/publish.mjs --channel',
+      );
+    },
+  },
+  {
     name: 'cleanup delete moved into a script',
     rule: 'release namespace',
     message: /branch-cleanup\.yml should delete the preview update branch/u,
@@ -5204,7 +5234,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 147;
+const MIN_FIXTURES = 149;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

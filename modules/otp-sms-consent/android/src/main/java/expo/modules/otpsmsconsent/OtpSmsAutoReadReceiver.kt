@@ -111,19 +111,14 @@ class OtpSmsAutoReadReceiver : BroadcastReceiver() {
    * @return whether a message was actually held, so the caller only starts
    *   JavaScript when there is something for it to find.
    */
-  private fun hold(context: Context, intent: Intent): Boolean {
-    if (!SmsStash.isEnabled(context)) return false
-    val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return false
-    val first = parts.firstOrNull() ?: return false
-    val body = bodyOf(parts) ?: return false
-    if (body.length > MAX_HELD_LENGTH || !DIGIT_RUN.containsMatchIn(body)) return false
-    return SmsStash.put(
-      context,
-      first.displayOriginatingAddress.orEmpty(),
-      first.timestampMillis,
-      body,
-    )
-  }
+  private fun hold(context: Context, intent: Intent): Boolean =
+    SmsStash.hold(context) {
+      val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return@hold null
+      val first = parts.firstOrNull() ?: return@hold null
+      val body = bodyOf(parts) ?: return@hold null
+      if (body.length > MAX_HELD_LENGTH || !DIGIT_RUN.containsMatchIn(body)) return@hold null
+      Arrival(first.displayOriginatingAddress.orEmpty(), first.timestampMillis, body)
+    }
 
   /**
    * Starts the headless task, and keeps the device awake long enough to run it.

@@ -92,13 +92,14 @@ export interface AutoReadStatePorts {
   readonly stored: () => Promise<boolean>;
   /** Asks Android whether the SMS permission is held, or null if it cannot say. */
   readonly granted: () => Promise<boolean | null>;
-  /** Writes the setting to the device's secure store. */
-  readonly persist: (enabled: boolean) => Promise<void>;
   /**
-   * Pushes the stored preferences down to the native capture flag; forced
-   * closed after a repair, so a newer sync cannot overtake the close.
+   * Hands a revoked permission to the shared repair, which re-reads the grant
+   * inside the switch turn before it rewrites the setting or closes the flag.
+   * Resolves true when it closed capture.
    */
-  readonly applyGate: (forcedOff: boolean) => Promise<{ readonly pushed: boolean }>;
+  readonly revoke: () => Promise<boolean>;
+  /** Pushes the stored preferences down to the native capture flag. */
+  readonly applyGate: () => Promise<{ readonly pushed: boolean }>;
 }
 
 /**
@@ -112,29 +113,35 @@ export interface AutoReadStatePorts {
  * setting that still says on — silently, permanently, and invisibly to a user
  * who has been told codes are handled for them.
  *
- * So this is the one place both are put right. Order matters on the way down:
- * a gate sync reads the preferences and never the permission, so the repair has
- * to be stored before the close, or a later sync would switch capture back on.
- * The close itself is forced, so a newer sync cannot overtake it.
+ * So this is the one place both are put right. A revoked permission is not
+ * repaired here: the answer read above can be stale by the time it lands, so a
+ * user who restored the grant and switched back on would lose that enable to
+ * it. The shared repair decides again inside the switch turn instead, and when
+ * it leaves the setting alone the switch reads the device afresh.
  *
- * @param ports - The injected store, permission check and gate.
+ * @param ports - The injected store, permission check, repair and gate.
  * @returns True only when the setting and the permission agree and the device
  *   was successfully settled to match; false on any failure along the way.
  */
 export async function resolveAutoRead(ports: AutoReadStatePorts): Promise<boolean> {
   try {
-    const [stored, granted] = await Promise.all([ports.stored(), ports.granted()]);
+    let [stored, granted] = await Promise.all([ports.stored(), ports.granted()]);
+    if (stored && granted === false) {
+      if (await ports.revoke()) return false;
+      // The repair found the setting off or the grant back, so the refusal read
+      // above was stale. Showing off over a setting still on would hide a
+      // receiver that is listening; one fresh read settles it, and a refusal
+      // seen again is left for the next mount.
+      [stored, granted] = await Promise.all([ports.stored(), ports.granted()]);
+    }
     if (!stored) return false;
     // A check that could not run has not told us the permission is gone, and
     // what follows would wipe the messages being held on the strength of it.
-    if (granted === null) return false;
-
-    if (!granted) await ports.persist(false);
+    if (granted !== true) return false;
     // The gate reports rather than throws, so asking it whether the write landed
     // is the only way to tell a flag the receiver will read from one that was
     // never written.
-    if (!(await ports.applyGate(!granted)).pushed) return false;
-    return granted;
+    return (await ports.applyGate()).pushed;
   } catch {
     // Nothing was reconciled, so nothing can be claimed. Showing on here would
     // be the failure this whole function exists to prevent: a switch promising

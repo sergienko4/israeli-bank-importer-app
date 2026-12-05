@@ -1,9 +1,15 @@
-import type { Session } from '../api/importerClient';
 import type { PendingOtpRequest } from '../api/otp';
+import type { PairedSession } from './otpBackgroundSubmit';
 import { type PushWakePorts, wakeAutoReadWindow } from './otpPushWake';
 
 const NOW = 1_700_000_000_000;
-const session: Session = { baseUrl: 'https://importer.local', token: 'tok' };
+const session: PairedSession = {
+  baseUrl: 'https://importer.local',
+  token: 'tok',
+  connectionId: 'pair-1',
+  pairing: 3,
+};
+const OWNER = { connectionId: 'pair-1', pairing: 3 };
 
 function request(id: string, msFromNow: number): PendingOtpRequest {
   return { id, bankId: 'onezero', createdAt: NOW, deadline: NOW + msFromNow };
@@ -26,7 +32,21 @@ describe('wakeAutoReadWindow', () => {
 
     await expect(wakeAutoReadWindow(deps)).resolves.toBe('window-open');
 
-    expect(deps.syncWindow).toHaveBeenCalledWith(pending);
+    expect(deps.syncWindow).toHaveBeenCalledWith(pending, OWNER);
+  });
+
+  it('names no pairing id for a session paired before ids were recorded', async () => {
+    // The window sync refuses an owner without an id, so nothing it captures
+    // can be credited to a pairing the receiver cannot name.
+    const pending = [request('a', 60_000)];
+    const deps = ports({
+      loadSession: jest.fn().mockResolvedValue({ ...session, connectionId: undefined }),
+      getPending: jest.fn().mockResolvedValue(pending),
+    });
+
+    await wakeAutoReadWindow(deps);
+
+    expect(deps.syncWindow).toHaveBeenCalledWith(pending, { connectionId: '', pairing: 3 });
   });
 
   it('closes the window when the importer is waiting for nothing', async () => {
@@ -34,7 +54,7 @@ describe('wakeAutoReadWindow', () => {
 
     await expect(wakeAutoReadWindow(deps)).resolves.toBe('nothing-pending');
 
-    expect(deps.syncWindow).toHaveBeenCalledWith([]);
+    expect(deps.syncWindow).toHaveBeenCalledWith([], OWNER);
   });
 
   it('closes the window when every reported request has already expired', async () => {
@@ -49,7 +69,7 @@ describe('wakeAutoReadWindow', () => {
     await expect(wakeAutoReadWindow(deps)).resolves.toBe('no-session');
 
     expect(deps.getPending).not.toHaveBeenCalled();
-    expect(deps.syncWindow).toHaveBeenCalledWith([]);
+    expect(deps.syncWindow).toHaveBeenCalledWith([], null);
   });
 
   it('leaves an already-open window alone when the importer cannot be reached', async () => {

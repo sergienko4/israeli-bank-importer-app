@@ -20,11 +20,13 @@ declare class OtpSmsConsentNativeModule extends NativeModule<{
   /**
    * Lets the auto-read receiver examine messages until `expiresAtMillis`.
    *
-   * Only meaningful in a build carrying the auto-read receiver; elsewhere it
-   * writes a value nothing reads. Synchronous because it must be durable
-   * before the request that provokes the code is sent.
+   * The connection id travels with the window so a message handed straight to
+   * JavaScript records the pairing it was captured under. Only meaningful in a
+   * build carrying the auto-read receiver; elsewhere it writes values nothing
+   * reads. Synchronous because it must be durable before the request that
+   * provokes the code is sent.
    */
-  openAutoReadWindow(expiresAtMillis: number): void;
+  openAutoReadWindow(expiresAtMillis: number, connectionId: string): void;
   /** Stops the auto-read receiver examining messages. Safe to call when idle. */
   closeAutoReadWindow(): void;
   /**

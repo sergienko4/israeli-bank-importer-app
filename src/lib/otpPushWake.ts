@@ -14,9 +14,9 @@
  * the window opens, exactly as it does when the app is on screen. A forged
  * push therefore costs one extra poll and achieves nothing else.
  */
-import type { Session } from '../api/importerClient';
 import type { PendingOtpRequest } from '../api/otp';
-import { autoReadWindowDeadline } from './otpAutoReadWindow';
+import { autoReadWindowDeadline, type WindowOwner } from './otpAutoReadWindow';
+import type { PairedSession } from './otpBackgroundSubmit';
 
 /**
  * Everything the wake needs from the outside world.
@@ -25,12 +25,15 @@ import { autoReadWindowDeadline } from './otpAutoReadWindow';
  * device, a network, or a delivered notification.
  */
 export interface PushWakePorts {
-  /** A usable session, or null when unpaired or capture is switched off. */
-  readonly loadSession: () => Promise<Session | null>;
+  /** A usable session and its pairing, or null when unpaired or capture is switched off. */
+  readonly loadSession: () => Promise<PairedSession | null>;
   /** The importer's current outstanding one-time-code requests. */
-  readonly getPending: (session: Session) => Promise<PendingOtpRequest[]>;
-  /** Writes the window the native receiver reads. */
-  readonly syncWindow: (pending: readonly PendingOtpRequest[]) => Promise<void>;
+  readonly getPending: (session: PairedSession) => Promise<PendingOtpRequest[]>;
+  /** Writes the window, and the pairing it may answer for, where the receiver reads it. */
+  readonly syncWindow: (
+    pending: readonly PendingOtpRequest[],
+    owner: WindowOwner | null,
+  ) => Promise<void>;
   /** The current time, injected so expiry is testable. */
   readonly now: () => number;
 }
@@ -53,11 +56,14 @@ export async function wakeAutoReadWindow(ports: PushWakePorts): Promise<PushWake
   try {
     const session = await ports.loadSession();
     if (session === null) {
-      await ports.syncWindow([]);
+      await ports.syncWindow([], null);
       return 'no-session';
     }
     const pending = await ports.getPending(session);
-    await ports.syncWindow(pending);
+    await ports.syncWindow(pending, {
+      connectionId: session.connectionId ?? '',
+      pairing: session.pairing,
+    });
     return autoReadWindowDeadline(pending, ports.now()) === null
       ? 'nothing-pending'
       : 'window-open';

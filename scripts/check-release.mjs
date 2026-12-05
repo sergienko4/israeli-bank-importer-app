@@ -1015,6 +1015,17 @@ function checkUpdatesUrl(workflows) {
 const EAS_ENTRY = String.raw`(?:"?\$\{?EAS_BIN\}?"?|eas(?:-cli)?)`;
 const SHELL_WORD = /(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/gu;
 const UNSAFE_SHELL = /[;&|`#]|[$<>]\(/u;
+const EAS_NAME = String.raw`(?:eas(?:-cli)?|"\$(?:EAS_BIN|\{EAS_BIN\})")`;
+// The shell drops a redirection before it reads the command, wherever it sits
+// and whether or not a space sets it apart: `eas>/dev/null update` publishes.
+const REDIRECTION = /\d*(?:&>>?|>[>|]|<<<?|<>|[<>]&?)\s*[^\s;|&()<>]*/gu;
+const WORD_END = '(?=[\\s;|&()<>`]|$)';
+// A value the shell passes on as one word: single-quoted, double-quoted, or a
+// literal with nothing to expand, split or glob.
+const ONE_WORD = /^(?:'[^']*'|"[^"\\`]*"|[\w./:%+,=@-]+)$/u;
+// An expansion that yields several words, or a name chosen at run time, even
+// inside double quotes.
+const MANY_WORDS = /\$(?:@|\{[^}]*[@!])/u;
 const PREVIEW_FLAGS = new Map([
   ['--branch', true],
   ['--message', true],
@@ -1047,9 +1058,24 @@ function shellWords(line) {
 }
 
 /**
+ * Whether the shell passes a flag value on as exactly one word that cannot be
+ * read as a flag. An unquoted expansion is split and globbed into words of its
+ * own, any of which could be a flag, so it fails closed.
+ *
+ * @param {string} value - The raw shell word, quotes kept.
+ * @returns {boolean} Whether it is one plain value.
+ */
+function singleValue(value) {
+  return (
+    ONE_WORD.test(value) && !MANY_WORDS.test(value) && !value.replace(/^["']/u, '').startsWith('-')
+  );
+}
+
+/**
  * Whether a publish line can reach only `preview/<branch>`. It must be one
- * plain `eas update` call whose every argument is a known flag, with exactly
- * one `--branch "preview/$BRANCH"`; anything else fails closed.
+ * plain `eas update` call through a quoted or literal command name, whose
+ * every argument is a known flag with a value the shell keeps as one word,
+ * and exactly one `--branch "preview/$BRANCH"`; anything else fails closed.
  *
  * @param {string} line - One logical command line.
  * @returns {boolean} Whether it publishes only under the preview namespace.
@@ -1065,17 +1091,52 @@ function previewPublishOnly(line) {
     if (!PREVIEW_FLAGS.has(flag) || flags.has(flag)) {
       return false;
     }
-    const value = PREVIEW_FLAGS.get(flag) ? (words[index + 1] ?? '-') : '';
-    if (value.replace(/^["']/u, '').startsWith('-')) {
+    const value = PREVIEW_FLAGS.get(flag) ? (words[index + 1] ?? '') : '';
+    if (PREVIEW_FLAGS.get(flag) && !singleValue(value)) {
       return false;
     }
     index += PREVIEW_FLAGS.get(flag) ? 1 : 0;
     flags.set(flag, value);
   }
   return (
-    new RegExp(`^${EAS_ENTRY}$`, 'u').test(words[0]) &&
-    flags.get('--branch') === '"preview/$BRANCH"'
+    new RegExp(`^${EAS_NAME}$`, 'u').test(words[0]) && flags.get('--branch') === '"preview/$BRANCH"'
   );
+}
+
+/**
+ * The run steps a workflow step executes, read through the local composite
+ * actions it calls, so a command an action runs is judged in the calling job.
+ * A local action this check cannot read as a composite, or an Expo sub-action,
+ * which runs EAS commands of its own, comes back as its reference so the
+ * caller fails closed.
+ *
+ * @param {any} step - A workflow or composite step.
+ * @param {Map<string, any>} actions - Every local action, by directory.
+ * @param {Set<string>} seen - Local actions already expanded.
+ * @returns {(any | string)[]} Each run step, or a reference it cannot read.
+ */
+function namespaceSteps(step, actions, seen = new Set()) {
+  const uses = typeof step?.uses === 'string' ? step.uses.trim() : '';
+  if (uses === '') {
+    return typeof step?.run === 'string' ? [step] : [];
+  }
+  if (!/^\.[/\\]/u.test(uses)) {
+    const parts = uses.split('@')[0].toLowerCase().split(/[/\\]/u);
+    const path = parts.filter((part) => part !== '' && part !== '.');
+    return path.length > 2 && `${path.slice(0, 2).join('/')}@` === EXPO_ACTION ? [uses] : [];
+  }
+  const path = uses.split(/[/\\]/u).filter((part) => part !== '' && part !== '.');
+  const name = path.length === 3 && path[0] === '.github' && path[1] === 'actions' ? path[2] : '';
+  const action = actions.get(name);
+  if (action?.runs?.using !== 'composite') {
+    return [uses];
+  }
+  if (seen.has(name)) {
+    return [];
+  }
+  seen.add(name);
+  const steps = Array.isArray(action.runs.steps) ? action.runs.steps : [];
+  return steps.flatMap((inner) => namespaceSteps(inner, actions, seen));
 }
 
 /**
@@ -1084,40 +1145,53 @@ function previewPublishOnly(line) {
  * after a release channel can neither publish to nor delete that channel's
  * update branch. Every other publish runs inside {@link PUBLISH_ENVIRONMENT}.
  * Each command line is judged on its own, so a comment satisfies nothing and
- * a second command cannot hide behind the first; a command name in quotes or
- * behind a backslash still counts. This guards reviewed workflows against
+ * a second command cannot hide behind the first; a command name in quotes, behind
+ * a backslash or beside a redirection still counts. A local composite action's
+ * commands are judged in the job that calls it, and a local action this check
+ * cannot read, or an Expo sub-action, fails closed. This guards reviewed workflows against
  * drift; it is not a shell sandbox, and a command assembled from variables or
  * `eval` is not recognized.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ * @param {Map<string, any>} actions - Every local action, by directory.
  */
-function checkReleaseNamespace(workflows) {
+function checkReleaseNamespace(workflows, actions) {
   const rule = 'release namespace';
-  const publishPattern = new RegExp(String.raw`(?<![\w.-])${EAS_ENTRY}\s+update(?=\s|$)`, 'u');
+  const publishPattern = new RegExp(String.raw`(?<![\w.-])${EAS_ENTRY}\s+update${WORD_END}`, 'u');
   const deletePattern = new RegExp(
-    String.raw`(?<![\w.-])${EAS_ENTRY}\s+branch:delete(?=\s|$)`,
+    String.raw`(?<![\w.-])${EAS_ENTRY}\s+branch:delete${WORD_END}`,
     'u',
   );
   const deleteLine = new RegExp(
-    String.raw`^${EAS_ENTRY} branch:delete "\$BRANCH"(?: --[\w-]+)*$`,
+    String.raw`^${EAS_NAME} branch:delete "\$BRANCH"(?: --[\w-]+)*$`,
     'u',
   );
-  const lines = [...workflows].flatMap(([name, entry]) =>
-    jobsOf(entry.doc).flatMap(([jobId, job]) =>
-      (job.steps ?? [])
-        .filter((step) => typeof step.run === 'string')
-        .flatMap((step) => {
+  const lines = [];
+  for (const [name, entry] of workflows) {
+    for (const [jobId, job] of jobsOf(entry.doc)) {
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      for (const step of steps.flatMap((top) => namespaceSteps(top, actions))) {
+        if (typeof step === 'string') {
+          check(
+            rule,
+            false,
+            `${name} job ${jobId} runs ${step}, whose commands the release namespace check cannot read`,
+          );
+        } else {
           const code = codeLines(step.run);
-          return code.map((line) => ({ name, jobId, job, step, code, line }));
-        }),
-    ),
-  );
+          lines.push(...code.map((line) => ({ name, jobId, job, step, code, line })));
+        }
+      }
+    }
+  }
   const gated = (job) =>
     (typeof job.environment === 'string' ? job.environment : job.environment?.name) ===
     PUBLISH_ENVIRONMENT;
 
-  const bare = (line) => line.replace(/["'\\]/gu, '');
-  const publishes = lines.filter(({ line }) => publishPattern.test(bare(line)));
+  // Quotes and backslashes only rejoin a command name, and a redirection only
+  // sits between its words, so neither hides the command from these patterns.
+  const command = (line) => line.replace(/["'\\]/gu, '').replace(REDIRECTION, ' ');
+  const publishes = lines.filter(({ line }) => publishPattern.test(command(line)));
   for (const { name, jobId, job, line } of publishes) {
     check(
       rule,
@@ -1138,15 +1212,15 @@ function checkReleaseNamespace(workflows) {
   const releases = publishes.filter(({ name }) => name === OTA_WORKFLOW);
   // Presence needs a line that runs `eas update`, so a comment that only
   // names it cannot stand in for the publish.
-  const runsUpdate = new RegExp(String.raw`^${EAS_ENTRY}\s+update(?=\s|$)`, 'u');
+  const runsUpdate = new RegExp(String.raw`^${EAS_ENTRY}\s+update${WORD_END}`, 'u');
   check(
     rule,
-    releases.some(({ line }) => runsUpdate.test(bare(line))) &&
+    releases.some(({ line }) => runsUpdate.test(command(line).trim())) &&
       releases.every(({ job }) => gated(job)),
     `every ${OTA_WORKFLOW} publish should run inside ${PUBLISH_ENVIRONMENT}`,
   );
 
-  const deletes = lines.filter(({ line }) => deletePattern.test(bare(line)));
+  const deletes = lines.filter(({ line }) => deletePattern.test(command(line)));
   for (const { name, jobId, step, code, line } of deletes) {
     check(
       rule,
@@ -3190,7 +3264,7 @@ export function collectReleaseFailures({
     checkEnvSanitizer(workflows);
     checkApkIdentity(workflows);
     checkUpdatesUrl(workflows);
-    checkReleaseNamespace(workflows);
+    checkReleaseNamespace(workflows, actions);
     checkPrivilegedJobs(workflows);
     if (external) {
       checkChannel(workflows);
@@ -4738,6 +4812,207 @@ const FIXTURES = [
     },
   },
   {
+    name: 'preview message left open to word splitting',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '--message "${MESSAGE:-$GITHUB_SHA}"',
+        '--message ${MESSAGE:-$GITHUB_SHA}',
+      );
+    },
+  },
+  {
+    name: 'preview message expanding to several words',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, PREVIEW_WORKFLOW, '"${MESSAGE:-$GITHUB_SHA}"', '"${ARGS[@]}"');
+    },
+  },
+  {
+    name: 'preview publish through an unquoted EAS_BIN',
+    rule: 'release namespace',
+    message: /every preview-update\.yml publish should target only preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        'eas update --branch',
+        '$EAS_BIN update --branch',
+      );
+    },
+  },
+  {
+    name: 'a channel publish behind an attached redirection',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: eas update>/dev/null --channel production --non-interactive\n',
+      );
+    },
+  },
+  {
+    name: 'a channel publish with a redirection before its subcommand',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: eas 2>/dev/null update --channel production --non-interactive\n',
+      );
+    },
+  },
+  {
+    name: 'a channel publish piped without a space',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: eas update|tee update.log\n',
+      );
+    },
+  },
+  {
+    name: 'cleanup deleting production behind an attached redirection',
+    rule: 'release namespace',
+    message:
+      /branch-cleanup\.yml job delete-update-branch deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        CLEANUP_WORKFLOW,
+        'eas branch:delete "$BRANCH"',
+        'eas branch:delete>/dev/null production',
+      );
+    },
+  },
+  {
+    name: 'cleanup through an unquoted EAS_BIN',
+    rule: 'release namespace',
+    message:
+      /branch-cleanup\.yml job delete-update-branch deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        CLEANUP_WORKFLOW,
+        'eas branch:delete "$BRANCH"',
+        '$EAS_BIN branch:delete "$BRANCH"',
+      );
+    },
+  },
+  {
+    name: 'a delete piped without a space',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - run: eas branch:delete|tee delete.log\n',
+      );
+    },
+  },
+  {
+    name: 'a local action publishes from an ungated job',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'eas update --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a local action deletes a release branch',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client deletes an update branch outside preview\/<branch>/u,
+    mutate(workflows, actions) {
+      actions.set('drop-branch', {
+        runs: {
+          using: 'composite',
+          steps: [{ run: 'eas branch:delete production --non-interactive', shell: 'bash' }],
+        },
+      });
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/drop-branch\n',
+      );
+    },
+  },
+  {
+    name: 'a local action that calls itself still has its publish judged',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ publishes an update outside preview\/<branch> and release-publishing/u,
+    mutate(workflows, actions) {
+      actions
+        .get('setup-node')
+        .runs.steps.push(
+          { uses: './.github/actions/setup-node' },
+          { run: 'eas update --channel production --non-interactive', shell: 'bash' },
+        );
+    },
+  },
+  {
+    name: 'a job runs a local action the namespace check cannot read',
+    rule: 'release namespace',
+    message:
+      /development-build\.yml job build-development-client runs \.\/scripts\/publish, whose commands the release namespace check cannot read/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        'development-build.yml',
+        '    runs-on: ubuntu-latest\n    steps:\n',
+        '    runs-on: ubuntu-latest\n    steps:\n      - uses: ./scripts/publish\n',
+      );
+    },
+  },
+  {
+    name: 'a local JavaScript action hides its commands',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ runs \.\/\.github\/actions\/setup-node, whose commands the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      Object.assign(actions.get('setup-node').runs, { using: 'node24', main: 'index.js' });
+    },
+  },
+  {
+    name: 'an Expo sub-action publishes the preview',
+    rule: 'release namespace',
+    message:
+      /preview-update\.yml job publish-preview runs expo\/expo-github-action\/preview@5273c2136bd09c2a341fe3340d3e767ce5a13015, whose commands the release namespace check cannot read/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        PREVIEW_WORKFLOW,
+        '        run: eas update:configure --platform android --non-interactive\n',
+        '        run: eas update:configure --platform android --non-interactive\n      - uses: expo/expo-github-action/preview@5273c2136bd09c2a341fe3340d3e767ce5a13015\n',
+      );
+    },
+  },
+  {
     name: 'a preview publish with a command in its message',
     rule: 'release namespace',
     message: /every preview-update\.yml publish should target only preview\/<branch>/u,
@@ -5234,7 +5509,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 149;
+const MIN_FIXTURES = 164;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

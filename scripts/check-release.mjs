@@ -47,6 +47,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -54,6 +55,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -316,20 +318,22 @@ function loadWorkflows() {
 /**
  * Parses every composite action.
  *
+ * @param {string} [root] - The repository root.
  * @returns {Map<string, any>} Each action by its directory under `.github/actions`.
  */
-function loadActions() {
+function loadActions(root = ROOT) {
   const actions = new Map();
-  const base = join(ROOT, ACTIONS);
+  const base = join(root, ACTIONS);
   if (!existsSync(base)) {
     return actions;
   }
   for (const name of readdirSync(base).sort()) {
-    for (const file of ['action.yml', 'action.yaml']) {
-      const path = join(base, name, file);
-      if (existsSync(path)) {
-        actions.set(name, parse(readFileSync(path, 'utf8')));
-      }
+    // The runner reads action.yml whenever it exists and ignores action.yaml.
+    const path = ['action.yml', 'action.yaml']
+      .map((file) => join(base, name, file))
+      .find((candidate) => existsSync(candidate));
+    if (path !== undefined) {
+      actions.set(name, parse(readFileSync(path, 'utf8')));
     }
   }
   return actions;
@@ -5555,6 +5559,8 @@ export function runFixtures() {
     console.log(`  - ${fixture.name} [${fixture.rule}]`);
   }
 
+  checkManifestPrecedence();
+
   const real = fileURLToPath(import.meta.url);
   const dir = mkdtempSync(join(tmpdir(), 'check-release-symlink-'));
   try {
@@ -5579,8 +5585,30 @@ export function runFixtures() {
   }
 
   console.log(
-    `check-release fixtures: ${FIXTURES.length} rule case(s) and the symlink guard passed.`,
+    `check-release fixtures: ${FIXTURES.length} rule case(s), the manifest order and the symlink guard passed.`,
   );
+}
+
+/**
+ * Asserts that an action with both manifests loads the one the runner runs.
+ * The runner reads `action.yml` whenever it exists, so a check that judged
+ * `action.yaml` instead could pass a cache-safe copy while jobs run the other.
+ *
+ * @returns {void}
+ */
+function checkManifestPrecedence() {
+  const root = mkdtempSync(join(tmpdir(), 'check-release-manifest-'));
+  try {
+    const dir = join(root, ACTIONS, 'both');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'action.yml'), 'runs:\n  using: composite\n  steps: []\n');
+    writeFileSync(join(dir, 'action.yaml'), 'runs:\n  using: node24\n  main: index.js\n');
+    if (loadActions(root).get('both')?.runs?.using !== 'composite') {
+      throw new Error('an action with both manifests must load action.yml, as the runner does');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 /**

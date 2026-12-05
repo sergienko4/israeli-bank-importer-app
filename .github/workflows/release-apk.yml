@@ -87,6 +87,8 @@ jobs:
           persist-credentials: false
       - if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/setup-node
+        with:
+          cache: 'false'
       - if: steps.guard.outputs.run == 'true'
         uses: expo/expo-github-action@5273c2136bd09c2a341fe3340d3e767ce5a13015 # 9.0.2
         with:

@@ -112,6 +112,9 @@ const SMS_WORKFLOW = 'release-apk-sms.yml';
 /** The shared action that protects older apps from the SMS APK. */
 const APK_ORDER_ACTION = 'guard-apk-order';
 
+/** The shared action that installs Node and the locked dependencies. */
+const NODE_ACTION = 'setup-node';
+
 /** The transactional helper that withdraws SMS before standard replacement. */
 const STANDARD_REPLACEMENT = 'scripts/standard-apk-replacement.mjs';
 
@@ -1903,8 +1906,8 @@ function checkIsolation(workflows) {
   const inputs = Object.keys(callable.inputs ?? {});
   check(
     rule,
-    inputs.every((name) => name === 'ref'),
-    `${PR_CHECK} should accept only a ref input through workflow_call, found ${JSON.stringify(inputs)}`,
+    inputs.every((name) => name === 'ref' || name === 'cache'),
+    `${PR_CHECK} should accept only ref and cache inputs through workflow_call, found ${JSON.stringify(inputs)}`,
   );
   const callers = [...workflows.entries()]
     .filter(([, { doc }]) =>
@@ -3468,6 +3471,127 @@ export function isMainModule(argv1, moduleUrl) {
   }
 }
 
+/** The shared Node setup's `cache` mapping; 'npm' must stay the truthy middle operand. */
+const NODE_CACHE_SWITCH = "${{ inputs.cache != 'false' && 'npm' || '' }}";
+
+/** The shared Node setup's `package-manager-cache` mapping. */
+const NODE_PACKAGE_MANAGER_SWITCH = "${{ inputs.cache != 'false' }}";
+
+/**
+ * Whether a job holds something a poisoned dependency cache could abuse: a
+ * secret other than the run token, a write permission (or the repository
+ * default, when nothing narrows it), or an Environment.
+ *
+ * @param {any} job - The parsed job.
+ * @param {any} doc - The parsed workflow, for inherited env and permissions.
+ * @returns {boolean} Whether the job is privileged.
+ */
+function holdsPrivilege(job, doc) {
+  const permissions = job?.permissions ?? doc?.permissions;
+  const writes =
+    permissions === undefined ||
+    permissions === 'write-all' ||
+    (typeof permissions === 'object' &&
+      permissions !== null &&
+      Object.values(permissions).includes('write'));
+  const secrets = [...secretReadsIn(job), ...secretReadsIn({ env: doc?.env })].filter(
+    (name) => name !== 'GITHUB_TOKEN',
+  );
+  return writes || job?.environment !== undefined || secrets.length > 0;
+}
+
+/**
+ * Whether a step restores or saves a dependency cache. The shared Node setup
+ * is judged by the input it is given, since its own mapping is pinned
+ * separately; any other local action is judged by its steps.
+ *
+ * @param {any} step - The parsed step.
+ * @param {Map<string, any>} actions - Every local composite action.
+ * @param {Set<string>} [seen] - Local actions already expanded.
+ * @returns {boolean} Whether the step caches.
+ */
+function cachesDependencies(step, actions, seen = new Set()) {
+  const uses = String(step?.uses ?? '');
+  const off = (value) =>
+    value === undefined || value === '' || value === false || value === 'false';
+  if (uses === `./${ACTIONS}/${NODE_ACTION}`) {
+    return step.with?.cache !== false && step.with?.cache !== 'false';
+  }
+  if (uses.startsWith(`./${ACTIONS}/`)) {
+    const name = uses.slice(`./${ACTIONS}/`.length);
+    if (seen.has(name)) {
+      return false;
+    }
+    seen.add(name);
+    const steps = actions.get(name)?.runs?.steps ?? [];
+    return steps.some((inner) => cachesDependencies(inner, actions, seen));
+  }
+  if (/^actions\/cache(?:\/|@)/u.test(uses)) {
+    return true;
+  }
+  if (uses.startsWith('actions/setup-node@')) {
+    const managerCache = step.with?.['package-manager-cache'];
+    return !off(step.with?.cache) || (managerCache !== false && managerCache !== 'false');
+  }
+  return /^actions\/setup-[\w-]+@/u.test(uses) && !off(step.with?.cache);
+}
+
+/**
+ * Asserts that no privileged job restores the npm cache and no refresh job
+ * saves one. The cache is scoped by ref, so every run on main shares it; the
+ * refresh installs versions nobody has reviewed yet, on main, and npm does not
+ * re-verify everything it reads back. The shared Node setup must honor the
+ * input that turns its cache off, and the native check must forward it.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ * @param {Map<string, any>} actions - Every local composite action.
+ */
+function checkPrivilegedCache(workflows, actions) {
+  const rule = 'privileged cache';
+  const nodeUses = `./${ACTIONS}/${NODE_ACTION}`;
+  const jobSteps = (job) => (Array.isArray(job?.steps) ? job.steps : []);
+  for (const [name, { doc }] of workflows) {
+    for (const [jobId, job] of jobsOf(doc)) {
+      if (name !== REFRESH_WORKFLOW && !holdsPrivilege(job, doc)) {
+        continue;
+      }
+      if (job.uses === `./${WORKFLOWS}/${PR_CHECK}`) {
+        check(
+          rule,
+          job.with?.cache === false,
+          `${name} job ${jobId} must pass cache: false to ${PR_CHECK}`,
+        );
+      }
+      check(
+        rule,
+        !jobSteps(job).some((step) => cachesDependencies(step, actions)),
+        `${name} job ${jobId} must not restore or save a dependency cache`,
+      );
+    }
+  }
+  for (const [jobId, job] of jobsOf(workflows.get(PR_CHECK)?.doc)) {
+    check(
+      rule,
+      jobSteps(job)
+        .filter((step) => step.uses === nodeUses)
+        .every((step) => step.with?.cache === '${{ inputs.cache }}'),
+      `${PR_CHECK} job ${jobId} must forward its cache input to ${NODE_ACTION}`,
+    );
+  }
+  const action = actions.get(NODE_ACTION);
+  const steps = action?.runs?.steps ?? [];
+  const mapped = (step) =>
+    String(step.uses ?? '').startsWith('actions/setup-node@') &&
+    step.with?.cache === NODE_CACHE_SWITCH &&
+    step.with?.['package-manager-cache'] === NODE_PACKAGE_MANAGER_SWITCH;
+  check(
+    rule,
+    action?.inputs?.cache !== undefined &&
+      steps.every((step) => mapped(step) || !cachesDependencies(step, actions)),
+    `${NODE_ACTION} action must map its cache input onto setup-node's cache and package-manager-cache`,
+  );
+}
+
 /**
  * Runs every release rule against the real tree or an injected fixture.
  *
@@ -3516,6 +3640,7 @@ export function collectReleaseFailures({
     checkSignatureProfile(workflows);
     checkSecretBoundary(workflows);
     checkSecretDelivery(workflows);
+    checkPrivilegedCache(workflows, actions);
     return failures.slice();
   } finally {
     currentSources = savedSources;
@@ -3612,6 +3737,68 @@ function moveJobStep(workflows, workflow, fromJob, toJob, matcher) {
   const text = stringify(doc);
   workflows.set(workflow, { text, doc: parse(text) });
 }
+
+/**
+ * Edits a cloned workflow document and re-serializes it.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @param {string} workflow - The workflow file name.
+ * @param {(doc: any) => void} edit - Mutates the cloned document.
+ * @returns {void}
+ */
+function editWorkflow(workflows, workflow, edit) {
+  const entry = workflows.get(workflow);
+  if (entry === undefined) {
+    throw new Error(`fixture is missing ${workflow}`);
+  }
+  const doc = structuredClone(entry.doc);
+  edit(doc);
+  const text = stringify(doc);
+  workflows.set(workflow, { text, doc: parse(text) });
+}
+
+/**
+ * Adds a job that runs the shared Node setup with its cache left on.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @param {Record<string, unknown>} privilege - The job keys that grant privilege.
+ * @param {Record<string, string>} [workflowEnv] - Env to add at workflow level.
+ * @returns {void}
+ */
+function addCachedJob(workflows, privilege, workflowEnv = {}) {
+  editWorkflow(workflows, 'ci.yml', (doc) => {
+    doc.env = { ...(doc.env ?? {}), ...workflowEnv };
+    doc.jobs.decoy = {
+      'runs-on': 'ubuntu-latest',
+      permissions: { contents: 'read' },
+      ...privilege,
+      steps: [{ uses: './.github/actions/setup-node' }],
+    };
+  });
+}
+
+/**
+ * The parsed `actions/setup-node` step of the shared Node setup action.
+ *
+ * @param {Map<string, any>} actions - The fixture action map.
+ * @returns {any} The step, for a fixture to mutate in place.
+ */
+function nodeSetupStep(actions) {
+  const step = (actions.get(NODE_ACTION)?.runs?.steps ?? []).find((candidate) =>
+    String(candidate.uses ?? '').startsWith('actions/setup-node@'),
+  );
+  if (step === undefined) {
+    throw new Error(`fixture is missing the ${NODE_ACTION} setup step`);
+  }
+  return step;
+}
+
+/** The shared Node setup step with its npm cache turned off. */
+const CACHE_OFF =
+  "        uses: ./.github/actions/setup-node\n        with:\n          cache: 'false'\n";
+
+/** The same step with the cache left at its default. */
+const CACHE_ON = '        uses: ./.github/actions/setup-node\n';
 
 /**
  * Declarative fixture table. Each case mutates a cloned tree and must add a
@@ -6410,10 +6597,192 @@ const FIXTURES = [
       );
     },
   },
+  {
+    name: 'release job restores the npm cache',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, OTA_WORKFLOW, CACHE_OFF, CACHE_ON);
+    },
+  },
+  {
+    name: 'sonar job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job sonar must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, 'ci.yml', CACHE_OFF, CACHE_ON);
+    },
+  },
+  {
+    name: 'Environment job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, { environment: 'staging' });
+    },
+  },
+  {
+    name: 'write job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, { permissions: { contents: 'read', 'pull-requests': 'write' } });
+    },
+  },
+  {
+    name: 'write-all job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, { permissions: 'write-all' });
+    },
+  },
+  {
+    name: 'job with the default token restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, {});
+      editWorkflow(workflows, 'ci.yml', (doc) => {
+        delete doc.permissions;
+        delete doc.jobs.decoy.permissions;
+      });
+    },
+  },
+  {
+    name: 'secret job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, { env: { NPM_TOKEN: "${{ secrets['NPM_TOKEN'] }}" } });
+    },
+  },
+  {
+    name: 'workflow secret reaches a cached job',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, {}, { NPM_TOKEN: '${{ secrets.NPM_TOKEN }}' });
+    },
+  },
+  {
+    name: 'privileged job restores a cache directly',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        doc.jobs['publish-ota'].steps.push({
+          uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+          with: { path: '~/.npm', key: 'npm' },
+        });
+      });
+    },
+  },
+  {
+    name: 'privileged job caches through another local action',
+    rule: 'privileged cache',
+    message: /release-apk-sms\.yml job build-apk-sms must not restore or save a dependency cache/u,
+    mutate(workflows, actions) {
+      actions.get('setup-android-build').runs.steps.push({
+        uses: 'actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9',
+        with: { distribution: 'temurin', 'java-version': '17', cache: 'gradle' },
+      });
+    },
+  },
+  {
+    name: 'refresh setup restores the npm cache',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.refresh.steps.find((candidate) =>
+          String(candidate.uses ?? '').startsWith('actions/setup-node@'),
+        );
+        step.with.cache = 'npm';
+      });
+    },
+  },
+  {
+    name: 'refresh setup keeps the package-manager cache',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          package-manager-cache: false\n',
+        '',
+      );
+    },
+  },
+  {
+    name: 'refresh calls the native check with the cache on',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job native must pass cache: false/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, REFRESH_WORKFLOW, '      cache: false\n', '');
+    },
+  },
+  {
+    name: 'native check ignores its cache input',
+    rule: 'privileged cache',
+    message: /sms-apk-check\.yml job build-apk-sms must forward its cache input/u,
+    mutate(workflows) {
+      editWorkflow(workflows, PR_CHECK, (doc) => {
+        const step = doc.jobs['build-apk-sms'].steps.find(
+          (candidate) => candidate.uses === `./${ACTIONS}/${NODE_ACTION}`,
+        );
+        delete step.with;
+      });
+    },
+  },
+  {
+    name: 'node setup inverts the cache switch',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      nodeSetupStep(actions).with.cache = "${{ inputs.cache == 'false' && '' || 'npm' }}";
+    },
+  },
+  {
+    name: 'node setup keeps the package-manager cache',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      delete nodeSetupStep(actions).with['package-manager-cache'];
+    },
+  },
+  {
+    name: 'node setup adds a cache step',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      actions.get(NODE_ACTION).runs.steps.push({
+        uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+        with: { path: '~/.npm', key: 'npm' },
+      });
+    },
+  },
+  {
+    name: 'node setup swaps in a cache action',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      nodeSetupStep(actions).uses = 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830';
+    },
+  },
+  {
+    name: 'node setup drops its cache input',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      delete actions.get(NODE_ACTION).inputs.cache;
+    },
+  },
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 217;
+const MIN_FIXTURES = 236;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked
@@ -6540,7 +6909,8 @@ function main() {
       'Release workflows agree with the app: asset names, update channels, the\n' +
         'preview namespace, tag provenance, gh tokens, pull-request isolation,\n' +
         'orchestration, asset safety, paginated update lookup, local build hygiene,\n' +
-        'APK signature profiles, release-secret boundaries and secret delivery all hold.',
+        'APK signature profiles, release-secret boundaries, secret delivery and the\n' +
+        'privileged npm cache all hold.',
     );
   }
 }

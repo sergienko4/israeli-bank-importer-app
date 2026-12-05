@@ -355,9 +355,14 @@ export async function getStatus(session: Session): Promise<RunEntry[]> {
  * Registers this device's Expo push token via `POST /api/devices`.
  * @param session - The active session.
  * @param token - The Expo push token.
+ * @param beforeSend - Gate that runs after the write queue and before every attempt.
  * @returns Success or a failure carrying the importer's error.
  */
-export function registerDevice(session: Session, token: string): Promise<SaveResult> {
+export function registerDevice(
+  session: Session,
+  token: string,
+  beforeSend?: BeforeSend,
+): Promise<SaveResult> {
   return serializeWrite(deviceWrites, async () => {
     const res = await authedRequest(session, '/api/devices', {
       init: {
@@ -365,25 +370,7 @@ export function registerDevice(session: Session, token: string): Promise<SaveRes
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ token }),
       },
-    });
-    return res.ok ? { ok: true } : toFailure(res);
-  });
-}
-
-/**
- * Unregisters this device's Expo push token via `DELETE /api/devices`.
- * @param session - The active session.
- * @param token - The Expo push token.
- * @returns Success or a failure carrying the importer's error.
- */
-export function unregisterDevice(session: Session, token: string): Promise<SaveResult> {
-  return serializeWrite(deviceWrites, async () => {
-    const res = await authedRequest(session, '/api/devices', {
-      init: {
-        method: 'DELETE',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token }),
-      },
+      beforeSend,
     });
     return res.ok ? { ok: true } : toFailure(res);
   });

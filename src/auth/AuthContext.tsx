@@ -18,6 +18,8 @@ import {
   useState,
 } from 'react';
 
+import { SubmissionCancelledError } from '../api/authedTypes';
+import { unregisterDeviceUnattended } from '../api/deviceRegistration';
 import {
   normalizeBaseUrl,
   registerDevice,
@@ -71,23 +73,153 @@ export interface AuthState {
 
 const AuthContext = createContext<AuthState | undefined>(undefined);
 
+/** Starts one push request, or refuses it once its queue step has closed. */
+type PushSend = <T>(start: () => Promise<T>) => Promise<T>;
+
+/** What a queued push step may do while it holds the queue. */
+interface PushStep {
+  /** Whether the step still holds the queue. */
+  readonly owns: () => boolean;
+  /** Starts a request while the step holds the queue, and tracks it. */
+  readonly send: PushSend;
+}
+
 /**
  * Best-effort push registration: mints an Expo push token and registers it with
  * the importer. Never blocks or fails connecting — push is optional.
  * @param session - The connection to register this device with.
+ * @param step - Checked once the token resolves, so a dropped pairing does not
+ *   reach the session guard, and again when the request starts, after the write
+ *   lane, the guard and any 401 re-authentication.
  */
-async function registerForPush(session: Session): Promise<void> {
+async function registerForPush(session: Session, step: PushStep): Promise<void> {
   try {
     const pushToken = await getPushToken();
-    if (pushToken) {
-      await registerDevice(session, pushToken);
+    if (pushToken && step.owns()) {
+      await registerDevice(session, pushToken, step.send);
     }
   } catch {
-    // Silent on purpose, and safe to be: push only makes an OTP prompt arrive
-    // sooner. The watcher polls regardless, so a failure here costs latency
-    // rather than the prompt itself, and reporting it during sign-in would
-    // describe a problem the user cannot act on.
+    // Push is best-effort; a missing permission or importer error is fine.
   }
+}
+
+/** How long one queued push step may wait before it starts its request. */
+const PUSH_STEP_TIMEOUT_MS = 60_000;
+
+/** Queues one push step behind every earlier one. */
+type PushEnqueue = (work: (step: PushStep) => Promise<void>) => void;
+
+/**
+ * A FIFO of push releases and registrations.
+ *
+ * @returns A function that runs one step after every earlier one.
+ */
+function usePushQueue(): PushEnqueue {
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  return useCallback((work) => {
+    const run = (): Promise<void> => runPushStep(work);
+    chain.current = chain.current.then(run, run);
+  }, []);
+}
+
+/**
+ * Runs one push step. The wait for a token, a write lane or a renewal is
+ * bounded, and a step past the bound can no longer start a request. A request
+ * already started is waited out: the importer keys devices by token alone, so
+ * the next step must not race a delete or register still in flight.
+ *
+ * @param work - The step to run.
+ */
+async function runPushStep(work: (step: PushStep) => Promise<void>): Promise<void> {
+  let open = true;
+  const started: Promise<unknown>[] = [];
+  const send: PushSend = (start) => {
+    if (!open) return Promise.reject(new SubmissionCancelledError());
+    const request = start();
+    started.push(request);
+    return request;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    work({ owns: () => open, send }).catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PUSH_STEP_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  open = false;
+  await Promise.allSettled(started);
+}
+
+/**
+ * Tells the importer to stop pushing to this device, best effort.
+ *
+ * The old bearer is captured before local state is removed, so the call can
+ * still authorize after the pairing is dropped. A failure is ignored: local
+ * removal is authoritative, and the next successful connect registers again.
+ *
+ * @param session - The pairing whose token is being released.
+ * @param step - The queue step the release runs in.
+ */
+async function releasePushToken(session: Session, step: PushStep): Promise<void> {
+  try {
+    const token = await getPushToken({ requestPermission: false });
+    if (token) await step.send(() => unregisterDeviceUnattended(session, token));
+  } catch {
+    // The local disconnect or sign-in must not be held up by this.
+  }
+}
+
+/**
+ * Queues the push hand-over for a sign-in: the replaced pairing's release, then
+ * the new pairing's registration. A reachable re-pair is Disconnect (which
+ * queued its own release) followed by Connect, so `old` is set only when a
+ * connect replaced a pairing that was still published. The registration starts
+ * its request only while the new pairing is still the current one.
+ *
+ * @param enqueue - The push queue.
+ * @param old - The pairing the sign-in replaced, read after it was adopted.
+ * @param next - The pairing the sign-in adopted.
+ */
+function queuePushHandover(enqueue: PushEnqueue, old: Connection | null, next: Connection): void {
+  const pairingNow = currentPairing();
+  if (old) enqueue((step) => releasePushToken(toSession(old), step));
+  enqueue(async (step) => {
+    const owns = (): boolean => step.owns() && currentPairing() === pairingNow;
+    if (!owns()) return;
+    await registerForPush(toSession(next), {
+      owns,
+      send: (start) => (owns() ? step.send(start) : Promise.reject(new SubmissionCancelledError())),
+    });
+  });
+}
+
+/** The published connection, and a ref that always holds the latest one. */
+interface OwnedConnectionState {
+  readonly connection: OwnedConnection | null;
+  /** Publishes a connection to both the tree and the ref. */
+  readonly publish: (next: OwnedConnection | null) => void;
+  /** Reads the latest published connection, not the one a callback closed over. */
+  readonly latest: () => OwnedConnection | null;
+}
+
+/**
+ * Holds the connection in state and mirrors it in a ref. An action that awaits
+ * storage or a browser sign-in reads the ref afterwards, so it releases the
+ * pairing as it is then, with the bearer a renewal may have rotated meanwhile,
+ * and a pairing another action already released is not released twice.
+ *
+ * @returns The connection, its publisher and its latest-value reader.
+ */
+function useOwnedConnection(): OwnedConnectionState {
+  const [connection, setConnection] = useState<OwnedConnection | null>(null);
+  const ref = useRef<OwnedConnection | null>(null);
+  const publish = useCallback((next: OwnedConnection | null) => {
+    ref.current = next;
+    setConnection(next);
+  }, []);
+  const latest = useCallback(() => ref.current, []);
+  return { connection, publish, latest };
 }
 
 /**
@@ -111,49 +243,60 @@ async function cleanUpLegacySecrets(): Promise<void> {
  */
 export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): ReactElement {
   const [status, setStatus] = useState<ConnectionStatus>('loading');
-  const [connection, setConnection] = useState<OwnedConnection | null>(null);
+  const { connection, publish, latest } = useOwnedConnection();
   const [sessionExpired, setSessionExpired] = useState(false);
   const [endedReason, setEndedReason] = useState<string | null>(null);
   const inFlight = useRef<Promise<Session | null> | null>(null);
+  const enqueuePush = usePushQueue();
 
   useEffect(() => {
     cleanUpLegacySecrets()
       .then(restoreConnection)
       .then((saved) => {
-        setConnection(saved ? { ...saved, pairing: currentPairing() } : null);
+        publish(saved ? { ...saved, pairing: currentPairing() } : null);
         setStatus(saved ? 'connected' : 'disconnected');
       })
       .catch(() => {
         setStatus('disconnected');
       });
-  }, []);
+  }, [publish]);
 
-  const forget = useCallback(async (reason?: string, pairing?: number) => {
-    // An ended renewal passes the pairing it judged, so a sign-in that landed
-    // after it is not removed; Disconnect passes none and always removes. The
-    // drop also forgets the messages held for the pairing it removes.
-    if (!(await dropConnection(pairing))) return;
-    setConnection(null);
-    setSessionExpired(false);
-    setEndedReason(reason ?? null);
-    setStatus('disconnected');
-  }, []);
+  const forget = useCallback(
+    async (reason?: string, pairing?: number) => {
+      // An ended renewal passes the pairing it judged, so a sign-in that landed
+      // after it is not removed; Disconnect passes none and always removes. The
+      // drop also forgets the messages held for the pairing it removes.
+      if (!(await dropConnection(pairing))) return;
+      const old = latest();
+      publish(null);
+      if (old) enqueuePush((step) => releasePushToken(toSession(old), step));
+      setSessionExpired(false);
+      setEndedReason(reason ?? null);
+      setStatus('disconnected');
+    },
+    [latest, publish, enqueuePush],
+  );
 
-  const connect = useCallback(async (baseUrl: string) => {
-    const tokens = await signIn(baseUrl);
-    const next: Connection = ensureConnectionId({
-      baseUrl: normalizeBaseUrl(baseUrl),
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      expiresAt: tokens.expiresAt,
-    });
-    await adoptConnection(next);
-    setConnection({ ...next, pairing: currentPairing() });
-    setSessionExpired(false);
-    setEndedReason(null);
-    setStatus('connected');
-    void registerForPush(toSession(next));
-  }, []);
+  const connect = useCallback(
+    async (baseUrl: string) => {
+      // A cancelled or failed sign-in must leave the old registration alone.
+      const tokens = await signIn(baseUrl);
+      const next: Connection = ensureConnectionId({
+        baseUrl: normalizeBaseUrl(baseUrl),
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        expiresAt: tokens.expiresAt,
+      });
+      await adoptConnection(next);
+      const old = latest();
+      publish({ ...next, pairing: currentPairing() });
+      setSessionExpired(false);
+      setEndedReason(null);
+      setStatus('connected');
+      queuePushHandover(enqueuePush, old, next);
+    },
+    [latest, publish, enqueuePush],
+  );
 
   const renew = useCallback(async (): Promise<Session | null> => {
     if (!connection) {
@@ -161,12 +304,11 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
     }
     const outcome = await refreshConnection();
     if (outcome.status === 'refreshed') {
-      // A sign-in can land while the biometric prompt is up. Its pairing is
-      // the only one a renewed connection may publish.
+      // A sign-in can land while the prompt is up; publish only its pairing.
       if (outcome.pairing !== currentPairing()) {
         return null;
       }
-      setConnection({ ...outcome.connection, pairing: outcome.pairing });
+      publish({ ...outcome.connection, pairing: outcome.pairing });
       setSessionExpired(false);
       return toSession(outcome.connection);
     }
@@ -176,7 +318,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
     }
     setSessionExpired(true);
     return null;
-  }, [connection, forget]);
+  }, [connection, publish, forget]);
 
   const reauthenticate = useCallback((): Promise<Session | null> => {
     inFlight.current ??= renew().finally(() => {
@@ -204,9 +346,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
 
   // Wrapped so a caller cannot pass a reason: the user tapping Disconnect knows
   // why they are back at the sign-in screen.
-  const disconnect = useCallback(async () => {
-    await forget();
-  }, [forget]);
+  const disconnect = useCallback(() => forget(), [forget]);
 
   const value = useMemo<AuthState>(
     () => ({

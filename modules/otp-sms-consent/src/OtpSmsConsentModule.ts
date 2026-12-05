@@ -58,8 +58,8 @@ declare class OtpSmsConsentNativeModule extends NativeModule<{
    * The receiver consults this before holding anything, so a refusal costs no
    * JavaScript at all. The connection id is written beside the flag and copied
    * onto every message the receiver holds; passing false also empties the stash
-   * and forgets the pairing. Synchronous because it must be durable before the
-   * next message can arrive.
+   * and forgets the pairing, and with no id nothing is held at all. Synchronous
+   * because it must be durable before the next message can arrive.
    */
   setStashEnabled(enabled: boolean, connectionId?: string): void;
 }

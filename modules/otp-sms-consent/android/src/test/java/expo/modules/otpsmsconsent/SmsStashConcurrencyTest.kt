@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -21,6 +22,7 @@ private const val BANK = "LEUMI"
 private const val OLD_CODE = "Your Leumi verification code is 482913"
 private const val NEW_CODE = "Your Leumi verification code is 615027"
 private const val REQUEST_ID = "req-7f3a9c"
+private const val PAIRING_ID = "pair-1"
 
 /**
  * In-memory preferences that can freeze the next writer of the held entries.
@@ -61,7 +63,8 @@ private class FreezablePrefs : SharedPreferences {
 
   override fun getInt(key: String, defValue: Int): Int = unused()
 
-  override fun getLong(key: String, defValue: Long): Long = unused()
+  override fun getLong(key: String, defValue: Long): Long =
+    synchronized(values) { values[key] as Long? } ?: defValue
 
   override fun getFloat(key: String, defValue: Float): Float = unused()
 
@@ -116,7 +119,10 @@ private class FreezablePrefs : SharedPreferences {
 
     override fun putInt(key: String, value: Int): SharedPreferences.Editor = unused()
 
-    override fun putLong(key: String, value: Long): SharedPreferences.Editor = unused()
+    override fun putLong(key: String, value: Long): SharedPreferences.Editor {
+      puts[key] = value
+      return this
+    }
 
     override fun putFloat(key: String, value: Float): SharedPreferences.Editor = unused()
 
@@ -125,11 +131,6 @@ private class FreezablePrefs : SharedPreferences {
 }
 
 private fun unused(): Nothing = throw UnsupportedOperationException("not used by SmsStash")
-
-private fun contextOver(prefs: SharedPreferences): Context =
-  object : ContextWrapper(null) {
-    override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = prefs
-  }
 
 /** Runs a block on its own thread and keeps whatever it threw, so the test can rethrow it. */
 private class Worker(name: String, block: () -> Unit) {
@@ -182,22 +183,31 @@ private fun raceInsideTheWrite(prefs: FreezablePrefs, frozen: () -> Unit, compet
 }
 
 class SmsStashConcurrencyTest {
-  private val prefs = FreezablePrefs()
-  private val context = contextOver(prefs)
+  private val stashPrefs = FreezablePrefs()
+  private val windowPrefs = FreezablePrefs()
+  private val context =
+    object : ContextWrapper(null) {
+      override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+        if (name.endsWith(".autoread")) windowPrefs else stashPrefs
+    }
   private val now = System.currentTimeMillis()
 
-  private fun holdOld() = SmsStash.put(context, BANK, now - 2 * MINUTE_MILLIS, OLD_CODE)
+  /** Holds a message the way the receiver does. */
+  private fun hold(receivedAt: Long, body: String) =
+    SmsStash.hold(context) { Arrival(BANK, receivedAt, body) }
 
-  private fun holdNew() = SmsStash.put(context, BANK, now - MINUTE_MILLIS, NEW_CODE)
+  private fun holdOld() = hold(now - 2 * MINUTE_MILLIS, OLD_CODE)
+
+  private fun holdNew() = hold(now - MINUTE_MILLIS, NEW_CODE)
 
   private fun heldBodies() = SmsStash.all(context).map { it.body }
 
   @Test
   fun `a message arriving during a clear does not bring back what was cleared`() {
-    SmsStash.setEnabled(context, true)
+    SmsStash.setEnabled(context, true, PAIRING_ID)
     holdOld()
 
-    raceInsideTheWrite(prefs, frozen = ::holdNew, competing = { SmsStash.clear(context) })
+    raceInsideTheWrite(stashPrefs, frozen = ::holdNew, competing = { SmsStash.clear(context) })
 
     assertFalse("the cleared code came back", heldBodies().contains(OLD_CODE))
   }
@@ -207,22 +217,22 @@ class SmsStashConcurrencyTest {
     // A pairing is given its first id only once the stash is confirmed empty,
     // and a stored id skips the clear on every later start. A clear that never
     // reached the disk would bring the cleared messages back after a restart.
-    SmsStash.setEnabled(context, true)
+    SmsStash.setEnabled(context, true, PAIRING_ID)
     holdOld()
-    prefs.refuseCommits = true
+    stashPrefs.refuseCommits = true
 
     assertThrows(IllegalStateException::class.java) { SmsStash.clear(context) }
   }
 
   @Test
   fun `a message arriving while holding is switched off leaves nothing held`() {
-    SmsStash.setEnabled(context, true)
+    SmsStash.setEnabled(context, true, PAIRING_ID)
     holdOld()
 
     raceInsideTheWrite(
-      prefs,
+      stashPrefs,
       frozen = ::holdNew,
-      competing = { SmsStash.setEnabled(context, false) },
+      competing = { SmsStash.setEnabled(context, false, "") },
     )
 
     assertFalse(SmsStash.isEnabled(context))
@@ -231,12 +241,12 @@ class SmsStashConcurrencyTest {
 
   @Test
   fun `a message arriving while a code is consumed does not bring the code back`() {
-    SmsStash.setEnabled(context, true)
+    SmsStash.setEnabled(context, true, PAIRING_ID)
     holdOld()
     val oldId = SmsStash.all(context).single().id
 
     raceInsideTheWrite(
-      prefs,
+      stashPrefs,
       frozen = ::holdNew,
       competing = { SmsStash.consume(context, oldId) },
     )
@@ -246,12 +256,12 @@ class SmsStashConcurrencyTest {
 
   @Test
   fun `a message arriving while an attempt is recorded keeps the record`() {
-    SmsStash.setEnabled(context, true)
+    SmsStash.setEnabled(context, true, PAIRING_ID)
     holdOld()
     val oldId = SmsStash.all(context).single().id
 
     raceInsideTheWrite(
-      prefs,
+      stashPrefs,
       frozen = ::holdNew,
       competing = { SmsStash.markAttempt(context, oldId, REQUEST_ID) },
     )
@@ -262,22 +272,26 @@ class SmsStashConcurrencyTest {
 
   @Test
   fun `a message arriving while expired ones are pruned is still held`() {
-    SmsStash.setEnabled(context, true)
-    SmsStash.put(context, BANK, now - 11 * MINUTE_MILLIS, OLD_CODE)
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    val expiredAt = now - 11 * MINUTE_MILLIS
+    val expired =
+      "[{\"id\":\"expired\",\"body\":\"$OLD_CODE\",\"sender\":\"$BANK\"," +
+        "\"receivedAt\":$expiredAt,\"attempted\":[],\"connectionId\":\"$PAIRING_ID\"}]"
+    stashPrefs.edit().putString(ENTRIES_KEY, expired).apply()
 
-    raceInsideTheWrite(prefs, frozen = { SmsStash.all(context) }, competing = ::holdNew)
+    raceInsideTheWrite(stashPrefs, frozen = { SmsStash.all(context) }, competing = ::holdNew)
 
     assertEquals(listOf(NEW_CODE), heldBodies())
   }
 
   @Test
   fun `a message arriving while another code is consumed is still held`() {
-    SmsStash.setEnabled(context, true)
+    SmsStash.setEnabled(context, true, PAIRING_ID)
     holdOld()
     val oldId = SmsStash.all(context).single().id
 
     raceInsideTheWrite(
-      prefs,
+      stashPrefs,
       frozen = { SmsStash.consume(context, oldId) },
       competing = ::holdNew,
     )
@@ -287,16 +301,263 @@ class SmsStashConcurrencyTest {
 
   @Test
   fun `a message arriving while an attempt on another is recorded is still held`() {
-    SmsStash.setEnabled(context, true)
+    SmsStash.setEnabled(context, true, PAIRING_ID)
     holdOld()
     val oldId = SmsStash.all(context).single().id
 
     raceInsideTheWrite(
-      prefs,
+      stashPrefs,
       frozen = { SmsStash.markAttempt(context, oldId, REQUEST_ID) },
       competing = ::holdNew,
     )
 
     assertEquals(listOf(OLD_CODE, NEW_CODE), heldBodies())
+  }
+
+  @Test
+  fun `every held message records the pairing it arrived under`() {
+    assertTrue(SmsStash.setEnabled(context, true, PAIRING_ID))
+    holdOld()
+
+    assertEquals(PAIRING_ID, SmsStash.all(context).single().connectionId)
+  }
+
+  @Test
+  fun `a message arriving after the pairing changed is held under the new pairing`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    SmsStash.setEnabled(context, true, "pair-2")
+    holdOld()
+
+    assertEquals("pair-2", SmsStash.all(context).single().connectionId)
+    assertEquals("pair-2", SmsStash.connectionId(context))
+  }
+
+  @Test
+  fun `a pairing that changes while a message is read does not become its owner`() {
+    // Holding the message under the replacement would let its drain spend a
+    // code that arrived for the pairing before it.
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    val held =
+      SmsStash.hold(context) {
+        SmsStash.setEnabled(context, true, "pair-2")
+        Arrival(BANK, now - MINUTE_MILLIS, OLD_CODE)
+      }
+
+    assertFalse(held)
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `holding switched off and on again while a message is read does not keep it`() {
+    // The opt-out emptied the stash; a message read before it must not come
+    // back because the same pairing was switched on again.
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    val held =
+      SmsStash.hold(context) {
+        SmsStash.setEnabled(context, false, "")
+        SmsStash.setEnabled(context, true, PAIRING_ID)
+        Arrival(BANK, now - MINUTE_MILLIS, OLD_CODE)
+      }
+
+    assertFalse(held)
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a clear while a message is read does not keep it`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    val held =
+      SmsStash.hold(context) {
+        SmsStash.clear(context)
+        Arrival(BANK, now - MINUTE_MILLIS, OLD_CODE)
+      }
+
+    assertFalse(held)
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `re-enabling under the same pairing while a message is read still keeps it`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    val held =
+      SmsStash.hold(context) {
+        SmsStash.setEnabled(context, true, PAIRING_ID)
+        Arrival(BANK, now - MINUTE_MILLIS, OLD_CODE)
+      }
+
+    assertTrue(held)
+    assertEquals(listOf(OLD_CODE), heldBodies())
+  }
+
+  @Test
+  fun `acknowledging a message for one pairing leaves the next pairing's copy alone`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    holdOld()
+    val oldPairingId = SmsStash.all(context).single().id
+    SmsStash.setEnabled(context, true, "pair-2")
+    assertTrue(holdOld())
+
+    SmsStash.markAttempt(context, oldPairingId, REQUEST_ID)
+    SmsStash.consume(context, oldPairingId)
+
+    val copy = SmsStash.all(context).single()
+    assertEquals(OLD_CODE, copy.body)
+    assertEquals(emptyList<String>(), copy.attempted)
+  }
+
+  @Test
+  fun `a delayed message older than a full stash is reported as not held`() {
+    // The receiver starts JavaScript only for a message it kept.
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    (1..10).forEach { second -> assertTrue(hold(now - second * 1_000L, "Your code is 10000$second")) }
+
+    assertFalse(hold(now - 5 * MINUTE_MILLIS, OLD_CODE))
+    assertFalse(heldBodies().contains(OLD_CODE))
+    assertEquals(10, heldBodies().size)
+  }
+
+  @Test
+  fun `a message already past its lifetime is reported as not held`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    assertFalse(hold(now - 11 * MINUTE_MILLIS, OLD_CODE))
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a message already past its lifetime still prunes what has expired`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    val expiredAt = now - 11 * MINUTE_MILLIS
+    val expired =
+      "[{\"id\":\"expired\",\"body\":\"$OLD_CODE\",\"sender\":\"$BANK\"," +
+        "\"receivedAt\":$expiredAt,\"attempted\":[],\"connectionId\":\"$PAIRING_ID\"}]"
+    stashPrefs.edit().putString(ENTRIES_KEY, expired).apply()
+
+    assertFalse(hold(now - 12 * MINUTE_MILLIS, NEW_CODE))
+    assertFalse(stashPrefs.getString(ENTRIES_KEY, "").orEmpty().contains(OLD_CODE))
+  }
+
+  @Test
+  fun `changing the pairing drops messages held for the old one`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    holdOld()
+
+    SmsStash.setEnabled(context, true, "pair-2")
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `re-enabling under the same pairing keeps what is held`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    holdOld()
+
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    assertEquals(listOf(OLD_CODE), heldBodies())
+  }
+
+  @Test
+  fun `holding switched on without a pairing stays off`() {
+    assertFalse(SmsStash.setEnabled(context, true, ""))
+
+    assertFalse(SmsStash.isEnabled(context))
+    assertFalse(holdOld())
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a stash switched on by the previous version holds nothing until it is paired`() {
+    // The previous version wrote the flag with no pairing beside it. Until the
+    // app names a pairing, an arriving message has no owner and is not held.
+    stashPrefs.edit().putBoolean("enabled", true).apply()
+
+    assertFalse(SmsStash.isEnabled(context))
+    assertFalse(holdOld())
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a pairing left behind with holding off is not used`() {
+    stashPrefs.edit().putBoolean("enabled", false).putString("connectionId", PAIRING_ID).apply()
+
+    assertEquals("", SmsStash.connectionId(context))
+    assertFalse(holdOld())
+  }
+
+  @Test
+  fun `entries written before provenance existed are dropped on read`() {
+    val receivedAt = now - MINUTE_MILLIS
+    val legacy =
+      """[{"id":"legacy","body":"$OLD_CODE","sender":"$BANK","receivedAt":$receivedAt,"attempted":[]}]"""
+    stashPrefs
+      .edit()
+      .putString(ENTRIES_KEY, legacy)
+      .putBoolean("enabled", true)
+      .putString("connectionId", PAIRING_ID)
+      .apply()
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `switching holding off forgets the pairing with the messages`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    holdOld()
+
+    assertFalse(SmsStash.setEnabled(context, false, ""))
+
+    assertFalse(SmsStash.isEnabled(context))
+    assertEquals("", SmsStash.connectionId(context))
+    assertEquals("", stashPrefs.getString("connectionId", ""))
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `a live window carries the pairing it was opened for`() {
+    SmsExpectation.open(context, now + MINUTE_MILLIS, PAIRING_ID)
+
+    assertEquals(PAIRING_ID, SmsExpectation.current(context, now))
+  }
+
+  @Test
+  fun `a legacy window without a pairing is closed rather than trusted`() {
+    windowPrefs.edit().putLong("expiresAt", now + MINUTE_MILLIS).apply()
+
+    assertNull(SmsExpectation.current(context, now))
+    assertEquals(0L, windowPrefs.getLong("expiresAt", 0L))
+  }
+
+  @Test
+  fun `closing the window forgets the pairing`() {
+    SmsExpectation.open(context, now + MINUTE_MILLIS, PAIRING_ID)
+
+    SmsExpectation.close(context)
+
+    assertNull(SmsExpectation.current(context, now))
+    assertEquals("", windowPrefs.getString("connectionId", ""))
+  }
+
+  @Test
+  fun `an expired window answers for no pairing and is cleared`() {
+    SmsExpectation.open(context, now - 1, PAIRING_ID)
+
+    assertNull(SmsExpectation.current(context, now))
+    assertEquals("", windowPrefs.getString("connectionId", ""))
+  }
+
+  @Test
+  fun `opening a window without a pairing closes it`() {
+    SmsExpectation.open(context, now + MINUTE_MILLIS, PAIRING_ID)
+
+    SmsExpectation.open(context, now + MINUTE_MILLIS, "")
+
+    assertEquals(0L, windowPrefs.getLong("expiresAt", 0L))
+    assertEquals("", windowPrefs.getString("connectionId", ""))
+    assertNull(SmsExpectation.current(context, now))
   }
 }

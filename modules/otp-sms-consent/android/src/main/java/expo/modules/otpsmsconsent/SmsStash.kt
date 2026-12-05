@@ -29,6 +29,10 @@ private const val FIELD_BODY = "body"
 private const val FIELD_SENDER = "sender"
 private const val FIELD_RECEIVED_AT = "receivedAt"
 private const val FIELD_ATTEMPTED = "attempted"
+private const val FIELD_CONNECTION_ID = "connectionId"
+
+/** The pairing the held messages belong to, written beside the hold flag. */
+private const val KEY_CONNECTION_ID = "connectionId"
 
 /** A message held because nothing was waiting for a code when it arrived. */
 internal data class StashEntry(
@@ -37,7 +41,11 @@ internal data class StashEntry(
   val sender: String,
   val receivedAt: Long,
   val attempted: List<String>,
+  val connectionId: String,
 )
+
+/** A message as the receiver decoded it, before it is held. */
+internal data class Arrival(val sender: String, val receivedAt: Long, val body: String)
 
 /**
  * Messages kept until JavaScript can look at them.
@@ -70,6 +78,13 @@ internal data class StashEntry(
  */
 internal object SmsStash {
   /**
+   * Counts every wipe in this process, so a message read before one is never
+   * stored after it, even when the same pairing is switched back on meanwhile.
+   * Guarded by this object's lock.
+   */
+  private var wipes = 0L
+
+  /**
    * Mirrors the user's auto-read switches so the receiver can refuse without
    * starting JavaScript.
    *
@@ -77,44 +92,109 @@ internal object SmsStash {
    * holding messages" is not a state worth being able to reach, and making it
    * unreachable here means no caller can forget the second step.
    *
+   * The pairing id is written with the flag, because the receiver can only
+   * attribute a held message to the pairing that was in force when it arrived.
+   * A pair without an id is treated as off: nothing held can be attributed, so
+   * holding it would only leave a code with no owner.
+   *
    * @param context used to reach the app's private preferences.
    * @param enabled whether messages may be held.
+   * @param connectionId the pairing the held messages belong to.
+   * @return whether messages may be held after this call.
    */
   @Synchronized
-  fun setEnabled(context: Context, enabled: Boolean) {
-    val editor = prefs(context).edit().putBoolean(KEY_ENABLED, enabled)
-    if (!enabled) editor.remove(KEY_ENTRIES)
+  fun setEnabled(context: Context, enabled: Boolean, connectionId: String): Boolean {
+    val allowed = enabled && connectionId.isNotEmpty()
+    val previous = prefs(context).getString(KEY_CONNECTION_ID, "").orEmpty()
+    val editor = prefs(context).edit().putBoolean(KEY_ENABLED, allowed)
+    if (allowed) {
+      editor.putString(KEY_CONNECTION_ID, connectionId)
+      // A message held for the pairing this replaces cannot be spent by the
+      // new one; dropping it now shortens the body's life instead of waiting
+      // for the TTL.
+      if (previous != connectionId) {
+        editor.remove(KEY_ENTRIES)
+        wipes += 1
+      }
+    } else {
+      editor.remove(KEY_CONNECTION_ID)
+      editor.remove(KEY_ENTRIES)
+      wipes += 1
+    }
     editor.apply()
+    return allowed
   }
 
   /**
    * Whether messages may be held.
    *
-   * @param context used to reach the app's private preferences.
-   * @return false unless the app has explicitly said otherwise.
-   */
-  fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
-
-  /**
-   * Holds one message, ignoring a message already held.
-   *
-   * The id is derived from the message itself, so a broadcast delivered twice
-   * stores one entry rather than two racing candidates.
+   * A flag the previous version wrote without a pairing counts as off, so the
+   * receiver does not read a message it could never attribute.
    *
    * @param context used to reach the app's private preferences.
-   * @param sender originating address, as the network gave it.
-   * @param timestampMillis when the network handed the message over.
-   * @param body the raw text.
+   * @return false unless the app has explicitly said otherwise, under a pairing.
    */
   @Synchronized
-  fun put(context: Context, sender: String, timestampMillis: Long, body: String) {
-    if (!isEnabled(context)) return
-    val id = identify(sender, timestampMillis, body)
-    val live = all(context)
-    if (live.any { it.id == id }) return
-    val entry = StashEntry(id, body, sender, timestampMillis, emptyList())
+  fun isEnabled(context: Context): Boolean = connectionId(context).isNotEmpty()
+
+  /**
+   * The pairing the held messages belong to, or empty when nothing is held.
+   *
+   * @param context used to reach the app's private preferences.
+   * @return the pairing id written with the hold flag, or empty.
+   */
+  @Synchronized
+  fun connectionId(context: Context): String {
+    val prefs = prefs(context)
+    if (!prefs.getBoolean(KEY_ENABLED, false)) return ""
+    return prefs.getString(KEY_CONNECTION_ID, "").orEmpty()
+  }
+
+  /**
+   * Holds one message, under the pairing in force before it was read.
+   *
+   * The owner is taken before [read] decodes the message, so a pairing that
+   * replaces it meanwhile cannot become the owner of a message that arrived
+   * before it, and an opt-out meanwhile is not undone by switching back on:
+   * the message is then not held at all.
+   *
+   * @param context used to reach the app's private preferences.
+   * @param read decodes the message, or returns null when there is none to hold.
+   * @return whether the message is held after this call.
+   */
+  fun hold(context: Context, read: () -> Arrival?): Boolean {
+    val (owner, wipe) = synchronized(this) { connectionId(context) to wipes }
+    if (owner.isEmpty()) return false
+    val arrival = read() ?: return false
+    return put(context, owner, wipe, arrival)
+  }
+
+  /**
+   * Keeps one message, ignoring a message already held.
+   *
+   * The id is derived from the message and its pairing, so a broadcast
+   * delivered twice stores one entry rather than two racing candidates, and an
+   * acknowledgement from one pairing can never reach another's copy. A message
+   * is not kept when the stash was wiped while it was read, when it is already
+   * past its lifetime, or when a full stash holds only newer messages.
+   *
+   * @return whether the message is held after this call.
+   */
+  @Synchronized
+  private fun put(context: Context, owner: String, wipe: Long, arrival: Arrival): Boolean {
+    if (wipe != wipes || owner != connectionId(context)) return false
+    val now = System.currentTimeMillis()
+    // Read first: it prunes expired bodies even when this one is refused.
+    val live = all(context, now)
+    if (!isLive(arrival.receivedAt, now)) return false
+    val id = identify(owner, arrival)
+    if (live.any { it.id == id }) return true
+    val entry =
+      StashEntry(id, arrival.body, arrival.sender, arrival.receivedAt, emptyList(), owner)
     val kept = (live + entry).sortedBy { it.receivedAt }.takeLast(MAX_ENTRIES)
+    if (kept.none { it.id == id }) return false
     write(context, kept)
+    return true
   }
 
   /**
@@ -130,7 +210,10 @@ internal object SmsStash {
   @Synchronized
   fun all(context: Context, nowMillis: Long = System.currentTimeMillis()): List<StashEntry> {
     val stored = read(context)
-    val live = stored.filter { nowMillis - it.receivedAt < TTL_MILLIS }
+    val attributed = stored.filter { it.connectionId.isNotEmpty() }
+    val live = attributed.filter { isLive(it.receivedAt, nowMillis) }
+    // Entries written before the pairing was recorded cannot be attributed to
+    // anyone, so they are dropped rather than left with no owner.
     if (live.size != stored.size) write(context, live)
     return live
   }
@@ -183,12 +266,16 @@ internal object SmsStash {
    */
   @Synchronized
   fun clear(context: Context) {
+    wipes += 1
     val written = prefs(context).edit().remove(KEY_ENTRIES).commit()
     check(written) { "The held messages could not be cleared." }
   }
 
-  private fun identify(sender: String, timestampMillis: Long, body: String): String {
-    val material = "$sender|$timestampMillis|$body".toByteArray(Charsets.UTF_8)
+  private fun isLive(receivedAt: Long, nowMillis: Long) = nowMillis - receivedAt < TTL_MILLIS
+
+  private fun identify(owner: String, arrival: Arrival): String {
+    val material =
+      "$owner|${arrival.sender}|${arrival.receivedAt}|${arrival.body}".toByteArray(Charsets.UTF_8)
     return MessageDigest.getInstance("SHA-256")
       .digest(material)
       .take(ID_BYTES)
@@ -217,6 +304,7 @@ internal object SmsStash {
         (0 until (attempted?.length() ?: 0))
           .map { index -> attempted?.optString(index).orEmpty() }
           .filter { it.isNotEmpty() },
+      connectionId = json.optString(FIELD_CONNECTION_ID),
     )
   }
 
@@ -229,7 +317,8 @@ internal object SmsStash {
           .put(FIELD_BODY, entry.body)
           .put(FIELD_SENDER, entry.sender)
           .put(FIELD_RECEIVED_AT, entry.receivedAt)
-          .put(FIELD_ATTEMPTED, JSONArray(entry.attempted)),
+          .put(FIELD_ATTEMPTED, JSONArray(entry.attempted))
+          .put(FIELD_CONNECTION_ID, entry.connectionId),
       )
     }
     prefs(context).edit().putString(KEY_ENTRIES, array.toString()).apply()

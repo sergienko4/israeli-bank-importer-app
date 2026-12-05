@@ -91,7 +91,10 @@ checks. The rules below are enforced automatically, not by convention:
   The Expo SDK refresh installs versions nobody has reviewed yet on `main`, so
   it neither restores nor saves that cache. Any job that holds a secret, a write
   permission or an Environment passes `cache: 'false'` to the shared Node
-  setup. `npm run check:release` fails when either side caches again.
+  setup, and a release job loads that setup from the workflow revision, since
+  one from an older tag ignores the input. `npm run check:release` fails when
+  either side caches again, and counts a local action it cannot read as
+  caching.
 - **Transitive vulnerabilities are patched with version-scoped `overrides`.**
   Scoped keys (for example `brace-expansion@1`) are used deliberately: a blanket
   bump would drag a CommonJS consumer onto an ESM-only major and break the

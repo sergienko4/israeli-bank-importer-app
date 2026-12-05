@@ -142,8 +142,12 @@ const TOOLING_HELPERS = [
   'standard-apk-replacement.mjs',
 ];
 
-/** The composite actions that must come from the tooling revision. */
-const TOOLING_ACTIONS = ['setup-android-build', 'guard-apk-order'];
+/**
+ * The composite actions that must come from the tooling revision. The Node
+ * setup is one: a tag cut before it took a cache input would restore the npm
+ * cache into a job that holds a release secret.
+ */
+const TOOLING_ACTIONS = ['setup-android-build', 'guard-apk-order', NODE_ACTION];
 
 /** The CLI that compares two real APK signing profiles. */
 const APK_SIGNATURE_CHECK = 'scripts/compare-apk-signatures.mjs';
@@ -1702,7 +1706,9 @@ function checkProvenance(workflows) {
  * Asserts rule 13: every release job that runs a security helper loads it from
  * the tooling revision, not from the release tag it builds. A tag cut before a
  * helper existed would otherwise fail with MODULE_NOT_FOUND, and a tag could
- * supply a verifier of its own.
+ * supply a verifier of its own. The shared Node setup counts as a helper in
+ * every release workflow: one from an older tag ignores the input that keeps
+ * the npm cache out of a job holding a release secret.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
  */
@@ -1720,7 +1726,7 @@ function checkReleaseTooling(workflows) {
     'rm -rf .release-tools',
   ];
   for (const [name, entry] of workflows) {
-    if (name !== STANDARD_WORKFLOW && name !== SMS_WORKFLOW) {
+    if (![STANDARD_WORKFLOW, SMS_WORKFLOW, OTA_WORKFLOW].includes(name)) {
       continue;
     }
     for (const [jobId, job] of jobsOf(entry.doc)) {
@@ -3501,6 +3507,42 @@ function holdsPrivilege(job, doc) {
 }
 
 /**
+ * A step's `uses`, normalized so a trailing slash or a capital letter cannot
+ * dodge a match. Owner and repository names are case-insensitive on GitHub; a
+ * local path keeps its case because the runner's file system does not ignore it.
+ *
+ * @param {unknown} uses - The raw `uses` value.
+ * @returns {string} The comparable reference.
+ */
+function usesRef(uses) {
+  const text = String(uses ?? '').trim();
+  return text.startsWith('./') ? text.replace(/\/+$/u, '') : text.toLowerCase();
+}
+
+/**
+ * Whether a local action caches. One the check cannot read, or that is not a
+ * composite of steps it can judge, counts as caching.
+ *
+ * @param {string} uses - The normalized local path.
+ * @param {Map<string, any>} actions - Every local composite action.
+ * @param {Set<string>} seen - Local actions already expanded.
+ * @returns {boolean} Whether the action caches.
+ */
+function localActionCaches(uses, actions, seen) {
+  const prefix = `./${ACTIONS}/`;
+  const action = uses.startsWith(prefix) ? actions.get(uses.slice(prefix.length)) : undefined;
+  if (action?.runs?.using !== 'composite') {
+    return true;
+  }
+  if (seen.has(uses)) {
+    return false;
+  }
+  seen.add(uses);
+  const steps = Array.isArray(action.runs.steps) ? action.runs.steps : [];
+  return steps.some((inner) => cachesDependencies(inner, actions, seen));
+}
+
+/**
  * Whether a step restores or saves a dependency cache. The shared Node setup
  * is judged by the input it is given, since its own mapping is pinned
  * separately; any other local action is judged by its steps.
@@ -3511,23 +3553,21 @@ function holdsPrivilege(job, doc) {
  * @returns {boolean} Whether the step caches.
  */
 function cachesDependencies(step, actions, seen = new Set()) {
-  const uses = String(step?.uses ?? '');
+  const uses = usesRef(step?.uses);
   const off = (value) =>
     value === undefined || value === '' || value === false || value === 'false';
   if (uses === `./${ACTIONS}/${NODE_ACTION}`) {
     return step.with?.cache !== false && step.with?.cache !== 'false';
   }
-  if (uses.startsWith(`./${ACTIONS}/`)) {
-    const name = uses.slice(`./${ACTIONS}/`.length);
-    if (seen.has(name)) {
-      return false;
-    }
-    seen.add(name);
-    const steps = actions.get(name)?.runs?.steps ?? [];
-    return steps.some((inner) => cachesDependencies(inner, actions, seen));
+  if (uses.startsWith('./')) {
+    return localActionCaches(uses, actions, seen);
   }
   if (/^actions\/cache(?:\/|@)/u.test(uses)) {
     return true;
+  }
+  if (/^gradle\/(?:actions\/setup-gradle|gradle-build-action)@/u.test(uses)) {
+    const disabled = step.with?.['cache-disabled'];
+    return disabled !== true && disabled !== 'true';
   }
   if (uses.startsWith('actions/setup-node@')) {
     const managerCache = step.with?.['package-manager-cache'];
@@ -3541,7 +3581,9 @@ function cachesDependencies(step, actions, seen = new Set()) {
  * saves one. The cache is scoped by ref, so every run on main shares it; the
  * refresh installs versions nobody has reviewed yet, on main, and npm does not
  * re-verify everything it reads back. The shared Node setup must honor the
- * input that turns its cache off, and the native check must forward it.
+ * input that turns its cache off. The native check must declare that input as
+ * a boolean, forward it, and cache nothing else, since its jobs are judged only
+ * here. A local action the check cannot read counts as caching.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
  * @param {Map<string, any>} actions - Every local composite action.
@@ -3569,13 +3611,21 @@ function checkPrivilegedCache(workflows, actions) {
       );
     }
   }
-  for (const [jobId, job] of jobsOf(workflows.get(PR_CHECK)?.doc)) {
+  const prDoc = workflows.get(PR_CHECK)?.doc;
+  check(
+    rule,
+    triggersOf(prDoc).workflow_call?.inputs?.cache?.type === 'boolean',
+    `${PR_CHECK} must declare its cache input as a boolean`,
+  );
+  for (const [jobId, job] of jobsOf(prDoc)) {
     check(
       rule,
-      jobSteps(job)
-        .filter((step) => step.uses === nodeUses)
-        .every((step) => step.with?.cache === '${{ inputs.cache }}'),
-      `${PR_CHECK} job ${jobId} must forward its cache input to ${NODE_ACTION}`,
+      jobSteps(job).every((step) =>
+        usesRef(step.uses) === nodeUses
+          ? step.with?.cache === '${{ inputs.cache }}'
+          : !cachesDependencies(step, actions),
+      ),
+      `${PR_CHECK} job ${jobId} must forward its cache input to ${NODE_ACTION} and cache nothing else`,
     );
   }
   const action = actions.get(NODE_ACTION);
@@ -6779,10 +6829,118 @@ const FIXTURES = [
       delete actions.get(NODE_ACTION).inputs.cache;
     },
   },
+  {
+    name: 'standard build runs the Node setup from the tag',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk should stage the release tooling before the first helper/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        const job = doc.jobs['build-apk'];
+        job.steps = job.steps.filter(
+          (step) => !String(step.name ?? '').endsWith('release tooling'),
+        );
+      });
+    },
+  },
+  {
+    name: 'update publish runs the Node setup from the tag',
+    rule: 'release tooling',
+    message:
+      /release-ota\.yml job publish-ota should stage the release tooling before the first helper/u,
+    mutate(workflows) {
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        const job = doc.jobs['publish-ota'];
+        job.steps = job.steps.filter(
+          (step) => !String(step.name ?? '').endsWith('release tooling'),
+        );
+      });
+    },
+  },
+  {
+    name: 'native check restores a cache of its own',
+    rule: 'privileged cache',
+    message:
+      /sms-apk-check\.yml job build-apk-sms must forward its cache input to setup-node and cache nothing else/u,
+    mutate(workflows) {
+      editWorkflow(workflows, PR_CHECK, (doc) => {
+        doc.jobs['build-apk-sms'].steps.push({
+          uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+          with: { path: '~/.gradle/caches', key: 'gradle' },
+        });
+      });
+    },
+  },
+  {
+    name: 'native check drops its cache input',
+    rule: 'privileged cache',
+    message: /sms-apk-check\.yml must declare its cache input as a boolean/u,
+    mutate(workflows) {
+      editWorkflow(workflows, PR_CHECK, (doc) => {
+        delete doc.on.workflow_call.inputs.cache;
+      });
+    },
+  },
+  {
+    name: 'native check takes its cache input as text',
+    rule: 'privileged cache',
+    message: /sms-apk-check\.yml must declare its cache input as a boolean/u,
+    mutate(workflows) {
+      editWorkflow(workflows, PR_CHECK, (doc) => {
+        doc.on.workflow_call.inputs.cache.type = 'string';
+      });
+    },
+  },
+  {
+    name: 'privileged job names the cache action in capitals',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        doc.jobs['publish-ota'].steps.push({
+          uses: 'Actions/Cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+          with: { path: '~/.npm', key: 'npm' },
+        });
+      });
+    },
+  },
+  {
+    name: 'privileged job sets up Gradle with its cache',
+    rule: 'privileged cache',
+    message: /release-apk-sms\.yml job build-apk-sms must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, SMS_WORKFLOW, (doc) => {
+        doc.jobs['build-apk-sms'].steps.push({
+          uses: 'gradle/actions/setup-gradle@ac638b010cf58a27ee6c972d7336334ccaf61c96',
+        });
+      });
+    },
+  },
+  {
+    name: 'privileged job runs a local action the check cannot read',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        doc.jobs['publish-ota'].steps.push({ uses: `./${ACTIONS}/unvetted` });
+      });
+    },
+  },
+  {
+    name: 'privileged job runs a JavaScript local action',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows, actions) {
+      actions.set('script-helper', { runs: { using: 'node24', main: 'index.js' } });
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        doc.jobs['publish-ota'].steps.push({ uses: `./${ACTIONS}/script-helper` });
+      });
+    },
+  },
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 236;
+const MIN_FIXTURES = 245;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

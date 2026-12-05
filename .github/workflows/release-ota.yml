@@ -98,6 +98,28 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
       - if: steps.guard.outputs.run == 'true'
+        name: Check out the release tooling
+        # A tag cut before the Node setup took a cache input would restore the
+        # npm cache here, so stage the actions and helpers from the workflow
+        # revision.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github
+      - if: steps.guard.outputs.run == 'true'
+        name: Install the release tooling
+        run: |
+          mkdir -p .github/actions scripts
+          cp -R .release-tools/.github/actions/. .github/actions/
+          for helper in eas-env.mjs verify-standard-apk.mjs apply-updates-url.mjs find-matching-update.mjs standard-apk-replacement.mjs; do
+            cp ".release-tools/scripts/$helper" "scripts/$helper"
+          done
+          rm -rf .release-tools
+      - if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/setup-node
         with:
           cache: 'false'

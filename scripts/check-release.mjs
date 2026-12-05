@@ -1716,7 +1716,7 @@ function checkReleaseTooling(workflows) {
   const rule = 'release tooling';
   const usesTooling = (step) =>
     TOOLING_HELPERS.some((helper) => String(step.run ?? '').includes(`scripts/${helper}`)) ||
-    TOOLING_ACTIONS.some((action) => step.uses === `./.github/actions/${action}`);
+    TOOLING_ACTIONS.some((action) => usesRef(step.uses) === `./.github/actions/${action}`);
   const expectedInstall = [
     'mkdir -p .github/actions scripts',
     'cp -R .release-tools/.github/actions/. .github/actions/',
@@ -6844,6 +6844,22 @@ const FIXTURES = [
     },
   },
   {
+    name: 'standard build names the tag Node setup with a trailing slash',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk should stage the release tooling before the first helper/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        const job = doc.jobs['build-apk'];
+        job.steps = job.steps.filter(
+          (step) => !String(step.name ?? '').endsWith('release tooling'),
+        );
+        const setup = job.steps.find((step) => step.uses === `./${ACTIONS}/${NODE_ACTION}`);
+        setup.uses = `./${ACTIONS}/${NODE_ACTION}/`;
+      });
+    },
+  },
+  {
     name: 'update publish runs the Node setup from the tag',
     rule: 'release tooling',
     message:
@@ -6940,7 +6956,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 245;
+const MIN_FIXTURES = 246;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

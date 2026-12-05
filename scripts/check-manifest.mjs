@@ -22,8 +22,10 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 /** Lets the app be told a message arrived. Present only in an auto-read build. */
 const RECEIVE_SMS = 'android.permission.RECEIVE_SMS';
@@ -57,6 +59,38 @@ const AUTO_READ_CHANNEL = 'production-sms';
 
 /** The variable a build outside EAS sets its versionCode with. */
 const VERSION_CODE_VARIABLE = 'ANDROID_VERSION_CODE';
+
+/** Resolves packages and the config plugin from this script. */
+const requireHere = createRequire(import.meta.url);
+
+/** The config plugin that writes the backup rules the manifest must point at. */
+const backupPlugin = requireHere('../plugins/withOtpStashBackupRules.js');
+
+/** Expo's XML parser, the one prebuild reads resources with. */
+const { XML } = requireHere('expo/config-plugins');
+
+/**
+ * The SharedPreferences files backup must leave behind, each named by the
+ * Kotlin that opens it rather than by the plugin under test, so a rename on
+ * either side fails here instead of quietly backing the file up again.
+ */
+const EXCLUDED_PREFERENCES = [
+  [
+    join(
+      dirname(requireHere.resolve('expo-secure-store/package.json')),
+      'android/src/main/java/expo/modules/securestore/SecureStoreModule.kt',
+    ),
+    'SHARED_PREFERENCES_NAME',
+  ],
+  [
+    'modules/otp-sms-consent/android/src/main/java/expo/modules/otpsmsconsent/SmsStash.kt',
+    'PREFS_NAME',
+  ],
+  [
+    'modules/otp-sms-consent/android/src/main/java/expo/modules/otpsmsconsent/SmsExpectation.kt',
+    'PREFS_NAME',
+  ],
+];
 
 /**
  * Values the versionCode variable must refuse: zero, a leading zero, text, a
@@ -288,6 +322,296 @@ function checkOptOutBuild(config) {
 }
 
 /**
+ * Reads one string constant from a Kotlin source.
+ *
+ * @param {string} file - The source, relative to the repository root.
+ * @param {string} name - The constant's name.
+ * @returns {string} Its value.
+ * @throws Error when the source no longer declares it.
+ */
+function kotlinConstant(file, name) {
+  const match = new RegExp(`const val ${name} = "([^"]+)"`).exec(readFileSync(file, 'utf8'));
+  if (match === null) {
+    throw new Error(
+      `${file} no longer declares ${name}, so its backup exclusion cannot be checked`,
+    );
+  }
+  return match[1];
+}
+
+/**
+ * The preference files backup must leave behind, in declaration order.
+ * @returns {string[]} Each file name, `.xml` suffix included.
+ */
+function excludedFiles() {
+  return EXCLUDED_PREFERENCES.map(([file, name]) => `${kotlinConstant(file, name)}.xml`);
+}
+
+/**
+ * Describes one include or exclude element as `domain:path`, the two
+ * attributes Android matches a rule on.
+ *
+ * @param {unknown} element - The element as Expo's XML parser returns it.
+ * @returns {string} The rule; an element without attributes reads as `undefined:undefined`.
+ */
+function ruleOf(element) {
+  const attributes = typeof element === 'object' && element !== null ? element.$ : undefined;
+  return `${attributes?.domain}:${attributes?.path}`;
+}
+
+/**
+ * Asserts one backup section covers SharedPreferences and nothing else, less
+ * exactly the excluded files.
+ *
+ * @param {unknown} section - The parsed section.
+ * @param {string} label - The section, for the failure message.
+ * @param {string[]} exclusions - The expected `sharedpref:<file>` rules, sorted.
+ * @throws Error naming the first requirement that does not hold.
+ */
+function assertScope(section, label, exclusions) {
+  const includes = (section?.include ?? []).map(ruleOf);
+  if (includes.join() !== 'sharedpref:.') {
+    throw new Error(`${label} should back up SharedPreferences only, not ${includes.join(', ')}`);
+  }
+  const excludes = (section?.exclude ?? []).map(ruleOf).sort();
+  if (excludes.join() !== exclusions.join()) {
+    throw new Error(`${label} should exclude ${exclusions.join(', ')}, not ${excludes.join(', ')}`);
+  }
+}
+
+/**
+ * Parses a rules document and returns the body of its root element.
+ *
+ * @param {string} xml - The document.
+ * @param {string} root - The root element it should have.
+ * @returns {Promise<unknown>} The root element's body, or `undefined` under any other root.
+ */
+async function rootOf(xml, root) {
+  return (await XML.parseXMLAsync(xml))?.[root];
+}
+
+/**
+ * Asserts the Android 12+ rules restrict both cloud backup and device transfer.
+ *
+ * @param {string} xml - The data-extraction rules document.
+ * @param {string[]} exclusions - The expected `sharedpref:<file>` rules, sorted.
+ * @throws Error naming the first requirement that does not hold.
+ */
+async function assertDataRules(xml, exclusions) {
+  const rules = await rootOf(xml, 'data-extraction-rules');
+  const sections = typeof rules === 'object' && rules !== null ? Object.keys(rules) : [];
+  if (sections.sort().join() !== 'cloud-backup,device-transfer') {
+    throw new Error(
+      'the data extraction rules should have a cloud-backup and a device-transfer section and nothing else',
+    );
+  }
+  for (const name of ['cloud-backup', 'device-transfer']) {
+    if (rules[name].length !== 1) {
+      throw new Error(`the data extraction rules should have one ${name} section`);
+    }
+    assertScope(rules[name][0], name, exclusions);
+  }
+}
+
+/**
+ * Names the file a manifest `@xml/` reference points at.
+ * @param {string | undefined} reference - The attribute value.
+ * @returns {string | undefined} The file name, or `undefined` for any other value.
+ */
+function resourceFile(reference) {
+  const match = /^@xml\/(\w+)$/.exec(reference ?? '');
+  return match === null ? undefined : `${match[1]}.xml`;
+}
+
+/**
+ * Reads the generated document a manifest attribute points at.
+ *
+ * @param {Map<string, string>} files - The documents the plugin wrote, by file name.
+ * @param {Record<string, string>} attributes - The application element's attributes.
+ * @param {string} attribute - The attribute to follow.
+ * @returns {string} The document.
+ * @throws Error when the attribute names nothing the plugin wrote.
+ */
+function resourceOf(files, attributes, attribute) {
+  const xml = files.get(resourceFile(attributes[attribute]) ?? '');
+  if (xml === undefined) {
+    throw new Error(
+      `${attribute} should name a file the backup plugin writes, not ${attributes[attribute]}`,
+    );
+  }
+  return xml;
+}
+
+/**
+ * Checks the manifest attributes and the generated rules they point at keep the
+ * stash out of backup and device transfer.
+ *
+ * @param {{ attributes: Record<string, string>, files: Map<string, string> }} backup - The application attributes and the written rule files.
+ * @param {string[]} exclusions - The expected `sharedpref:<file>` rules, sorted.
+ * @throws Error naming the first requirement that does not hold.
+ */
+async function assertBackup({ attributes, files }, exclusions) {
+  if (attributes['android:allowBackup'] !== 'true') {
+    throw new Error('backup should stay enabled for the rest of the app');
+  }
+  const full = await rootOf(
+    resourceOf(files, attributes, 'android:fullBackupContent'),
+    'full-backup-content',
+  );
+  assertScope(full, 'full-backup-content', exclusions);
+  await assertDataRules(resourceOf(files, attributes, 'android:dataExtractionRules'), exclusions);
+}
+
+/**
+ * Runs the backup plugin's file-writing step into a scratch project, the way
+ * prebuild would, and reads back what it wrote.
+ *
+ * @returns {Promise<Map<string, string>>} Each generated resource by file name.
+ */
+async function writtenBackupRules() {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'backup-rules-'));
+  try {
+    const platformProjectRoot = join(projectRoot, 'android');
+    const config = backupPlugin({ name: 'backup-rules', slug: 'backup-rules' });
+    await config.mods.android.dangerous({
+      ...config,
+      modResults: {},
+      modRequest: {
+        projectRoot,
+        platformProjectRoot,
+        platform: 'android',
+        modName: 'dangerous',
+        introspect: false,
+      },
+    });
+    const xmlDir = join(platformProjectRoot, 'app', 'src', 'main', 'res', 'xml');
+    return new Map(
+      readdirSync(xmlDir).map((file) => [file, readFileSync(join(xmlDir, file), 'utf8')]),
+    );
+  } finally {
+    rmSync(projectRoot, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Proves the backup check refuses a manifest or rules that would leak, by
+ * breaking the real resolved state one way at a time.
+ *
+ * @param {object} config - The introspected config whose manifest passed.
+ * @param {Map<string, string>} files - The rule files the plugin wrote.
+ * @param {string[]} exclusions - The expected `sharedpref:<file>` rules, sorted.
+ */
+async function checkBackupHarness(config, files, exclusions) {
+  const attributes = manifestOf(config).application[0].$;
+  const good = { attributes, files };
+  const [secureStore, stash, window] = excludedFiles().map(
+    (file) => `<exclude domain="sharedpref" path="${file}"/>`,
+  );
+  const dataFile = resourceFile(attributes['android:dataExtractionRules']) ?? '';
+  const fullFile = resourceFile(attributes['android:fullBackupContent']) ?? '';
+  const withAttribute = (name, value) => ({
+    ...good,
+    attributes: { ...attributes, [name]: value },
+  });
+  const withData = (change) => ({
+    ...good,
+    files: new Map([...files, [dataFile, change(files.get(dataFile) ?? '')]]),
+  });
+  const withFull = (change) => ({
+    ...good,
+    files: new Map([...files, [fullFile, change(files.get(fullFile) ?? '')]]),
+  });
+
+  const mustRefuse = [
+    ['backup disabled', withAttribute('android:allowBackup', 'false')],
+    ['data rules attribute missing', withAttribute('android:dataExtractionRules', undefined)],
+    ['full-backup attribute missing', withAttribute('android:fullBackupContent', undefined)],
+    [
+      'data rules naming a file the plugin did not write',
+      withAttribute('android:dataExtractionRules', '@xml/secure_store_data_extraction_rules'),
+    ],
+    ['stash missing from the data rules', withData((xml) => xml.replace(stash, ''))],
+    ['SecureStore missing from the data rules', withData((xml) => xml.replace(secureStore, ''))],
+    ['auto-read window missing from the full backup', withFull((xml) => xml.replace(window, ''))],
+    [
+      'an extra include broadens the scope',
+      withData((xml) =>
+        xml.replace('<cloud-backup>', '<cloud-backup>\n    <include domain="file" path="."/>'),
+      ),
+    ],
+    [
+      'an include split across lines',
+      withData((xml) =>
+        xml.replace(
+          '<cloud-backup>',
+          '<cloud-backup>\n    <include\n      domain="file"\n      path="."/>',
+        ),
+      ),
+    ],
+    ['an exclusion commented out', withData((xml) => xml.replace(stash, `<!-- ${stash} -->`))],
+    [
+      'an exclusion moved between sections',
+      withData((xml) =>
+        xml.replace(stash, '').replace('</device-transfer>', `${stash}\n  </device-transfer>`),
+      ),
+    ],
+    [
+      'device transfer dropped',
+      withData((xml) => xml.replace(/<device-transfer>[\s\S]*<\/device-transfer>\n/, '')),
+    ],
+    [
+      'an extra transfer section',
+      withData((xml) =>
+        xml.replace(
+          '</data-extraction-rules>',
+          '  <cross-platform-transfer platform="ios">\n    <include domain="sharedpref" path="."/>\n  </cross-platform-transfer>\n</data-extraction-rules>',
+        ),
+      ),
+    ],
+    [
+      'a second cloud-backup section',
+      withData((xml) =>
+        xml.replace(
+          '</data-extraction-rules>',
+          '  <cloud-backup>\n    <include domain="file" path="."/>\n  </cloud-backup>\n</data-extraction-rules>',
+        ),
+      ),
+    ],
+    [
+      'device transfer renamed',
+      withData((xml) => xml.replaceAll('device-transfer>', 'cross-platform-transfer>')),
+    ],
+  ];
+  for (const [label, fixture] of mustRefuse) {
+    try {
+      await assertBackup(fixture, exclusions);
+      failures.push(`the backup fixture "${label}" should have been refused`);
+    } catch {
+      // Expected: the fixture is the leak this check exists to catch.
+    }
+  }
+}
+
+/**
+ * Asserts the backup exclusion in one resolved build.
+ *
+ * @param {object} config - The introspected config.
+ * @param {string} label - The build being described, for the failure message.
+ * @param {Map<string, string>} files - The rule files the plugin wrote.
+ * @param {string[]} exclusions - The expected `sharedpref:<file>` rules, sorted.
+ * @returns {Promise<boolean>} Whether the build passed.
+ */
+async function checkBackupRules(config, label, files, exclusions) {
+  try {
+    await assertBackup({ attributes: manifestOf(config).application[0].$, files }, exclusions);
+    return true;
+  } catch (error) {
+    failures.push(`${label}: ${error.message}`);
+    return false;
+  }
+}
+
+/**
  * Asserts what must hold however the build was configured.
  *
  * @param {object} config - The introspected config.
@@ -354,15 +678,25 @@ try {
     );
     process.exitCode = 1;
   } else {
+    const exclusions = excludedFiles()
+      .map((file) => `sharedpref:${file}`)
+      .sort();
+    const written = await writtenBackupRules();
+
     const shipped = resolveConfig(undefined);
     checkOptOutBuild(shipped);
     checkBothBuilds(shipped, 'default');
+    const shippedBackup = await checkBackupRules(shipped, 'default', written, exclusions);
 
     const optIn = resolveConfig('1');
     checkAutoReadBuild(optIn);
     checkBothBuilds(optIn, 'opted-in');
+    await checkBackupRules(optIn, 'opted-in', written, exclusions);
 
     checkVersionCode();
+    if (shippedBackup) {
+      await checkBackupHarness(shipped, written, exclusions);
+    }
 
     if (failures.length > 0) {
       console.error(
@@ -375,7 +709,8 @@ try {
     } else {
       console.log(
         'The resolved Android manifest wires up SMS auto-read in both build directions,\n' +
-          `routes the auto-read build to ${AUTO_READ_CHANNEL}, and ${VERSION_CODE_VARIABLE} is validated.`,
+          `routes the auto-read build to ${AUTO_READ_CHANNEL}, ${VERSION_CODE_VARIABLE} is validated,\n` +
+          'and the stash is excluded from backup and device transfer.',
       );
     }
   }

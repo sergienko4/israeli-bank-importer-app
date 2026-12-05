@@ -18,8 +18,10 @@
  * Turning the flag off also empties the stash, in the same native write, so
  * "not allowed to hold" and "still holding" cannot both be true.
  */
+import { isAutoReadBuild } from './otpAutoReadPermission';
+import { revokeOtpAutoRead } from './otpAutoReadStore';
 import { supersedeAutoReadWindow } from './otpAutoReadWindow';
-import { loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
+import { checkCapturePermission, loadBackgroundCaptureHoldAllowed } from './otpBackgroundGate';
 import { duringPairingChange, pairingChangeUnderway } from './otpPairingHold';
 import { stash } from './otpStashSource';
 
@@ -180,4 +182,76 @@ export async function forgetHeldMessages(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether a fresh read still finds the SMS grant withdrawn.
+ *
+ * @returns False for a grant the user restored and for one that cannot be read.
+ */
+async function grantStillRevoked(): Promise<boolean> {
+  return (await checkCapturePermission()) === 'revoked';
+}
+
+/**
+ * Drops the held messages and forces the flag off.
+ *
+ * The flag write also shuts the auto-read window and empties the stash. The
+ * close goes through {@link applyStashGate} rather than straight to the flag,
+ * so a sync that read the switches before the revocation cannot re-open it
+ * afterwards. Neither step takes the capture-switch turn, and neither rejects.
+ *
+ * @returns Once the flag has been written.
+ */
+async function closeCapture(): Promise<void> {
+  await forgetHeldMessages();
+  await applyStashGate(true);
+}
+
+/**
+ * Repairs the device after Android took the SMS grant away, if it needs it.
+ *
+ * The setting is stored off first, so the next launch and the settings card
+ * agree with the grant even if a later step fails. That store decides inside
+ * the switch turn and does nothing when auto-read is already off or the grant
+ * is back, and then nothing else here runs either. Capture is closed in that
+ * same turn, also when the store fails and the setting may still say on, so
+ * an enable the user queues behind the repair syncs after the close rather
+ * than being overtaken by it.
+ *
+ * @returns True when it forced the flag off.
+ */
+async function repairRevokedGrant(): Promise<boolean> {
+  if (!isAutoReadBuild()) return false;
+  return revokeOtpAutoRead(grantStillRevoked, closeCapture);
+}
+
+/**
+ * Repairs the device after Android took the SMS grant away.
+ *
+ * Runs outside the capture-switch turn: the store it makes takes that turn,
+ * and nesting it would deadlock.
+ *
+ * @returns True when it closed capture; false when the setting was already off,
+ *   the grant is back or cannot be read, or this build has no receiver.
+ */
+export function revokeCapture(): Promise<boolean> {
+  return repairRevokedGrant();
+}
+
+/**
+ * Brings the device in line with the SMS grant and the switches at startup.
+ *
+ * A revocation is repaired first. Otherwise the flag is synced from the
+ * switches; after a repair it is not, because that sync would re-read what the
+ * repair just decided and, on a read that failed, could re-open the flag.
+ *
+ * An unknown grant is deliberately not repaired: a check that could not run is
+ * not evidence the user withdrew anything, and the hold flag must survive it.
+ *
+ * @returns Nothing; the next send or launch looks again.
+ */
+export async function reconcileCapturePermission(): Promise<void> {
+  if ((await checkCapturePermission()) === 'revoked' && (await repairRevokedGrant())) return;
+  await applyStashGate();
 }

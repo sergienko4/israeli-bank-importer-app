@@ -22,10 +22,11 @@
  * The grant is the fourth. It is the one condition that can make every other
  * answer a lie, so only its explicit answer reaches the hold flag:
  *
- * - `revoked` means Android says the app may not receive SMS. The native hold
- *   flag is closed and the held messages are dropped: nothing can spend them
- *   any more. The hold flag reads the grant itself, so it stays closed while
- *   the stored auto-read setting still reads on.
+ * - `revoked` means Android says the app may not receive SMS. The stored
+ *   auto-read setting is repaired to off, the native hold flag is closed, and
+ *   the held messages are dropped. Nothing can spend them any more. The hold
+ *   flag reads the grant itself, so it stays closed even when that repair
+ *   could not be saved.
  * - `unknown` means the grant could not be determined, or another condition
  *   simply does not allow a send. The send is refused, but the hold flag and
  *   the held messages are left exactly as they were: a failed check is not
@@ -45,9 +46,8 @@ import { loadOtpChannelIsApp } from './otpChannelStore';
 /**
  * What the grant and the switches together say about a background send.
  *
- * Both `revoked` and `unknown` refuse a send. They are kept apart because only
- * `revoked` is Android's own answer; `unknown` is the fail-closed answer for a
- * check that could not run or any other condition that is off.
+ * `revoked` is the only state that changes anything on disk; `unknown` is the
+ * fail-closed answer that leaves the hold flag alone.
  */
 export type CaptureState = 'allowed' | 'revoked' | 'unknown';
 
@@ -143,8 +143,9 @@ export async function loadBackgroundCaptureAllowed(): Promise<CaptureState> {
 /**
  * Whether a background send may start, as a plain boolean.
  *
- * Used where the caller only needs the answer (a token renewal or a drain
- * gate): a revoked grant refuses exactly as an unknown one does.
+ * Used where the caller only needs the answer (a token renewal or a drain gate)
+ * and has no repair to do: a revoked grant is left for the send path or startup
+ * to repair, and an unknown one simply refuses.
  *
  * @returns True only for the full `allowed` state.
  */
@@ -190,9 +191,11 @@ export async function captureSendAllowed(): Promise<boolean> {
  * has already stopped waiting.
  *
  * The grant is read in the same step, and anything short of granted refuses
- * without touching the hold flag or the held messages. A switch read that
- * fails counts as off: letting its error through would read as a send whose
- * fate is unknown, and spend a code that never left the device.
+ * without touching the hold flag or the held messages. Repairing a revocation
+ * is the caller's job, done when it woke: the repair saves a switch, which
+ * would wait on the very turn this check runs in. A switch read that fails
+ * counts as off: letting its error through would read as a send whose fate is
+ * unknown, and spend a code that never left the device.
  *
  * @param send - The code, the request it answers, the session it goes over,
  *   the caller's claim on its start, and the persisted claim to take or release.

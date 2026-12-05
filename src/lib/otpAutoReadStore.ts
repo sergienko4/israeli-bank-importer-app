@@ -56,14 +56,16 @@ export async function saveOtpAutoRead(enabled: boolean): Promise<void> {
 }
 
 /**
- * Stores auto-read off because Android withdrew the SMS grant behind it.
+ * Stores auto-read off because capture can no longer run behind it, as when
+ * Android withdrew the SMS grant or the receiver refused the hold.
  *
  * Unlike a save, this decides inside the switch turn. The stored value and the
  * grant are both re-read there, so a user who restored the grant and turned
  * auto-read back on while this waited is not overruled by a stale refusal, and
  * a setting that is already off is not rewritten on every drain.
  *
- * @param stillRevoked - Re-reads whether the grant is still withdrawn.
+ * @param stillRevoked - Re-reads whether that reason still holds, such as the
+ *   grant still being withdrawn.
  * @param close - Shuts capture down once the setting is stored off, or once the
  *   store fails and it cannot tell. It runs in the same turn, so a switch the
  *   user turns back on behind it syncs after the close instead of being

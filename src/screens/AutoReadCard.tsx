@@ -16,7 +16,7 @@ import { haptics } from '../lib/haptics';
 import { checkReceiveSms, requestReceiveSms } from '../lib/otpAutoReadPermission';
 import { loadOtpAutoRead, saveOtpAutoRead } from '../lib/otpAutoReadStore';
 import { resolveAutoRead, setAutoReadEnabled, settledSwitchState } from '../lib/otpAutoReadToggle';
-import { applyStashGate, revokeCapture } from '../lib/otpStashGate';
+import { applyStashGate, revokeCapture, withdrawUnheldAutoRead } from '../lib/otpStashGate';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing } from '../theme/tokens';
 
@@ -56,14 +56,25 @@ export function AutoReadCard(): ReactElement {
       // preference hearing about it, so the resolve may hand the stored value
       // and the native flag to the shared repair before answering — hence the
       // second guard, taken after the writes rather than before them.
+      const gate = { pushed: true };
       const on = await resolveAutoRead({
         stored: loadOtpAutoRead,
         granted: checkReceiveSms,
         revoke: revokeCapture,
-        applyGate: applyStashGate,
+        applyGate: async () => {
+          gate.pushed = (await applyStashGate()).pushed;
+          return gate;
+        },
       });
-      if (active && !toggled.current) {
+      // An opt-in the receiver could not take holds nothing, so it is withdrawn
+      // as a refused enable is, unless a tap or a newer card has decided the
+      // switch since. Checked before the turn too: a failed read inside it
+      // closes capture without asking.
+      const untouched = (): boolean => active && !toggled.current;
+      const withdrawn = !gate.pushed && untouched() && (await withdrawUnheldAutoRead(untouched));
+      if (untouched()) {
         setEnabled(on);
+        if (withdrawn) setError(NOT_HELD);
       }
     };
     void run();

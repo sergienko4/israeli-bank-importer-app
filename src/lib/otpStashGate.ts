@@ -256,6 +256,23 @@ export function revokeCapture(): Promise<boolean> {
 }
 
 /**
+ * Stores auto-read off because the receiver could not take the hold it asks for.
+ *
+ * Left on, the window reader and the capture mode would keep reading codes
+ * behind a switch that shows off. Like the grant repair, it decides inside the
+ * switch turn: a setting already off is not rewritten, and a tap that began
+ * after the caller read the setting keeps its own answer.
+ *
+ * Runs outside the capture-switch turn, for the same reason as the repair.
+ *
+ * @param untouched - Whether no tap has changed the switch since it was read.
+ * @returns True when it closed capture.
+ */
+export function withdrawUnheldAutoRead(untouched: () => boolean): Promise<boolean> {
+  return revokeOtpAutoRead(() => Promise.resolve(untouched()), closeCapture);
+}
+
+/**
  * Brings the device in line with the SMS grant and the switches at startup.
  *
  * A revocation is repaired first. Otherwise the flag is synced from the

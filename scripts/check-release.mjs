@@ -3580,10 +3580,12 @@ function cachesDependencies(step, actions, seen = new Set()) {
  * Asserts that no privileged job restores the npm cache and no refresh job
  * saves one. The cache is scoped by ref, so every run on main shares it; the
  * refresh installs versions nobody has reviewed yet, on main, and npm does not
- * re-verify everything it reads back. The shared Node setup must honor the
- * input that turns its cache off. The native check must declare that input as
- * a boolean, forward it, and cache nothing else, since its jobs are judged only
- * here. A local action the check cannot read counts as caching.
+ * re-verify everything it reads back. The shared Node setup must stay a
+ * composite whose setup-node step honors the input that turns its cache off,
+ * since every caller is judged by that input alone. The native check must
+ * declare that input as a boolean, forward it, and cache nothing else, since
+ * its jobs are judged only here. A local action the check cannot read counts
+ * as caching.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
  * @param {Map<string, any>} actions - Every local composite action.
@@ -3628,15 +3630,20 @@ function checkPrivilegedCache(workflows, actions) {
       `${PR_CHECK} job ${jobId} must forward its cache input to ${NODE_ACTION} and cache nothing else`,
     );
   }
+  // The exemption above holds only for a composite whose steps the check can
+  // read: the runner ignores the steps of any other kind of action, and one
+  // without the mapped setup-node step has no switch the input could turn off.
   const action = actions.get(NODE_ACTION);
-  const steps = action?.runs?.steps ?? [];
+  const steps = Array.isArray(action?.runs?.steps) ? action.runs.steps : [];
   const mapped = (step) =>
     String(step.uses ?? '').startsWith('actions/setup-node@') &&
     step.with?.cache === NODE_CACHE_SWITCH &&
     step.with?.['package-manager-cache'] === NODE_PACKAGE_MANAGER_SWITCH;
   check(
     rule,
-    action?.inputs?.cache !== undefined &&
+    action?.runs?.using === 'composite' &&
+      action.inputs?.cache !== undefined &&
+      steps.some(mapped) &&
       steps.every((step) => mapped(step) || !cachesDependencies(step, actions)),
     `${NODE_ACTION} action must map its cache input onto setup-node's cache and package-manager-cache`,
   );
@@ -6830,6 +6837,27 @@ const FIXTURES = [
     },
   },
   {
+    name: 'node setup becomes a JavaScript action',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      // The runner ignores the steps of a non-composite action, so the mapped
+      // step left behind proves nothing about what the action runs.
+      Object.assign(actions.get(NODE_ACTION).runs, { using: 'node24', main: 'index.js' });
+    },
+  },
+  {
+    name: 'node setup drops its setup-node step',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      const { runs } = actions.get(NODE_ACTION);
+      runs.steps = runs.steps.filter(
+        (step) => !String(step.uses ?? '').startsWith('actions/setup-node@'),
+      );
+    },
+  },
+  {
     name: 'standard build runs the Node setup from the tag',
     rule: 'release tooling',
     message:
@@ -6956,7 +6984,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 246;
+const MIN_FIXTURES = 248;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

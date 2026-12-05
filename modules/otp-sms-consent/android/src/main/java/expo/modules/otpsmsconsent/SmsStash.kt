@@ -19,6 +19,13 @@ private const val KEY_ENABLED = "enabled"
 /** How long a held message stays eligible. Matches the auto-read window cap. */
 private const val TTL_MILLIS = 10L * 60L * 1000L
 
+/**
+ * How far past now a held message may be dated and still be read. [SmsStash.put]
+ * dates nothing in the future, so this only absorbs the wall clock stepping
+ * back after a message was held, which would otherwise discard the only copy.
+ */
+private const val CLOCK_SKEW_MILLIS = 60L * 1000L
+
 /** The most messages held at once. The oldest is evicted to make room. */
 private const val MAX_ENTRIES = 10
 
@@ -174,14 +181,19 @@ internal object SmsStash {
    * the message is then not held at all.
    *
    * @param context used to reach the app's private preferences.
+   * @param nowMillis the current wall-clock time.
    * @param read decodes the message, or returns null when there is none to hold.
    * @return whether the message is held after this call.
    */
-  fun hold(context: Context, read: () -> Arrival?): Boolean {
+  fun hold(
+    context: Context,
+    nowMillis: Long = System.currentTimeMillis(),
+    read: () -> Arrival?,
+  ): Boolean {
     val (owner, mark) = synchronized(this) { connectionId(context) to wipeMark() }
     if (owner.isEmpty()) return false
     val arrival = read() ?: return false
-    return put(context, owner, mark, arrival)
+    return put(context, owner, mark, arrival, nowMillis)
   }
 
   /**
@@ -196,10 +208,16 @@ internal object SmsStash {
    * @param owner the pairing the message was captured under.
    * @param mark what [wipeMark] returned when the message was read.
    * @param arrival the message.
+   * @param nowMillis the current wall-clock time.
    * @return whether the message is held after this call.
    */
-  fun putFor(context: Context, owner: String, mark: String, arrival: Arrival): Boolean =
-    put(context, owner, mark, arrival)
+  fun putFor(
+    context: Context,
+    owner: String,
+    mark: String,
+    arrival: Arrival,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Boolean = put(context, owner, mark, arrival, nowMillis)
 
   /**
    * Keeps one message, ignoring a message already held.
@@ -210,19 +228,30 @@ internal object SmsStash {
    * is not kept when the stash was wiped while it was read, when it is already
    * past its lifetime, or when a full stash holds only newer messages.
    *
+   * The sender's network sets the timestamp and can date a message in the
+   * future. Such a message is held as arriving now, so a forged value can
+   * neither stretch its lifetime nor sort it ahead of every real message.
+   *
    * @return whether the message is held after this call.
    */
   @Synchronized
-  private fun put(context: Context, owner: String, mark: String, arrival: Arrival): Boolean {
+  private fun put(
+    context: Context,
+    owner: String,
+    mark: String,
+    arrival: Arrival,
+    now: Long,
+  ): Boolean {
     if (owner.isEmpty() || mark != wipeMark() || owner != connectionId(context)) return false
-    val now = System.currentTimeMillis()
     // Read first: it prunes expired bodies even when this one is refused.
     val live = all(context, now)
-    if (!isLive(arrival.receivedAt, now)) return false
+    val receivedAt = arrival.receivedAt.coerceAtMost(now)
+    if (!isLive(receivedAt, now)) return false
+    // The id keeps the network's timestamp, so a redelivered broadcast still
+    // matches the copy held at its first, earlier clamp.
     val id = identify(owner, arrival)
     if (live.any { it.id == id }) return true
-    val entry =
-      StashEntry(id, arrival.body, arrival.sender, arrival.receivedAt, emptyList(), owner)
+    val entry = StashEntry(id, arrival.body, arrival.sender, receivedAt, emptyList(), owner)
     val kept = (live + entry).sortedBy { it.receivedAt }.takeLast(MAX_ENTRIES)
     if (kept.none { it.id == id }) return false
     write(context, kept)
@@ -233,7 +262,9 @@ internal object SmsStash {
    * Every message still inside its lifetime, oldest first.
    *
    * Expired entries are dropped from storage as a side effect, so a stash that
-   * is read at all never keeps a message past its deadline.
+   * is read at all never keeps a message past its deadline. So are entries
+   * dated more than [CLOCK_SKEW_MILLIS] after now, which a build before the
+   * clamp in [put] could store.
    *
    * @param context used to reach the app's private preferences.
    * @param nowMillis the current wall-clock time.
@@ -303,7 +334,8 @@ internal object SmsStash {
     check(written) { "The held messages could not be cleared." }
   }
 
-  private fun isLive(receivedAt: Long, nowMillis: Long) = nowMillis - receivedAt < TTL_MILLIS
+  private fun isLive(receivedAt: Long, nowMillis: Long) =
+    receivedAt <= nowMillis + CLOCK_SKEW_MILLIS && nowMillis - receivedAt < TTL_MILLIS
 
   private fun identify(owner: String, arrival: Arrival): String {
     val material =

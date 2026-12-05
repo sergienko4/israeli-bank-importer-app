@@ -1,6 +1,7 @@
 import {
   liveStashEntries,
   selectStashedCode,
+  STASH_CLOCK_SKEW_MS,
   STASH_SPENT,
   STASH_TTL_MS,
   stashedCopiesOf,
@@ -38,6 +39,18 @@ describe('liveStashEntries', () => {
 
   it('drops an entry older than the window', () => {
     expect(liveStashEntries([entry({ receivedAt: NOW - STASH_TTL_MS - 1 })], NOW)).toHaveLength(0);
+  });
+
+  it('keeps an entry dated ahead by no more than the clock-skew allowance', () => {
+    expect(liveStashEntries([entry({ receivedAt: NOW + STASH_CLOCK_SKEW_MS })], NOW)).toHaveLength(
+      1,
+    );
+  });
+
+  it('drops an entry dated further ahead than the clock-skew allowance', () => {
+    expect(
+      liveStashEntries([entry({ receivedAt: NOW + STASH_CLOCK_SKEW_MS + 1 })], NOW),
+    ).toHaveLength(0);
   });
 
   it('returns nothing for an empty stash', () => {

@@ -205,6 +205,14 @@ class SmsStashConcurrencyTest {
   private fun passFor(owner: String, mark: String = SmsStash.wipeMark()) =
     SmsStash.putFor(context, owner, mark, Arrival(BANK, now, OLD_CODE))
 
+  /** A stored stash, as a build before the clamp could write it, dated an hour ahead. */
+  private fun futureEntries(count: Int) =
+    (0 until count).joinToString(",", "[", "]") { index ->
+      "{\"id\":\"future-$index\",\"body\":\"$OLD_CODE\",\"sender\":\"$BANK\"," +
+        "\"receivedAt\":${now + 60 * MINUTE_MILLIS + index},\"attempted\":[]," +
+        "\"connectionId\":\"$PAIRING_ID\"}"
+    }
+
   /** Holds a message a merged start was passed, the way the service does. */
   private fun holdPassed(sentAt: Long): Boolean {
     val passed = checkNotNull(passedMessage(OLD_CODE, PAIRING_ID, SmsStash.wipeMark(), BANK, sentAt))
@@ -448,6 +456,54 @@ class SmsStashConcurrencyTest {
 
     assertFalse(hold(now - 12 * MINUTE_MILLIS, NEW_CODE))
     assertFalse(stashPrefs.getString(ENTRIES_KEY, "").orEmpty().contains(OLD_CODE))
+  }
+
+  @Test
+  fun `a future network timestamp is held as the time it arrived`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+
+    assertTrue(SmsStash.hold(context, now) { Arrival(BANK, now + 60 * MINUTE_MILLIS, OLD_CODE) })
+
+    assertEquals(now, SmsStash.all(context, now).single().receivedAt)
+    assertEquals(emptyList<StashEntry>(), SmsStash.all(context, now + 10 * MINUTE_MILLIS))
+  }
+
+  @Test
+  fun `a future-dated message delivered twice is held once, at its first arrival`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    val later = now + 5_000L
+
+    assertTrue(SmsStash.hold(context, now) { Arrival(BANK, now + 60 * MINUTE_MILLIS, OLD_CODE) })
+    // Each delivery is clamped to its own arrival; the id must not follow it.
+    assertTrue(SmsStash.hold(context, later) { Arrival(BANK, now + 60 * MINUTE_MILLIS, OLD_CODE) })
+
+    assertEquals(now, SmsStash.all(context, later).single().receivedAt)
+  }
+
+  @Test
+  fun `a held message outlives the clock stepping back a little`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    assertTrue(SmsStash.hold(context, now) { Arrival(BANK, now, OLD_CODE) })
+
+    assertEquals(listOf(OLD_CODE), SmsStash.all(context, now - MINUTE_MILLIS).map { it.body })
+    assertEquals(emptyList<StashEntry>(), SmsStash.all(context, now - MINUTE_MILLIS - 1))
+  }
+
+  @Test
+  fun `a future entry left by an older build is dropped on read`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    stashPrefs.edit().putString(ENTRIES_KEY, futureEntries(1)).apply()
+
+    assertEquals(emptyList<String>(), heldBodies())
+  }
+
+  @Test
+  fun `future entries left by an older build cannot evict a real arrival`() {
+    SmsStash.setEnabled(context, true, PAIRING_ID)
+    stashPrefs.edit().putString(ENTRIES_KEY, futureEntries(10)).apply()
+
+    assertTrue(holdNew())
+    assertEquals(listOf(NEW_CODE), heldBodies())
   }
 
   @Test

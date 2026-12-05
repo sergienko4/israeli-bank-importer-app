@@ -188,11 +188,15 @@ describe('pairing changes on the screen (property)', () => {
             const asked = screenPairing;
             const shown = importer.sessionOf(screen);
             const outcome = await refreshConnection(asked);
-            if (outcome.status === 'superseded' || currentPairing() !== asked) return;
+            // A renewal may only hand back the pairing it was asked for. Judged
+            // before the stale check, since a renewal that spent a successor's
+            // token is exactly the one whose answer arrives after the change.
             if (outcome.status === 'refreshed') {
-              // A renewal may only hand back the pairing it was asked for.
               const renewed = importer.sessionOf(outcome.connection);
               if (renewed !== shown) strays.push(renewed);
+            }
+            if (outcome.status === 'superseded' || currentPairing() !== asked) return;
+            if (outcome.status === 'refreshed') {
               screen = outcome.connection;
               screenPairing = outcome.pairing;
             } else if (outcome.status === 'ended' && (await dropConnection(outcome.pairing))) {

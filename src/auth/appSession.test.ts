@@ -174,25 +174,32 @@ describe('refreshConnection when the user unlocks', () => {
     expect(mockedRefresh).not.toHaveBeenCalledWith(CONNECTION.baseUrl, CONNECTION.refreshToken);
   });
 
-  it('spends nothing for a sign-in that landed during biometrics', async () => {
-    // The screen asked to renew the pairing it showed. Renewing the sign-in
-    // that replaced it would spend that pairing's token, and a failure would
-    // end it, for a request it never made.
-    let finishUnlock: (value: { status: 'success' }) => void = () => undefined;
-    mockedUnlock.mockReturnValue(
-      new Promise<{ status: 'success' }>((resolve) => {
-        finishUnlock = resolve;
-      }),
-    );
-    const pending = refreshConnection(currentPairing());
+  it.each([
+    ['approved', { status: 'success' as const }],
+    ['refused', { status: 'failed' as const }],
+    ['unavailable', { status: 'unsupported' as const }],
+  ])(
+    'answers superseded when a sign-in lands while the prompt is up and it is %s',
+    async (_label, answer) => {
+      // The screen asked to renew the pairing it showed. Renewing the sign-in
+      // that replaced it would spend that pairing's token, and declining or
+      // ending would describe a pairing the user has already replaced.
+      let finishUnlock: (value: typeof answer) => void = () => undefined;
+      mockedUnlock.mockReturnValue(
+        new Promise<typeof answer>((resolve) => {
+          finishUnlock = resolve;
+        }),
+      );
+      const pending = refreshConnection(currentPairing());
 
-    await adoptConnection(SIGNED_IN_ELSEWHERE);
-    mockedRead.mockResolvedValue({ state: 'paired', connection: SIGNED_IN_ELSEWHERE });
-    finishUnlock({ status: 'success' });
+      await adoptConnection(SIGNED_IN_ELSEWHERE);
+      mockedRead.mockResolvedValue({ state: 'paired', connection: SIGNED_IN_ELSEWHERE });
+      finishUnlock(answer);
 
-    await expect(pending).resolves.toEqual({ status: 'superseded' });
-    expect(mockedRefresh).not.toHaveBeenCalled();
-  });
+      await expect(pending).resolves.toEqual({ status: 'superseded' });
+      expect(mockedRefresh).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['a sign-in', () => adoptConnection(SIGNED_IN_ELSEWHERE)],

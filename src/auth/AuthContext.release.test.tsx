@@ -10,7 +10,7 @@
  * Disconnect and a new sign-in have landed must leave the new pairing alone.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import type { ReactElement } from 'react';
+import { type ReactElement, useEffect } from 'react';
 import { Pressable, Text } from 'react-native';
 
 import { unregisterDeviceUnattended } from '../api/deviceRegistration';
@@ -434,6 +434,48 @@ describe('a renewal that outlived its pairing', () => {
     expect(mockedRefresh).toHaveBeenCalledTimes(2);
     answerCurrent({ status: 'declined', message: 'Unlock to reconnect to your importer.' });
     await settle();
+  });
+
+  it('lets a request from a replaced pairing leave the current renewal shared', async () => {
+    // A handler captured before the re-pair can still fire. Its pairing is gone,
+    // so it must not take the slot from the current pairing's renewal, or the
+    // next request would wait behind it and prompt a second time.
+    const kept: { renew: (() => Promise<unknown>) | null } = { renew: null };
+    function Keeper(): null {
+      const { connection, reauthenticate } = useAuth();
+      useEffect(() => {
+        if (connection !== null) kept.renew ??= reauthenticate;
+      }, [connection, reauthenticate]);
+      return null;
+    }
+    let answerCurrent: (outcome: RefreshOutcome) => void = () => undefined;
+    await render(
+      <AuthProvider>
+        <Keeper />
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('connected');
+    await fireEvent.press(screen.getByText('disconnect'));
+    await screen.findByText('disconnected');
+    await fireEvent.press(screen.getByText('connect'));
+    await screen.findByText('connected');
+    mockedRefresh.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerCurrent = resolve;
+        }),
+    );
+
+    await fireEvent.press(screen.getByText('renew'));
+    await act(() => {
+      void kept.renew?.();
+    });
+    await fireEvent.press(screen.getByText('renew'));
+    answerCurrent({ status: 'declined', message: 'Unlock to reconnect to your importer.' });
+    await settle();
+
+    expect(mockedRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('leaves the pairing alone when a renewal reports it superseded', async () => {

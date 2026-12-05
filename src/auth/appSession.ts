@@ -146,6 +146,9 @@ export async function refreshConnection(expected: number): Promise<RefreshOutcom
   }
   const pairing = signIns;
   const unlock = await authenticateBiometric('Unlock to reconnect to your importer');
+  if (currentPairing() !== expected) {
+    return SUPERSEDED;
+  }
   if (unlock.status === 'unsupported') {
     return { status: 'ended', message: 'Set up a screen lock to stay signed in.', pairing };
   }

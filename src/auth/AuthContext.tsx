@@ -234,7 +234,9 @@ interface Renewal {
  * Requests from one pairing share a single prompt. A renewal for an earlier
  * pairing can still be running after a re-pair; the current pairing does not
  * take that renewal's answer, but it waits for it to finish first so the user
- * is never shown two prompts at once.
+ * is never shown two prompts at once. Generations only grow, so a request from
+ * a pairing older than the running renewal's has nothing left to renew and
+ * leaves the slot alone.
  * @param slot - Holds the renewal under way, if any.
  * @param pairing - The pairing generation to renew.
  * @param start - Starts a renewal for that pairing.
@@ -248,6 +250,9 @@ function joinRenewal(
   const running = slot.current;
   if (running?.pairing === pairing) {
     return running.result;
+  }
+  if (running !== null && pairing < running.pairing) {
+    return Promise.resolve(null);
   }
   const before = running ? running.result.catch(() => null) : Promise.resolve(null);
   const result: Promise<Session | null> = before

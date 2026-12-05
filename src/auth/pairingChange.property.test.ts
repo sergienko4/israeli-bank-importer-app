@@ -7,19 +7,22 @@
  * portal must never see a refresh token twice, storage and screen must end on
  * the pairing the user last chose, and no held code may outlive the pairing it
  * was captured for, because draining it later would send it to another one.
+ * A pairing the screen still shows must stay renewable, even after a sign-in
+ * or Disconnect that failed to write changed the pairing number under it.
  */
 import * as fc from 'fast-check';
 
 import { type AppTokens, refreshTokens, SessionEndedError } from '../api/appTokens';
 import { authenticateBiometric } from '../lib/biometrics';
 import { forgetHeldMessages } from '../lib/otpStashGate';
-import { adoptConnection, dropConnection, refreshConnection } from './appSession';
+import { adoptConnection, dropConnection, refreshConnection, settledPairing } from './appSession';
 import {
   clearConnection,
   type Connection,
   readConnection,
   saveConnection,
 } from './connectionStore';
+import { currentPairing } from './pairingGeneration';
 import { processLedger } from './tokenLedger';
 
 jest.mock('../api/appTokens', () => ({
@@ -126,17 +129,21 @@ describe('pairing changes on the screen (property)', () => {
           ops: fc.array(opArb, { minLength: 1, maxLength: 6 }),
           loadFailures: fc.array(fc.boolean(), { maxLength: 8 }),
           saveFailures: fc.array(fc.boolean(), { maxLength: 8 }),
+          clearFailures: fc.array(fc.boolean(), { maxLength: 4 }),
         }),
-        async (s, { ops, loadFailures, saveFailures }) => {
+        async (s, { ops, loadFailures, saveFailures, clearFailures }) => {
           processLedger.forget();
           const importer = portal();
           const initial = importer.signIn(IMPORTER_A);
           let stored: Connection | null = initial;
           let screen: Connection | null = initial;
+          let screenPairing = currentPairing();
           let expected = importer.sessionOf(initial);
           let held: (number | null)[] = [];
+          const strays: (number | null)[] = [];
           const unreadable = [...loadFailures];
           const unwritable = [...saveFailures];
+          const undeletable = [...clearFailures];
           const unlocks: boolean[] = [];
 
           const later = <T>(effect: () => T): Promise<T> =>
@@ -158,6 +165,7 @@ describe('pairing changes on the screen (property)', () => {
           );
           mockedClear.mockImplementation(() =>
             later(() => {
+              if (undeletable.shift() === true) throw new Error('Keystore unavailable.');
               stored = null;
             }),
           );
@@ -175,35 +183,69 @@ describe('pairing changes on the screen (property)', () => {
             return later(() => (approved ? { status: 'success' } : { status: 'failed' }));
           });
 
-          // Mirrors AuthContext: an ended renewal drops only the pairing it
-          // judged, and the screen lets go only when that drop happened.
+          // Mirrors AuthContext: a change that failed to write relabels the
+          // pairing the screen still shows, unless another change landed since.
+          const relabel = async (): Promise<void> => {
+            const pairing = await settledPairing();
+            if (screen !== null && currentPairing() === pairing) screenPairing = pairing;
+          };
+          const drop = async (pairing?: number): Promise<boolean> => {
+            try {
+              return await dropConnection(pairing);
+            } catch {
+              await relabel();
+              return false;
+            }
+          };
+
+          // Mirrors AuthContext: a renewal renews only the pairing the screen
+          // showed when it began, and its answer is ignored once that pairing
+          // was replaced. An ended renewal drops only the pairing it judged,
+          // and the screen lets go only when that drop happened.
+          const unlock = async (approved: boolean): Promise<void> => {
+            if (screen === null) return;
+            unlocks.push(approved);
+            const asked = screenPairing;
+            const shown = importer.sessionOf(screen);
+            const outcome = await refreshConnection(asked);
+            // A renewal may only hand back the pairing it was asked for. Judged
+            // before the stale check, since a renewal that spent a successor's
+            // token is exactly the one whose answer arrives after the change.
+            if (outcome.status === 'refreshed') {
+              const renewed = importer.sessionOf(outcome.connection);
+              if (renewed !== shown) strays.push(renewed);
+            }
+            if (outcome.status === 'superseded' || currentPairing() !== asked) return;
+            if (outcome.status === 'refreshed') {
+              screen = outcome.connection;
+              screenPairing = outcome.pairing;
+            } else if (outcome.status === 'ended' && (await drop(outcome.pairing))) {
+              screen = null;
+              expected = null;
+            }
+          };
+
           const run = async (op: Op): Promise<void> => {
             switch (op.kind) {
-              case 'unlock': {
-                if (screen === null) return;
-                unlocks.push(op.approved);
-                const outcome = await refreshConnection();
-                if (outcome.status === 'refreshed') {
-                  screen = outcome.connection;
-                } else if (outcome.status === 'ended' && (await dropConnection(outcome.pairing))) {
+              case 'unlock':
+                await unlock(op.approved);
+                return;
+              case 'disconnect':
+                if (await drop()) {
                   screen = null;
                   expected = null;
                 }
-                return;
-              }
-              case 'disconnect':
-                await dropConnection();
-                screen = null;
-                expected = null;
                 return;
               case 'connect': {
                 const next = await later(() => importer.signIn(op.baseUrl));
                 try {
                   await adoptConnection(next);
                 } catch {
+                  await relabel();
                   return;
                 }
                 screen = next;
+                screenPairing = currentPairing();
                 expected = importer.sessionOf(next);
                 return;
               }
@@ -218,15 +260,50 @@ describe('pairing changes on the screen (property)', () => {
 
           // Read through a function: the ops reassign these inside closures,
           // which the compiler's narrowing from the declarations cannot see.
-          const settled = () => ({ stored, screen, held });
+          const settled = () => ({ stored, screen, screenPairing, held });
           const end = settled();
           expect(importer.replays).toEqual([]);
+          expect(strays).toEqual([]);
           expect(importer.sessionOf(end.stored)).toBe(expected);
           expect(importer.sessionOf(end.screen)).toBe(expected);
           expect(end.held.filter((owner) => owner !== expected)).toEqual([]);
+          if (end.screen !== null) expect(end.screenPairing).toBe(currentPairing());
         },
       ),
       { numRuns: 1000 },
     );
+  });
+});
+
+describe('the pairing number a failed change leaves', () => {
+  it('is read only once a change already under way has finished writing', async () => {
+    let finishSave: () => void = () => undefined;
+    mockedSave.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+    mockedForgetHeld.mockResolvedValue(true);
+    const adopting = adoptConnection({
+      baseUrl: IMPORTER_B,
+      accessToken: 'access-b',
+      refreshToken: 'refresh-b',
+      expiresAt: NOW + TOKEN_TTL,
+    });
+    let read: number | null = null;
+    const settled = settledPairing().then((pairing) => {
+      read = pairing;
+      return pairing;
+    });
+
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(read).toBeNull();
+    finishSave();
+    await adopting;
+
+    await expect(settled).resolves.toBe(currentPairing());
   });
 });

@@ -33,11 +33,12 @@ import {
   adoptConnection,
   dropConnection,
   ensureConnectionId,
-  isExpiring,
   refreshConnection,
   restoreConnection,
+  settledPairing,
   toSession,
 } from './appSession';
+import { connectionRenewal } from './connectionRenewal';
 import { type Connection, migrateLegacySecrets } from './connectionStore';
 import { currentPairing } from './pairingGeneration';
 
@@ -222,6 +223,65 @@ function useOwnedConnection(): OwnedConnectionState {
   return { connection, publish, latest };
 }
 
+/** A renewal under way and the pairing generation it renews. */
+interface Renewal {
+  readonly pairing: number;
+  readonly result: Promise<Session | null>;
+}
+
+/**
+ * Joins the renewal already under way for a pairing, or starts one for it.
+ *
+ * Requests from one pairing share a single prompt. A renewal for an earlier
+ * pairing can still be running after a re-pair; the current pairing does not
+ * take that renewal's answer, but it waits for it to finish first so the user
+ * is never shown two prompts at once. Generations only grow, so a request from
+ * a pairing older than the running renewal's has nothing left to renew and
+ * leaves the slot alone.
+ * @param slot - Holds the renewal under way, if any.
+ * @param pairing - The pairing generation to renew.
+ * @param start - Starts a renewal for that pairing.
+ * @returns The renewed session, or null when the pairing was not renewed.
+ */
+function joinRenewal(
+  slot: { current: Renewal | null },
+  pairing: number,
+  start: (pairing: number) => Promise<Session | null>,
+): Promise<Session | null> {
+  const running = slot.current;
+  if (running?.pairing === pairing) {
+    return running.result;
+  }
+  if (running !== null && pairing < running.pairing) {
+    return Promise.resolve(null);
+  }
+  const before = running ? running.result.catch(() => null) : Promise.resolve(null);
+  const result: Promise<Session | null> = before
+    .then(() => start(pairing))
+    .finally(() => {
+      if (slot.current?.result === result) {
+        slot.current = null;
+      }
+    });
+  slot.current = { pairing, result };
+  return result;
+}
+
+/**
+ * Waits for a pairing change, settling the screen before reporting a failure.
+ * @param change - The sign-in or Disconnect under way.
+ * @param settle - Brings the screen in line with what the failure left.
+ * @returns What the change returned.
+ */
+async function settleOnFailure<T>(change: Promise<T>, settle: () => Promise<void>): Promise<T> {
+  try {
+    return await change;
+  } catch (error: unknown) {
+    await settle();
+    throw error;
+  }
+}
+
 /**
  * Removes the secrets an older version left behind, without letting a failed
  * delete hide a connection that is still perfectly good.
@@ -246,7 +306,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
   const { connection, publish, latest } = useOwnedConnection();
   const [sessionExpired, setSessionExpired] = useState(false);
   const [endedReason, setEndedReason] = useState<string | null>(null);
-  const inFlight = useRef<Promise<Session | null> | null>(null);
+  const inFlight = useRef<Renewal | null>(null);
   const enqueuePush = usePushQueue();
 
   useEffect(() => {
@@ -261,12 +321,22 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       });
   }, [publish]);
 
+  // A sign-in or Disconnect that failed to write has still changed the pairing
+  // number, so the pairing the screen keeps takes the number it now answers to,
+  // or no renewal would accept it again. A change that landed since owns the
+  // screen, and a pairing the screen had already let go of stays gone.
+  const relabel = useCallback(async () => {
+    const pairing = await settledPairing();
+    const shown = latest();
+    if (shown !== null && currentPairing() === pairing) publish({ ...shown, pairing });
+  }, [latest, publish]);
+
   const forget = useCallback(
     async (reason?: string, pairing?: number) => {
       // An ended renewal passes the pairing it judged, so a sign-in that landed
       // after it is not removed; Disconnect passes none and always removes. The
       // drop also forgets the messages held for the pairing it removes.
-      if (!(await dropConnection(pairing))) return;
+      if (!(await settleOnFailure(dropConnection(pairing), relabel))) return;
       const old = latest();
       publish(null);
       if (old) enqueuePush((step) => releasePushToken(toSession(old), step));
@@ -274,7 +344,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       setEndedReason(reason ?? null);
       setStatus('disconnected');
     },
-    [latest, publish, enqueuePush],
+    [latest, publish, enqueuePush, relabel],
   );
 
   const connect = useCallback(
@@ -287,7 +357,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
         refreshToken: tokens.refreshToken,
         expiresAt: tokens.expiresAt,
       });
-      await adoptConnection(next);
+      await settleOnFailure(adoptConnection(next), relabel);
       const old = latest();
       publish({ ...next, pairing: currentPairing() });
       setSessionExpired(false);
@@ -295,46 +365,42 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
       setStatus('connected');
       queuePushHandover(enqueuePush, old, next);
     },
-    [latest, publish, enqueuePush],
+    [latest, publish, enqueuePush, relabel],
   );
 
-  const renew = useCallback(async (): Promise<Session | null> => {
-    if (!connection) {
-      return null;
-    }
-    const outcome = await refreshConnection();
-    if (outcome.status === 'refreshed') {
-      // A sign-in can land while the prompt is up; publish only its pairing.
-      if (outcome.pairing !== currentPairing()) {
+  const renew = useCallback(
+    async (expected: number): Promise<Session | null> => {
+      const outcome = await refreshConnection(expected);
+      // A sign-in or Disconnect can land before or after the renewal answers.
+      // Its answer then belongs to a pairing the screen no longer shows, so it
+      // must not publish, expire or drop the one that replaced it.
+      if (outcome.status === 'superseded' || currentPairing() !== expected) {
         return null;
       }
-      publish({ ...outcome.connection, pairing: outcome.pairing });
-      setSessionExpired(false);
-      return toSession(outcome.connection);
-    }
-    if (outcome.status === 'ended') {
-      await forget(outcome.message, outcome.pairing);
+      if (outcome.status === 'refreshed') {
+        publish({ ...outcome.connection, pairing: outcome.pairing });
+        setSessionExpired(false);
+        return toSession(outcome.connection);
+      }
+      if (outcome.status === 'ended') {
+        await forget(outcome.message, outcome.pairing);
+        return null;
+      }
+      setSessionExpired(true);
       return null;
-    }
-    setSessionExpired(true);
-    return null;
-  }, [connection, publish, forget]);
+    },
+    [publish, forget],
+  );
 
-  const reauthenticate = useCallback((): Promise<Session | null> => {
-    inFlight.current ??= renew().finally(() => {
-      inFlight.current = null;
-    });
-    return inFlight.current;
-  }, [renew]);
+  const reauthenticate = useCallback(
+    (): Promise<Session | null> =>
+      connection ? joinRenewal(inFlight, connection.pairing, renew) : Promise.resolve(null),
+    [connection, renew],
+  );
 
   useEffect(() => {
-    const guard = async (active: Session): Promise<Session> => {
-      if (!connection || !isExpiring(connection)) {
-        return active;
-      }
-      return (await reauthenticate()) ?? active;
-    };
-    setReauthHandler(reauthenticate);
+    const { guard, reauth } = connectionRenewal(connection, reauthenticate);
+    setReauthHandler(reauth);
     setSessionGuard(guard);
     return () => {
       setReauthHandler(null);

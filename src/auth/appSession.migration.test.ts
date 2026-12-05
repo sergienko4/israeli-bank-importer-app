@@ -13,6 +13,7 @@ import { authenticateBiometric } from '../lib/biometrics';
 import { applyStashGate, forgetHeldMessages } from '../lib/otpStashGate';
 import { refreshConnection, restoreConnection } from './appSession';
 import { type Connection, readConnection, saveConnection } from './connectionStore';
+import { currentPairing } from './pairingGeneration';
 import { refreshSettled, withRefreshLock } from './refreshLock';
 import { processLedger } from './tokenLedger';
 
@@ -238,7 +239,7 @@ describe('refreshConnection for a pairing stored without an id', () => {
     await expect(restoreConnection()).resolves.toMatchObject({ connectionId: 'id-1' });
     expect(mockedSave).not.toHaveBeenCalled();
 
-    const failed = await refreshConnection();
+    const failed = await refreshConnection(currentPairing());
     const renewed = { ...ROTATED, connectionId: 'id-1' };
     expect(failed).toMatchObject({ status: 'refreshed', connection: renewed });
     expect(mockedSave).toHaveBeenLastCalledWith({ ...ROTATED, connectionId: undefined });
@@ -252,7 +253,7 @@ describe('refreshConnection for a pairing stored without an id', () => {
       refreshToken: 'refresh-3',
       expiresAt: ROTATED.expiresAt,
     });
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     expect(mockedSave).toHaveBeenLastCalledWith({
       ...renewed,
       accessToken: 'access-3',
@@ -280,7 +281,7 @@ describe('refreshConnection for a pairing stored without an id', () => {
       return Promise.resolve({ allowed: true, pushed: true });
     });
 
-    await refreshConnection();
+    await refreshConnection(currentPairing());
 
     expect(mockedSave).toHaveBeenCalledWith({ ...ROTATED, connectionId: 'generated-id' });
     expect(jest.mocked(applyStashGate).mock.calls).toEqual([[]]);
@@ -294,6 +295,8 @@ describe('refreshConnection for a pairing stored without an id', () => {
     mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
     jest.mocked(applyStashGate).mockReturnValueOnce(new Promise(() => undefined));
 
-    await expect(refreshConnection()).resolves.toMatchObject({ status: 'refreshed' });
+    await expect(refreshConnection(currentPairing())).resolves.toMatchObject({
+      status: 'refreshed',
+    });
   });
 });

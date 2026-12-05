@@ -55,11 +55,19 @@ const UNREADABLE = Symbol('unreadable');
  * handing `pairing` back to {@link dropConnection} lets the drop tell the two
  * apart. A refreshed renewal carries the pairing it read under the lock, so the
  * screen never publishes a renewed connection with an older generation.
+ *
+ * A superseded renewal found that the pairing it was asked to renew had been
+ * replaced or removed, so it spent nothing and has nothing to report: the
+ * outcome belongs to a pairing the screen no longer shows.
  */
 export type RefreshOutcome =
   | { status: 'refreshed'; connection: Connection; pairing: number }
   | { status: 'declined'; message: string }
-  | { status: 'ended'; message: string; pairing: number };
+  | { status: 'ended'; message: string; pairing: number }
+  | { status: 'superseded' };
+
+/** The answer for a renewal whose pairing was replaced before it could act. */
+const SUPERSEDED: RefreshOutcome = { status: 'superseded' };
 
 /** Sign-ins adopted in this process; changed only under the refresh lock. */
 let signIns = 0;
@@ -123,21 +131,31 @@ function endedBy(error: unknown): 'ended' | 'declined' {
  * all, so that case ends the connection instead of silently using it — the same
  * stance the previous version took with the stored password.
  *
- * It renews whatever storage holds when its turn on the refresh lock comes, not
- * the screen's copy: the background or a newer sign-in may have replaced that
- * copy while the prompt was up.
+ * It renews only the pairing the caller names. A sign-in or Disconnect can
+ * replace that pairing before the prompt, while it is up, or while this renewal
+ * waits for the refresh lock; each of those answers as superseded and spends
+ * nothing, because the token in storage then belongs to a pairing the caller
+ * never asked about. Within that pairing it renews what storage holds, not the
+ * screen's copy, since the background may have rotated the pair meanwhile.
+ * @param expected - The pairing generation the caller wants renewed.
  * @returns What happened, including the renewed connection on success.
  */
-export async function refreshConnection(): Promise<RefreshOutcome> {
+export async function refreshConnection(expected: number): Promise<RefreshOutcome> {
+  if (currentPairing() !== expected) {
+    return SUPERSEDED;
+  }
   const pairing = signIns;
   const unlock = await authenticateBiometric('Unlock to reconnect to your importer');
+  if (currentPairing() !== expected) {
+    return SUPERSEDED;
+  }
   if (unlock.status === 'unsupported') {
     return { status: 'ended', message: 'Set up a screen lock to stay signed in.', pairing };
   }
   if (unlock.status !== 'success') {
     return { status: 'declined', message: 'Unlock to reconnect to your importer.' };
   }
-  return withRefreshLock(async (hold) => renewLatest(hold));
+  return withRefreshLock(async (hold) => renewLatest(hold, expected));
 }
 
 /**
@@ -176,13 +194,16 @@ async function latestStored(): Promise<StoredConnection | typeof UNREADABLE> {
  * entry ends the pairing instead, as launch already treats it: retrying reads
  * the same entry again, so only connecting again can repair it.
  * @param hold - Keeps the lock until a late reply has been kept.
+ * @param expected - The pairing generation the caller wants renewed.
  * @returns What happened, including the renewed connection on success.
  */
-async function renewLatest(hold: HoldLock): Promise<RefreshOutcome> {
+async function renewLatest(hold: HoldLock, expected: number): Promise<RefreshOutcome> {
+  // Read under the same lock as every pairing change, so a pairing replaced
+  // while this renewal waited is caught before its successor's token is spent.
+  if (currentPairing() !== expected) {
+    return SUPERSEDED;
+  }
   const pairing = signIns;
-  // Captured under the same lock as every pairing change, so the connection
-  // this renewal publishes carries the generation that owns it.
-  const owner = currentPairing();
   const stored = await latestStored();
   if (stored === UNREADABLE) {
     return { status: 'declined', message: STORAGE_UNREADABLE };
@@ -195,7 +216,7 @@ async function renewLatest(hold: HoldLock): Promise<RefreshOutcome> {
   const renewal = renewFrom(processLedger.current(stored.connection), legacy);
   hold(renewal);
   try {
-    return { status: 'refreshed', connection: await answerInTime(renewal), pairing: owner };
+    return { status: 'refreshed', connection: await answerInTime(renewal), pairing: expected };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Could not reconnect. Try again.';
     return endedBy(error) === 'ended'
@@ -422,4 +443,23 @@ export async function dropConnection(pairing?: number): Promise<boolean> {
       return true;
     });
   });
+}
+
+/**
+ * Reads the pairing number once every pairing change queued before it is done.
+ *
+ * A sign-in or Disconnect changes the number before it writes, so when the
+ * write fails, the pairing the screen still shows carries a number no renewal
+ * accepts any more; the screen relabels it with this one. Read under the
+ * refresh lock, it is the number of what storage holds now: a change already
+ * running finishes first, and none starts until it is read.
+ *
+ * Only the number is read. A renewal renews what storage holds, never the
+ * screen's copy, so the next one judges what the failed write left, and ends
+ * the pairing if storage no longer names it. A renewal that began before the
+ * change still carries the old number, and stays refused.
+ * @returns The pairing number storage now answers to.
+ */
+export function settledPairing(): Promise<number> {
+  return withRefreshLock(() => Promise.resolve(currentPairing()));
 }

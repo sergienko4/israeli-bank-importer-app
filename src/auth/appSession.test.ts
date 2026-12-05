@@ -135,7 +135,7 @@ describe('isExpiring', () => {
 
 describe('refreshConnection when the user unlocks', () => {
   it('rotates the tokens and stores the result', async () => {
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome).toEqual({
       status: 'refreshed',
       connection: ROTATED,
@@ -147,13 +147,13 @@ describe('refreshConnection when the user unlocks', () => {
   });
 
   it('spends the stored refresh token against the stored address', async () => {
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     expect(mockedRefresh).toHaveBeenCalledWith(CONNECTION.baseUrl, CONNECTION.refreshToken);
   });
 
   it('keeps the rotated pair when the secure store refuses the write', async () => {
     mockedSave.mockRejectedValue(new Error('Keychain unavailable.'));
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome).toEqual({
       status: 'refreshed',
       connection: ROTATED,
@@ -169,36 +169,78 @@ describe('refreshConnection when the user unlocks', () => {
       state: 'paired',
       connection: { ...CONNECTION, refreshToken: 'refresh-background' },
     });
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     expect(mockedRefresh).toHaveBeenCalledWith(CONNECTION.baseUrl, 'refresh-background');
     expect(mockedRefresh).not.toHaveBeenCalledWith(CONNECTION.baseUrl, CONNECTION.refreshToken);
   });
 
-  it('pairs a refresh with the sign-in that landed during biometrics', async () => {
-    let finishUnlock: (value: { status: 'success' }) => void = () => undefined;
-    mockedUnlock.mockReturnValue(
-      new Promise<{ status: 'success' }>((resolve) => {
-        finishUnlock = resolve;
-      }),
-    );
-    const pending = refreshConnection();
+  it.each([
+    ['approved', { status: 'success' as const }],
+    ['refused', { status: 'failed' as const }],
+    ['unavailable', { status: 'unsupported' as const }],
+  ])(
+    'answers superseded when a sign-in lands while the prompt is up and it is %s',
+    async (_label, answer) => {
+      // The screen asked to renew the pairing it showed. Renewing the sign-in
+      // that replaced it would spend that pairing's token, and declining or
+      // ending would describe a pairing the user has already replaced.
+      let finishUnlock: (value: typeof answer) => void = () => undefined;
+      mockedUnlock.mockReturnValue(
+        new Promise<typeof answer>((resolve) => {
+          finishUnlock = resolve;
+        }),
+      );
+      const pending = refreshConnection(currentPairing());
 
-    await adoptConnection(SIGNED_IN_ELSEWHERE);
-    mockedRead.mockResolvedValue({ state: 'paired', connection: SIGNED_IN_ELSEWHERE });
-    finishUnlock({ status: 'success' });
+      await adoptConnection(SIGNED_IN_ELSEWHERE);
+      mockedRead.mockResolvedValue({ state: 'paired', connection: SIGNED_IN_ELSEWHERE });
+      finishUnlock(answer);
 
-    await expect(pending).resolves.toMatchObject({
-      status: 'refreshed',
-      connection: ROTATED,
-      pairing: currentPairing(),
+      await expect(pending).resolves.toEqual({ status: 'superseded' });
+      expect(mockedRefresh).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['a sign-in', () => adoptConnection(SIGNED_IN_ELSEWHERE)],
+    ['a Disconnect', () => dropConnection()],
+  ])('spends nothing once %s took the lock ahead of it', async (_label, change) => {
+    let release: () => void = () => undefined;
+    let entered: () => void = () => undefined;
+    const inside = new Promise<void>((resolve) => {
+      entered = resolve;
     });
+    const holder = withRefreshLock(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+          entered();
+        }),
+    );
+    await inside;
+    const changed = change();
+    const pending = refreshConnection(currentPairing());
+    release();
+    await Promise.all([holder, changed]);
+
+    await expect(pending).resolves.toEqual({ status: 'superseded' });
+    expect(mockedRefresh).not.toHaveBeenCalled();
+  });
+
+  it('does not prompt for a pairing that was replaced before it began', async () => {
+    const asked = currentPairing();
+    await adoptConnection(SIGNED_IN_ELSEWHERE);
+
+    await expect(refreshConnection(asked)).resolves.toEqual({ status: 'superseded' });
+    expect(mockedUnlock).not.toHaveBeenCalled();
+    expect(mockedRefresh).not.toHaveBeenCalled();
   });
 
   it('declines without spending a token when storage cannot be read', async () => {
     // The screen's copy may belong to a pairing a newer sign-in replaced while
     // this renewal waited, and renewing it would save that pairing back.
     mockedRead.mockRejectedValue(new Error('Keychain unavailable.'));
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome).toEqual({ status: 'declined', message: STORAGE_UNREADABLE });
     expect(mockedRefresh).not.toHaveBeenCalled();
     expect(mockedSave).not.toHaveBeenCalled();
@@ -208,7 +250,7 @@ describe('refreshConnection when the user unlocks', () => {
     // Disconnect ran while this renewal waited its turn; spending the screen's
     // copy now would quietly restore the pairing the user just removed.
     mockedRead.mockResolvedValue({ state: 'empty' });
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome).toEqual({
       status: 'ended',
       message: NO_LONGER_PAIRED,
@@ -223,7 +265,7 @@ describe('refreshConnection when the user unlocks', () => {
     // repair it, so the renewal ends it; saying the device was disconnected
     // would send the user looking for a Disconnect nobody pressed.
     mockedRead.mockResolvedValue({ state: 'damaged' });
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome).toEqual({
       status: 'ended',
       message: STORAGE_DAMAGED,
@@ -235,20 +277,20 @@ describe('refreshConnection when the user unlocks', () => {
 
   it('renews from its own pair when its save failed, never replaying the spent token', async () => {
     mockedSave.mockRejectedValueOnce(new Error('Keychain unavailable.'));
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     mockedRefresh.mockResolvedValueOnce({
       accessToken: 'access-3',
       refreshToken: 'refresh-3',
       expiresAt: 2_000_001_800_000,
     });
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     expect(mockedRefresh.mock.calls.map(([, token]) => token)).toEqual(['refresh-1', 'refresh-2']);
   });
 
   it('renews from the background pair when the background could not save it', async () => {
     const background: Connection = { ...ROTATED, refreshToken: 'refresh-background' };
     processLedger.record(CONNECTION, background);
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     expect(mockedRefresh).toHaveBeenCalledWith(CONNECTION.baseUrl, 'refresh-background');
   });
 });
@@ -335,10 +377,10 @@ describe('adoptConnection and dropConnection', () => {
     // The rotation could not be saved, so only the ledger knows refresh-2 is live;
     // storage still names the pairing once its removal fails too.
     mockedSave.mockRejectedValueOnce(new Error('Keychain unavailable.'));
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     mockedClear.mockRejectedValue(new Error('Keychain unavailable.'));
     await expect(dropConnection()).rejects.toThrow('Keychain unavailable.');
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     expect(mockedRefresh.mock.calls.map(([, token]) => token)).toEqual(['refresh-1', 'refresh-2']);
   });
 
@@ -399,7 +441,7 @@ describe('dropConnection after a renewal ended', () => {
         refuse = reject;
       }),
     );
-    const renewal = refreshConnection();
+    const renewal = refreshConnection(currentPairing());
     await new Promise<void>((resolve) => {
       setImmediate(() => {
         resolve();
@@ -426,14 +468,14 @@ describe('dropConnection after a renewal ended', () => {
     ],
   ])('removes the pairing when %s and nothing replaced it', async (_label, arrange) => {
     arrange();
-    const outcome = ended(await refreshConnection());
+    const outcome = ended(await refreshConnection(currentPairing()));
     await expect(dropConnection(outcome.pairing)).resolves.toBe(true);
     expect(mockedClear).toHaveBeenCalledTimes(1);
   });
 
   it('removes whatever is paired when the user disconnects', async () => {
     mockedRefresh.mockRejectedValue(new SessionEndedError());
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     await adoptConnection(SIGNED_IN);
     await expect(dropConnection()).resolves.toBe(true);
     expect(mockedClear).toHaveBeenCalledTimes(1);
@@ -481,7 +523,7 @@ describe('held messages across a pairing change', () => {
 
   it('forgets them when an ended renewal drops its own pairing', async () => {
     mockedRefresh.mockRejectedValue(new SessionEndedError());
-    const outcome = ended(await refreshConnection());
+    const outcome = ended(await refreshConnection(currentPairing()));
     await dropConnection(outcome.pairing);
     expect(mockedForgetHeld).toHaveBeenCalledTimes(1);
   });
@@ -490,7 +532,7 @@ describe('held messages across a pairing change', () => {
     // The sign-in already cleared what the old pairing held; anything held
     // since then was captured for the pairing the drop is sparing.
     mockedRefresh.mockRejectedValue(new SessionEndedError());
-    const outcome = ended(await refreshConnection());
+    const outcome = ended(await refreshConnection(currentPairing()));
     await adoptConnection(SIGNED_IN_ELSEWHERE);
     jest.clearAllMocks();
     await expect(dropConnection(outcome.pairing)).resolves.toBe(false);
@@ -553,7 +595,7 @@ describe('the pairing number a background send is checked against', () => {
 
   it('stays the same when a stale drop spares a newer sign-in', async () => {
     mockedRefresh.mockRejectedValue(new SessionEndedError());
-    const outcome = ended(await refreshConnection());
+    const outcome = ended(await refreshConnection(currentPairing()));
     await adoptConnection(SIGNED_IN_ELSEWHERE);
     const afterSignIn = currentPairing();
     await expect(dropConnection(outcome.pairing)).resolves.toBe(false);
@@ -562,7 +604,9 @@ describe('the pairing number a background send is checked against', () => {
 
   it('stays the same when the screen renews the pairing it already has', async () => {
     const before = currentPairing();
-    await expect(refreshConnection()).resolves.toMatchObject({ status: 'refreshed' });
+    await expect(refreshConnection(currentPairing())).resolves.toMatchObject({
+      status: 'refreshed',
+    });
     expect(currentPairing()).toBe(before);
   });
 });
@@ -594,13 +638,13 @@ describe('refreshConnection when the reply is late', () => {
         }, 20_000);
       }),
     );
-    const first = refreshConnection();
+    const first = refreshConnection(currentPairing());
     await jest.advanceTimersByTimeAsync(15_000);
     await expect(first).resolves.toEqual({ status: 'declined', message: NO_RESPONSE });
     expect(mockedSave).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(5_000);
     expect(mockedSave).toHaveBeenCalledWith(ROTATED);
-    await refreshConnection();
+    await refreshConnection(currentPairing());
     expect(mockedRefresh.mock.calls.map(([, token]) => token)).toEqual(['refresh-1', 'refresh-2']);
   });
 });
@@ -608,7 +652,7 @@ describe('refreshConnection when the reply is late', () => {
 describe('refreshConnection when the user does not unlock', () => {
   it('does not reach the network when the prompt fails', async () => {
     mockedUnlock.mockResolvedValue({ status: 'failed' });
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome.status).toBe('declined');
     expect(mockedRefresh).not.toHaveBeenCalled();
     expect(mockedSave).not.toHaveBeenCalled();
@@ -616,7 +660,7 @@ describe('refreshConnection when the user does not unlock', () => {
 
   it('ends the connection when the device has no screen lock', async () => {
     mockedUnlock.mockResolvedValue({ status: 'unsupported' });
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome.status).toBe('ended');
     expect(mockedRefresh).not.toHaveBeenCalled();
   });
@@ -627,7 +671,7 @@ describe('the message on a terminal outcome', () => {
   // message. Without one they would arrive there with no idea what happened.
   it('names the fix when the device has no screen lock', async () => {
     mockedUnlock.mockResolvedValue({ status: 'unsupported' });
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome).toEqual({
       status: 'ended',
       message: 'Set up a screen lock to stay signed in.',
@@ -637,7 +681,7 @@ describe('the message on a terminal outcome', () => {
 
   it('says what to do when the portal retires the session', async () => {
     mockedRefresh.mockRejectedValue(new SessionEndedError());
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome.status).toBe('ended');
     expect(outcome).toHaveProperty('message', SESSION_ENDED);
     expect(SESSION_ENDED).toMatch(/sign in again/i);
@@ -647,7 +691,7 @@ describe('the message on a terminal outcome', () => {
 describe('refreshConnection when the portal refuses', () => {
   it('treats an ended session as terminal', async () => {
     mockedRefresh.mockRejectedValue(new SessionEndedError());
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome.status).toBe('ended');
     expect(mockedSave).not.toHaveBeenCalled();
   });
@@ -657,25 +701,25 @@ describe('refreshConnection when the portal refuses', () => {
     // terminality by reading the sentence would sign the user out for a
     // failure a retry would have fixed.
     mockedRefresh.mockRejectedValue(new Error(SESSION_ENDED));
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome.status).toBe('declined');
   });
 
   it('treats a rate limit as worth retrying later', async () => {
     mockedRefresh.mockRejectedValue(new Error('Too many attempts. Wait a minute, then try again.'));
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome.status).toBe('declined');
   });
 
   it('treats a server error as worth retrying later', async () => {
     mockedRefresh.mockRejectedValue(new Error('The importer is not answering right now.'));
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome.status).toBe('declined');
   });
 
   it('survives a rejection that is not an Error', async () => {
     mockedRefresh.mockRejectedValue('nope');
-    const outcome = await refreshConnection();
+    const outcome = await refreshConnection(currentPairing());
     expect(outcome).toEqual({ status: 'declined', message: 'Could not reconnect. Try again.' });
   });
 });

@@ -18,6 +18,7 @@ import { captureSendAllowed } from '../lib/otpBackgroundGate';
 import { loadUnattendedSession } from '../lib/otpBackgroundSession';
 import { refreshConnection } from './appSession';
 import { type Connection, loadConnection, readConnection, saveConnection } from './connectionStore';
+import { currentPairing } from './pairingGeneration';
 import { processLedger } from './tokenLedger';
 
 jest.mock('../lib/biometrics', () => ({ authenticateBiometric: jest.fn() }));
@@ -192,7 +193,7 @@ describe('a refresh answered after its caller stopped waiting (property)', () =>
               },
             );
           const calls: Promise<void>[] = [];
-          if (step.who !== 'background') calls.push(timed(refreshConnection()));
+          if (step.who !== 'background') calls.push(timed(refreshConnection(currentPairing())));
           if (step.who !== 'screen') calls.push(timed(loadUnattendedSession()));
           await jest.advanceTimersByTimeAsync(2 * SETTLE_MS + 1_000);
           await Promise.all(calls);

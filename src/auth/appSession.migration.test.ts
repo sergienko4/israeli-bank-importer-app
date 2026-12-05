@@ -13,6 +13,7 @@ import { authenticateBiometric } from '../lib/biometrics';
 import { applyStashGate, forgetHeldMessages } from '../lib/otpStashGate';
 import { refreshConnection, restoreConnection } from './appSession';
 import { type Connection, readConnection, saveConnection } from './connectionStore';
+import { refreshSettled, withRefreshLock } from './refreshLock';
 import { processLedger } from './tokenLedger';
 
 jest.mock('../api/appTokens', () => ({
@@ -36,6 +37,18 @@ const mockedUnlock = authenticateBiometric as jest.MockedFunction<typeof authent
 const mockedRead = readConnection as jest.MockedFunction<typeof readConnection>;
 const mockedSave = saveConnection as jest.MockedFunction<typeof saveConnection>;
 const mockedForgetHeld = forgetHeldMessages as jest.MockedFunction<typeof forgetHeldMessages>;
+
+/**
+ * Settles once a call has had ample time to finish, so a hang fails fast.
+ * @returns A marker that only wins a race against a call that is stuck.
+ */
+function stalled(): Promise<'stalled'> {
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      resolve('stalled');
+    }, 100);
+  });
+}
 
 const CONNECTION: Connection = {
   connectionId: 'pair-1',
@@ -100,6 +113,34 @@ describe('restoreConnection for a pairing stored without an id', () => {
     // Not forced: a forced sync would only close holding again.
     expect(jest.mocked(applyStashGate).mock.calls).toEqual([[]]);
     expect(order).toEqual(['saved', 'gate']);
+  });
+
+  it('restores, and frees the refresh lock, without waiting for holding to re-open', async () => {
+    // A stalled preference read must not keep the screen loading or hold the
+    // lock that renewals and Disconnect's forced close wait on.
+    const legacy: Connection = { ...CONNECTION, connectionId: undefined };
+    mockedRead.mockResolvedValue({ state: 'paired', connection: legacy });
+    let settleGate = (): void => undefined;
+    jest.mocked(applyStashGate).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settleGate = () => {
+          resolve({ allowed: false, pushed: false });
+        };
+      }),
+    );
+
+    try {
+      await expect(Promise.race([restoreConnection(), stalled()])).resolves.toMatchObject({
+        connectionId: 'generated-id',
+      });
+      await expect(
+        Promise.race([withRefreshLock(() => Promise.resolve('free')), stalled()]),
+      ).resolves.toBe('free');
+    } finally {
+      // Free the lock even on failure, so one stall does not hang later tests.
+      settleGate();
+      await refreshSettled();
+    }
   });
 
   it('drops the unattributed stash before it stores the new id', async () => {

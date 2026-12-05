@@ -278,8 +278,10 @@ export async function restoreConnection(): Promise<Connection | null> {
     }
     await storeMigratedId(connection);
     // Re-open holding now that the pairing has an id; startup ran before the
-    // mint and could only leave the native flag closed.
-    await applyStashGate();
+    // mint and could only leave the native flag closed. Not awaited: a stalled
+    // preference read must not hold this lock, and the gate settles every
+    // failure itself.
+    void applyStashGate();
     return connection;
   });
 }

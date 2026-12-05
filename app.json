@@ -29,12 +29,13 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-secure-store",
+      ["expo-secure-store", { "configureAndroidBackup": false }],
       "expo-font",
       "expo-updates",
       "expo-web-browser",
       "expo-asset",
-      "expo-status-bar"
+      "expo-status-bar",
+      "./plugins/withOtpStashBackupRules"
     ],
     "extra": {
       "eas": {

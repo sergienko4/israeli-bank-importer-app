@@ -28,6 +28,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'patches/**'
+      - 'plugins/**'
       - 'modules/**'
       - 'assets/**'
       - 'scripts/apk-signature-profile.mjs'

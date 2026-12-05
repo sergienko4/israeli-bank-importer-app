@@ -132,6 +132,7 @@ describe('refresh-token ownership across screen and background (property)', () =
           const initial = importer.signIn(IMPORTER_A, startsExpired ? NOW - 1 : NOW + TOKEN_TTL);
           let stored: Connection | null = initial;
           let screen: Connection | null = initial;
+          let screenPairing = currentPairing();
           let expected = importer.sessionOf(initial);
           const failures = [...saveFailures];
           const clearFails = [...clearFailures];
@@ -189,18 +190,22 @@ describe('refresh-token ownership across screen and background (property)', () =
               () => false,
             );
 
-          // Mirrors the auth context's renew. The oracle stays put on an ended
-          // renewal: a newer sign-in must survive, and with none, the Disconnect
-          // that emptied storage already cleared it.
+          // Mirrors the auth context's renew. It renews only the pairing the
+          // screen showed, and ignores the answer once a sign-in or Disconnect
+          // replaced it. The oracle stays put on an ended renewal: a newer
+          // sign-in must survive, and with none, the Disconnect that emptied
+          // storage already cleared it.
           const unlock = async (approved: boolean): Promise<void> => {
             if (screen === null) return;
             unlocks.push(approved);
-            const outcome = await refreshConnection();
+            const asked = screenPairing;
+            const outcome = await refreshConnection(asked);
+            if (outcome.status === 'superseded' || currentPairing() !== asked) return;
             if (outcome.status === 'ended') {
               await forget(outcome.pairing);
-            } else if (outcome.status === 'refreshed' && outcome.pairing === currentPairing()) {
-              // A renewal a sign-in overtook is dropped, as the auth context does.
+            } else if (outcome.status === 'refreshed') {
               screen = outcome.connection;
+              screenPairing = outcome.pairing;
             }
           };
 
@@ -229,6 +234,7 @@ describe('refresh-token ownership across screen and background (property)', () =
                   return;
                 }
                 screen = next;
+                screenPairing = currentPairing();
                 expected = importer.sessionOf(next);
               }
             }

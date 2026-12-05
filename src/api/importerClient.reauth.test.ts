@@ -277,6 +277,58 @@ describe('a replacement session from another origin', () => {
     expect(reauth).toHaveBeenCalledWith(session);
   });
 
+  it('tells the re-auth handler the renewed bearer the guard sent', async () => {
+    const guarded: Session = { ...session, token: 'guarded' };
+    const reauth = jest.fn(async () => null);
+    globalThis.fetch = jest.fn(() => Promise.resolve(fakeResponse(401, {})));
+    setSessionGuard(async () => guarded);
+    setReauthHandler(reauth);
+
+    await expect(getConfig(session)).rejects.toThrow('session has ended');
+    expect(reauth).toHaveBeenCalledWith(guarded);
+  });
+
+  it.each<[string, Session, Session]>([
+    [
+      'a re-pair to the same importer',
+      { baseUrl: 'https://a:8080', token: 'a-old', connectionId: 'pair-a' },
+      { baseUrl: 'https://a:8080', token: 'b-old', connectionId: 'pair-b' },
+    ],
+    [
+      'older pairings on two importers',
+      { baseUrl: 'https://a:8080', token: 'a-old' },
+      { baseUrl: 'https://b:8080', token: 'b-old' },
+    ],
+  ])('renews the current pairing on its own after %s', async (_label, earlier, current) => {
+    // An earlier pairing's request can still be in flight after a re-pair. Its
+    // 401 must not hand the current pairing's 401 the earlier one's answer.
+    globalThis.fetch = jest.fn((_url: string, init?: RequestInit) =>
+      Promise.resolve(
+        authOf(init) === 'Bearer b-fresh' ? fakeResponse(200, { ok: true }) : fakeResponse(401, {}),
+      ),
+    ) as unknown as typeof fetch;
+    let declineEarlier: () => void = () => undefined;
+    setReauthHandler((refused) =>
+      refused.token === 'a-old'
+        ? new Promise((resolve) => {
+            declineEarlier = () => {
+              resolve(null);
+            };
+          })
+        : Promise.resolve({ ...current, token: 'b-fresh' }),
+    );
+
+    const requests = Promise.allSettled([getConfig(earlier), getConfig(current)]);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    declineEarlier();
+
+    const [first, second] = await requests;
+    expect(first.status).toBe('rejected');
+    expect(second).toEqual({ status: 'fulfilled', value: { ok: true } });
+  });
+
   it('keeps a queued save on the original origin', async () => {
     const urls: string[] = [];
     globalThis.fetch = jest.fn((url: string, init?: RequestInit) => {

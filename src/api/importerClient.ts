@@ -159,7 +159,8 @@ export type ReauthHandler = (refused: Session) => Promise<Session | null>;
 export type SessionGuard = (session: Session) => Promise<Session>;
 
 let reauthHandler: ReauthHandler | null = null;
-let inFlightReauth: Promise<Session | null> | null = null;
+/** Re-authentications under way, one per pairing they were asked to renew. */
+const inFlightReauth = new Map<string, Promise<Session | null>>();
 let sessionGuard: SessionGuard | null = null;
 
 /**
@@ -185,8 +186,13 @@ export function setSessionGuard(guard: SessionGuard | null): void {
 }
 
 /**
- * Runs the reauth handler, de-duplicating concurrent 401s so only one
- * re-authentication is attempted at a time.
+ * Runs the reauth handler, de-duplicating concurrent 401s from one pairing so
+ * only one re-authentication is attempted for it at a time.
+ *
+ * A request from a pairing that was since replaced can still be in flight, and
+ * the handler declines it. Sharing that answer with the current pairing's 401
+ * would fail a request the handler could have renewed, so each pairing waits
+ * only on its own attempt.
  * @param refused - The session the importer refused.
  * @returns A fresh session, or null when reauth is unavailable or fails.
  */
@@ -195,13 +201,20 @@ async function tryReauth(refused: Session): Promise<Session | null> {
   if (!handler) {
     return null;
   }
-  inFlightReauth ??= Promise.resolve()
+  // The refused address was already sent to, so it normalizes without throwing.
+  const key = JSON.stringify([normalizeBaseUrl(refused.baseUrl), refused.connectionId ?? '']);
+  const running = inFlightReauth.get(key);
+  if (running) {
+    return running;
+  }
+  const attempt = Promise.resolve()
     .then(() => handler(refused))
     .catch(() => null)
     .finally(() => {
-      inFlightReauth = null;
+      inFlightReauth.delete(key);
     });
-  return inFlightReauth;
+  inFlightReauth.set(key, attempt);
+  return attempt;
 }
 
 /**
@@ -247,13 +260,16 @@ async function authedRequest(
   // request belongs to the original origin, so it is sent there rather than to
   // the replacement.
   const same = sameSessionOrigin(session, guarded, normalizeBaseUrl);
-  const res = await send(same ? guarded : session);
+  const sent = same ? guarded : session;
+  const res = await send(sent);
   if (res.status !== 401) {
     return res;
   }
   // A guard that already named another origin is not a recovery for this
-  // request; do not spend a biometric prompt or refresh token on it.
-  const refreshed = same ? await tryReauth(session) : null;
+  // request; do not spend a biometric prompt or refresh token on it. The
+  // handler is told the bearer that was actually refused, which is the guard's
+  // renewal when it made one, so it judges the pairing that bearer belongs to.
+  const refreshed = same ? await tryReauth(sent) : null;
   // A re-auth for another pairing is not a recovery for this request. Return
   // the original 401 so the caller reports signed-out instead of retrying a
   // second origin.

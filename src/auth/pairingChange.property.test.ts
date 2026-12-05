@@ -20,6 +20,7 @@ import {
   readConnection,
   saveConnection,
 } from './connectionStore';
+import { currentPairing } from './pairingGeneration';
 import { processLedger } from './tokenLedger';
 
 jest.mock('../api/appTokens', () => ({
@@ -133,8 +134,10 @@ describe('pairing changes on the screen (property)', () => {
           const initial = importer.signIn(IMPORTER_A);
           let stored: Connection | null = initial;
           let screen: Connection | null = initial;
+          let screenPairing = currentPairing();
           let expected = importer.sessionOf(initial);
           let held: (number | null)[] = [];
+          const strays: (number | null)[] = [];
           const unreadable = [...loadFailures];
           const unwritable = [...saveFailures];
           const unlocks: boolean[] = [];
@@ -175,22 +178,34 @@ describe('pairing changes on the screen (property)', () => {
             return later(() => (approved ? { status: 'success' } : { status: 'failed' }));
           });
 
-          // Mirrors AuthContext: an ended renewal drops only the pairing it
-          // judged, and the screen lets go only when that drop happened.
+          // Mirrors AuthContext: a renewal renews only the pairing the screen
+          // showed when it began, and its answer is ignored once that pairing
+          // was replaced. An ended renewal drops only the pairing it judged,
+          // and the screen lets go only when that drop happened.
+          const unlock = async (approved: boolean): Promise<void> => {
+            if (screen === null) return;
+            unlocks.push(approved);
+            const asked = screenPairing;
+            const shown = importer.sessionOf(screen);
+            const outcome = await refreshConnection(asked);
+            if (outcome.status === 'superseded' || currentPairing() !== asked) return;
+            if (outcome.status === 'refreshed') {
+              // A renewal may only hand back the pairing it was asked for.
+              const renewed = importer.sessionOf(outcome.connection);
+              if (renewed !== shown) strays.push(renewed);
+              screen = outcome.connection;
+              screenPairing = outcome.pairing;
+            } else if (outcome.status === 'ended' && (await dropConnection(outcome.pairing))) {
+              screen = null;
+              expected = null;
+            }
+          };
+
           const run = async (op: Op): Promise<void> => {
             switch (op.kind) {
-              case 'unlock': {
-                if (screen === null) return;
-                unlocks.push(op.approved);
-                const outcome = await refreshConnection();
-                if (outcome.status === 'refreshed') {
-                  screen = outcome.connection;
-                } else if (outcome.status === 'ended' && (await dropConnection(outcome.pairing))) {
-                  screen = null;
-                  expected = null;
-                }
+              case 'unlock':
+                await unlock(op.approved);
                 return;
-              }
               case 'disconnect':
                 await dropConnection();
                 screen = null;
@@ -204,6 +219,7 @@ describe('pairing changes on the screen (property)', () => {
                   return;
                 }
                 screen = next;
+                screenPairing = currentPairing();
                 expected = importer.sessionOf(next);
                 return;
               }
@@ -221,6 +237,7 @@ describe('pairing changes on the screen (property)', () => {
           const settled = () => ({ stored, screen, held });
           const end = settled();
           expect(importer.replays).toEqual([]);
+          expect(strays).toEqual([]);
           expect(importer.sessionOf(end.stored)).toBe(expected);
           expect(importer.sessionOf(end.screen)).toBe(expected);
           expect(end.held.filter((owner) => owner !== expected)).toEqual([]);

@@ -222,6 +222,45 @@ function useOwnedConnection(): OwnedConnectionState {
   return { connection, publish, latest };
 }
 
+/** A renewal under way and the pairing generation it renews. */
+interface Renewal {
+  readonly pairing: number;
+  readonly result: Promise<Session | null>;
+}
+
+/**
+ * Joins the renewal already under way for a pairing, or starts one for it.
+ *
+ * Requests from one pairing share a single prompt. A renewal for an earlier
+ * pairing can still be running after a re-pair; the current pairing does not
+ * take that renewal's answer, but it waits for it to finish first so the user
+ * is never shown two prompts at once.
+ * @param slot - Holds the renewal under way, if any.
+ * @param pairing - The pairing generation to renew.
+ * @param start - Starts a renewal for that pairing.
+ * @returns The renewed session, or null when the pairing was not renewed.
+ */
+function joinRenewal(
+  slot: { current: Renewal | null },
+  pairing: number,
+  start: (pairing: number) => Promise<Session | null>,
+): Promise<Session | null> {
+  const running = slot.current;
+  if (running?.pairing === pairing) {
+    return running.result;
+  }
+  const before = running ? running.result.catch(() => null) : Promise.resolve(null);
+  const result: Promise<Session | null> = before
+    .then(() => start(pairing))
+    .finally(() => {
+      if (slot.current?.result === result) {
+        slot.current = null;
+      }
+    });
+  slot.current = { pairing, result };
+  return result;
+}
+
 /**
  * Removes the secrets an older version left behind, without letting a failed
  * delete hide a connection that is still perfectly good.
@@ -246,7 +285,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
   const { connection, publish, latest } = useOwnedConnection();
   const [sessionExpired, setSessionExpired] = useState(false);
   const [endedReason, setEndedReason] = useState<string | null>(null);
-  const inFlight = useRef<Promise<Session | null> | null>(null);
+  const inFlight = useRef<Renewal | null>(null);
   const enqueuePush = usePushQueue();
 
   useEffect(() => {
@@ -298,34 +337,35 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>): R
     [latest, publish, enqueuePush],
   );
 
-  const renew = useCallback(async (): Promise<Session | null> => {
-    if (!connection) {
-      return null;
-    }
-    const outcome = await refreshConnection();
-    if (outcome.status === 'refreshed') {
-      // A sign-in can land while the prompt is up; publish only its pairing.
-      if (outcome.pairing !== currentPairing()) {
+  const renew = useCallback(
+    async (expected: number): Promise<Session | null> => {
+      const outcome = await refreshConnection(expected);
+      // A sign-in or Disconnect can land before or after the renewal answers.
+      // Its answer then belongs to a pairing the screen no longer shows, so it
+      // must not publish, expire or drop the one that replaced it.
+      if (outcome.status === 'superseded' || currentPairing() !== expected) {
         return null;
       }
-      publish({ ...outcome.connection, pairing: outcome.pairing });
-      setSessionExpired(false);
-      return toSession(outcome.connection);
-    }
-    if (outcome.status === 'ended') {
-      await forget(outcome.message, outcome.pairing);
+      if (outcome.status === 'refreshed') {
+        publish({ ...outcome.connection, pairing: outcome.pairing });
+        setSessionExpired(false);
+        return toSession(outcome.connection);
+      }
+      if (outcome.status === 'ended') {
+        await forget(outcome.message, outcome.pairing);
+        return null;
+      }
+      setSessionExpired(true);
       return null;
-    }
-    setSessionExpired(true);
-    return null;
-  }, [connection, publish, forget]);
+    },
+    [publish, forget],
+  );
 
-  const reauthenticate = useCallback((): Promise<Session | null> => {
-    inFlight.current ??= renew().finally(() => {
-      inFlight.current = null;
-    });
-    return inFlight.current;
-  }, [renew]);
+  const reauthenticate = useCallback(
+    (): Promise<Session | null> =>
+      connection ? joinRenewal(inFlight, connection.pairing, renew) : Promise.resolve(null),
+    [connection, renew],
+  );
 
   useEffect(() => {
     const { guard, reauth } = connectionRenewal(connection, reauthenticate);

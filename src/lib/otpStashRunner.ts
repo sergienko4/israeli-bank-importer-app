@@ -18,12 +18,15 @@ import { loadUnattendedSession } from './otpBackgroundSession';
 import { settleWithin, TASK_BUDGET_MS } from './otpDeadline';
 import { deviceSendLedger } from './otpSendLedger';
 import { drainStash, type StashDrainOutcome } from './otpStashDrain';
+import { revokeCapture } from './otpStashGate';
 import { stash } from './otpStashSource';
 
 /** What the runner needs, injected so the gate can be tested without a device. */
 export interface StashRunnerPorts {
   /** The switches, channel and Android grant, as one fail-closed state. */
   readonly capture: () => Promise<CaptureState>;
+  /** Repairs the device when the SMS grant was taken away; the runner only waits for it. */
+  readonly revoke: () => Promise<boolean>;
   /** Spends at most one held message. */
   readonly drain: () => Promise<StashDrainOutcome>;
 }
@@ -39,6 +42,7 @@ export type StashRunOutcome = StashDrainOutcome | 'not-allowed';
  */
 export async function runStashDrain(ports: StashRunnerPorts): Promise<StashRunOutcome> {
   const state = await ports.capture().catch((): CaptureState => 'unknown');
+  if (state === 'revoked') await ports.revoke();
   return state === 'allowed' ? ports.drain() : 'not-allowed';
 }
 
@@ -158,6 +162,7 @@ export const drainHeldMessages: (budget: RemainingBudget) => Promise<StashRunOut
   createSerialDrain((lease) =>
     runStashDrain({
       capture: loadBackgroundCaptureAllowed,
+      revoke: revokeCapture,
       drain: () =>
         drainStash({
           loadSession: () => loadUnattendedSession(lease.remainingMs),

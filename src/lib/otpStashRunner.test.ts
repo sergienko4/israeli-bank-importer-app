@@ -5,6 +5,10 @@
  * them, so the switches have to be re-read at the moment of use rather than
  * trusted from whenever the capture happened.
  */
+import * as SecureStore from 'expo-secure-store';
+
+import { checkReceiveSms } from './otpAutoReadPermission';
+import { loadOtpAutoRead, saveOtpAutoRead } from './otpAutoReadStore';
 import {
   type CaptureState,
   loadBackgroundCaptureAllowed,
@@ -20,23 +24,47 @@ import {
   runStashDrain,
   type StashRunOutcome,
 } from './otpStashRunner';
+import { stash } from './otpStashSource';
 
+// The revoked-grant repair runs for real, down to the keystore, the Android
+// permission API and the native stash.
 jest.mock('./otpBackgroundGate', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./otpBackgroundGate'),
   loadBackgroundCaptureAllowed: jest.fn(),
   submitWhileAllowed: jest.fn(),
 }));
 jest.mock('./otpBackgroundSession', () => ({ loadUnattendedSession: jest.fn() }));
 jest.mock('./otpStashDrain', () => ({ drainStash: jest.fn() }));
+jest.mock('./otpAutoReadPermission', () => ({
+  checkReceiveSms: jest.fn(),
+  isAutoReadBuild: () => true,
+}));
+jest.mock('./otpStashSource', () => ({ stash: { setEnabled: jest.fn(), clear: jest.fn() } }));
+jest.mock('expo-secure-store');
+
+/** Backs the secure-store mock with a plain record for the current test. */
+function wireSecureStore(): void {
+  const store: Record<string, string> = {};
+  jest.mocked(SecureStore.setItemAsync).mockImplementation((key, value) => {
+    store[key] = value;
+    return Promise.resolve();
+  });
+  jest
+    .mocked(SecureStore.getItemAsync)
+    .mockImplementation((key) => Promise.resolve(store[key] ?? null));
+}
 
 function ports(
   state: CaptureState,
   outcome: StashDrainOutcome = 'submitted',
 ): {
   capture: jest.Mock<Promise<CaptureState>, []>;
+  revoke: jest.Mock<Promise<boolean>, []>;
   drain: jest.Mock<Promise<StashDrainOutcome>, []>;
 } {
   return {
     capture: jest.fn<Promise<CaptureState>, []>().mockResolvedValue(state),
+    revoke: jest.fn<Promise<boolean>, []>().mockResolvedValue(true),
     drain: jest.fn<Promise<StashDrainOutcome>, []>().mockResolvedValue(outcome),
   };
 }
@@ -58,9 +86,17 @@ describe('runStashDrain', () => {
     expect(p.drain).not.toHaveBeenCalled();
   });
 
-  it('does not look at held messages once Android refuses the grant', async () => {
+  it('repairs a revoked grant and does not look at held messages', async () => {
     const p = ports('revoked');
     await expect(runStashDrain(p)).resolves.toBe('not-allowed');
+    expect(p.revoke).toHaveBeenCalledTimes(1);
+    expect(p.drain).not.toHaveBeenCalled();
+  });
+
+  it('leaves the store alone when the grant could not be read', async () => {
+    const p = ports('unknown');
+    await expect(runStashDrain(p)).resolves.toBe('not-allowed');
+    expect(p.revoke).not.toHaveBeenCalled();
     expect(p.drain).not.toHaveBeenCalled();
   });
 
@@ -278,6 +314,10 @@ describe('createSerialDrain', () => {
 });
 
 describe('drainHeldMessages', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+  });
+
   it('gives every session it loads what is left of its lease', async () => {
     // A renewal started after the lease ran out can outlive whoever is keeping
     // the process alive, and a process stopped mid-rotation leaves storage
@@ -308,5 +348,22 @@ describe('drainHeldMessages', () => {
     await drainHeldMessages(() => 10_000);
 
     expect(submit).toBe(submitWhileAllowed);
+  });
+
+  it('repairs the device through the shared revoke once the grant is gone', async () => {
+    // Only the shared revoke turns the setting off, drops what is held and
+    // closes the flag, so a runner wired to anything else leaves all three.
+    wireSecureStore();
+    await saveOtpAutoRead(true);
+    jest.mocked(checkReceiveSms).mockResolvedValue(false);
+    jest.mocked(stash.clear).mockResolvedValue(undefined);
+    jest.mocked(loadBackgroundCaptureAllowed).mockResolvedValue('revoked');
+
+    await expect(drainHeldMessages(() => 10_000)).resolves.toBe('not-allowed');
+
+    await expect(loadOtpAutoRead()).resolves.toBe(false);
+    expect(stash.clear).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(stash.setEnabled).mock.calls).toEqual([[false]]);
+    expect(drainStash).not.toHaveBeenCalled();
   });
 });

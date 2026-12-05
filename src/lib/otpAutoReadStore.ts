@@ -54,3 +54,50 @@ export async function loadOtpAutoRead(): Promise<boolean> {
 export async function saveOtpAutoRead(enabled: boolean): Promise<void> {
   await writeSwitch(() => SecureStore.setItemAsync(AUTO_READ_KEY, enabled ? ENABLED : DISABLED));
 }
+
+/**
+ * Stores auto-read off because Android withdrew the SMS grant behind it.
+ *
+ * Unlike a save, this decides inside the switch turn. The stored value and the
+ * grant are both re-read there, so a user who restored the grant and turned
+ * auto-read back on while this waited is not overruled by a stale refusal, and
+ * a setting that is already off is not rewritten on every drain.
+ *
+ * @param stillRevoked - Re-reads whether the grant is still withdrawn.
+ * @param close - Shuts capture down once the setting is stored off, or once the
+ *   store fails and it cannot tell. It runs in the same turn, so a switch the
+ *   user turns back on behind it syncs after the close instead of being
+ *   overtaken by it. It must not take the turn itself.
+ * @returns True when it closed capture.
+ * @throws Only what `close` throws.
+ */
+export async function revokeOtpAutoRead(
+  stillRevoked: () => Promise<boolean>,
+  close: () => Promise<void>,
+): Promise<boolean> {
+  const outcome = { closed: false };
+  await writeSwitch(async () => {
+    if (!(await storeRevocation(stillRevoked))) return;
+    await close();
+    outcome.closed = true;
+  });
+  return outcome.closed;
+}
+
+/**
+ * Stores auto-read off if it is on and the grant is still withdrawn.
+ *
+ * @param stillRevoked - Re-reads whether the grant is still withdrawn.
+ * @returns True when capture must close: the setting is now stored off, or the
+ *   store failed and the setting may still say on.
+ */
+async function storeRevocation(stillRevoked: () => Promise<boolean>): Promise<boolean> {
+  try {
+    if ((await SecureStore.getItemAsync(AUTO_READ_KEY)) !== ENABLED) return false;
+    if (!(await stillRevoked())) return false;
+    await SecureStore.setItemAsync(AUTO_READ_KEY, DISABLED);
+    return true;
+  } catch {
+    return true;
+  }
+}

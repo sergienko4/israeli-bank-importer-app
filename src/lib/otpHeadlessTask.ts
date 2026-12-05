@@ -21,6 +21,7 @@ import { autoSubmitFromMessage, type BackgroundSubmitOutcome } from './otpBackgr
 import { RENEWAL_GRACE_MS, settleWithin, TASK_BUDGET_MS } from './otpDeadline';
 import { retryUntilAnswered } from './otpRetry';
 import { deviceSendLedger } from './otpSendLedger';
+import { revokeCapture } from './otpStashGate';
 import { drainHeldMessages, type RemainingBudget } from './otpStashRunner';
 
 /** Must match `TASK_NAME` in `OtpSmsAutoReadService.kt`. */
@@ -78,6 +79,7 @@ export async function runOtpSmsTask(data: { readonly body?: string }): Promise<v
  */
 async function capture(body: string | undefined, left: RemainingBudget): Promise<void> {
   const state = await captureState();
+  if (state === 'revoked') await revokeCapture();
   if (state !== 'allowed') return;
   if (typeof body === 'string' && body !== '') {
     await retryUntilAnswered({ attempt: () => submitBody(body, left), wait: sleep, now: Date.now });

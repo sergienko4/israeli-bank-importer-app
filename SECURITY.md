@@ -86,6 +86,20 @@ checks. The rules below are enforced automatically, not by convention:
   own, so a corporate mirror configured there is not used here: a mirror that
   lags the public registry reports the newest versions as unpublished and
   cannot install the lockfile.
+- **Privileged jobs never touch the npm cache.** The cache is shared by every
+  run on `main`, and npm does not re-verify everything it reads back from it.
+  The Expo SDK refresh installs versions nobody has reviewed yet on `main`, so
+  it neither restores nor saves that cache. Any job that holds a secret, a write
+  permission or an Environment passes `cache: 'false'` to the shared Node
+  setup, and a release job loads that setup from the workflow revision, since
+  one from an older tag ignores the input. `npm run check:release` fails when
+  either side caches again, and counts a local action it cannot read as
+  caching.
+- **An action runs from the repository it names.** The runner follows `..` in
+  an action's path on disk, so `actions/checkout/../../../expo/…` would run
+  another action the job downloaded under checkout's name.
+  `npm run check:release` fails on any `uses` that climbs out of the repository
+  it names, so the other rules can trust an action's name.
 - **Transitive vulnerabilities are patched with version-scoped `overrides`.**
   Scoped keys (for example `brace-expansion@1`) are used deliberately: a blanket
   bump would drag a CommonJS consumer onto an ESM-only major and break the

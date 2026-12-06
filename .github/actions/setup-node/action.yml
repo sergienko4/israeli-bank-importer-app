@@ -3,6 +3,15 @@ description: >
   Single source of truth for how every workflow prepares a Node environment:
   the npm registry, the Node runtime version, and a lockfile-exact install.
 
+inputs:
+  cache:
+    description: >
+      Set to 'false' in a job that holds a secret, a write permission or an
+      Environment: a restored npm cache is whatever an earlier run saved, and
+      npm does not re-verify all of it.
+    required: false
+    default: 'true'
+
 runs:
   using: composite
   steps:
@@ -20,7 +29,12 @@ runs:
       with:
         # Matches the `engines.node` floor declared in package.json.
         node-version: '22'
-        cache: npm
+        # An empty `cache` turns the npm cache off. The `&& 'npm' || ''` form is
+        # safe only because 'npm' is truthy; never swap the operands.
+        cache: ${{ inputs.cache != 'false' && 'npm' || '' }}
+        # setup-node also caches on its own when package.json names a package
+        # manager, so this must follow the same input.
+        package-manager-cache: ${{ inputs.cache != 'false' }}
 
     - name: Install dependencies
       shell: bash

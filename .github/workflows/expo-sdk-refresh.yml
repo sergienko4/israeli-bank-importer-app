@@ -56,7 +56,9 @@ jobs:
         with:
           # Matches the `engines.node` floor declared in package.json.
           node-version: '22'
-          cache: npm
+          # This job installs versions nobody has reviewed yet, on main, so it
+          # neither restores nor saves the npm cache other jobs read.
+          package-manager-cache: false
       - name: Pin the public registry
         run: echo 'NPM_CONFIG_REGISTRY=https://registry.npmjs.org/' >> "$GITHUB_ENV"
       - name: Install the lockfile
@@ -186,6 +188,7 @@ jobs:
     uses: ./.github/workflows/sms-apk-check.yml
     with:
       ref: ${{ needs.refresh.outputs.branch }}
+      cache: false
 
   open-pr:
     name: Open the refresh pull request

@@ -59,7 +59,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
 
@@ -112,6 +112,9 @@ const SMS_WORKFLOW = 'release-apk-sms.yml';
 /** The shared action that protects older apps from the SMS APK. */
 const APK_ORDER_ACTION = 'guard-apk-order';
 
+/** The shared action that installs Node and the locked dependencies. */
+const NODE_ACTION = 'setup-node';
+
 /** The transactional helper that withdraws SMS before standard replacement. */
 const STANDARD_REPLACEMENT = 'scripts/standard-apk-replacement.mjs';
 
@@ -138,9 +141,6 @@ const TOOLING_HELPERS = [
   'find-matching-update.mjs',
   'standard-apk-replacement.mjs',
 ];
-
-/** The composite actions that must come from the tooling revision. */
-const TOOLING_ACTIONS = ['setup-android-build', 'guard-apk-order'];
 
 /** The CLI that compares two real APK signing profiles. */
 const APK_SIGNATURE_CHECK = 'scripts/compare-apk-signatures.mjs';
@@ -1302,7 +1302,7 @@ function namespaceSteps(step, actions, seen = new Set()) {
     return typeof step?.run === 'string' ? [step] : [];
   }
   if (!/^\.[/\\]/u.test(uses)) {
-    // The runner takes the ref after the last `@`.
+    // The ref follows the `@`; the runner rejects a reference with a second one.
     const at = uses.lastIndexOf('@');
     const target = (at > 0 ? uses.slice(0, at) : uses).toLowerCase();
     const path = target.split(/[/\\]/u).filter((part) => part !== '' && part !== '.');
@@ -1696,18 +1696,55 @@ function checkProvenance(workflows) {
 }
 
 /**
+ * Local actions a step runs that the release tooling does not stage: its own,
+ * and those its staged composites call. Staging replaces only the actions
+ * directory, so any other local path, or one that climbs out of the repository
+ * it names, still loads from the release tag. Staging also merges into the
+ * tag's actions directory, so an action the tooling revision does not have
+ * still runs from the tag.
+ *
+ * @param {any} step - A workflow or composite step.
+ * @param {Map<string, any>} actions - Every local composite action.
+ * @param {Set<string>} seen - Local actions already expanded.
+ * @returns {string[]} The unstaged references.
+ */
+function unstagedActions(step, actions, seen = new Set()) {
+  const ref = usesRef(step?.uses);
+  const prefix = `./${ACTIONS}/`;
+  if (leavesRepository(ref) || (ref.startsWith('./') && !ref.startsWith(prefix))) {
+    return [ref];
+  }
+  if (!ref.startsWith(prefix) || seen.has(ref)) {
+    return [];
+  }
+  const action = actions.get(ref.slice(prefix.length));
+  if (action === undefined) {
+    return [ref];
+  }
+  seen.add(ref);
+  const steps = action.runs?.steps;
+  return (Array.isArray(steps) ? steps : []).flatMap((inner) =>
+    unstagedActions(inner, actions, seen),
+  );
+}
+
+/**
  * Asserts rule 13: every release job that runs a security helper loads it from
  * the tooling revision, not from the release tag it builds. A tag cut before a
  * helper existed would otherwise fail with MODULE_NOT_FOUND, and a tag could
- * supply a verifier of its own.
+ * supply a verifier of its own. Every local action counts as a helper, since
+ * the other rules judge the tooling revision's copy: the Node setup from an
+ * older tag, or a wrapper around it, ignores the input that keeps the npm cache
+ * out of a job holding a release secret.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ * @param {Map<string, any>} actions - Every local composite action.
  */
-function checkReleaseTooling(workflows) {
+function checkReleaseTooling(workflows, actions) {
   const rule = 'release tooling';
   const usesTooling = (step) =>
     TOOLING_HELPERS.some((helper) => String(step.run ?? '').includes(`scripts/${helper}`)) ||
-    TOOLING_ACTIONS.some((action) => step.uses === `./.github/actions/${action}`);
+    usesRef(step.uses).startsWith('./');
   const expectedInstall = [
     'mkdir -p .github/actions scripts',
     'cp -R .release-tools/.github/actions/. .github/actions/',
@@ -1717,11 +1754,18 @@ function checkReleaseTooling(workflows) {
     'rm -rf .release-tools',
   ];
   for (const [name, entry] of workflows) {
-    if (name !== STANDARD_WORKFLOW && name !== SMS_WORKFLOW) {
+    if (![STANDARD_WORKFLOW, SMS_WORKFLOW, OTA_WORKFLOW].includes(name)) {
       continue;
     }
     for (const [jobId, job] of jobsOf(entry.doc)) {
       const steps = Array.isArray(job?.steps) ? job.steps : [];
+      for (const ref of steps.flatMap((step) => unstagedActions(step, actions))) {
+        check(
+          rule,
+          false,
+          `${name} job ${jobId} runs ${ref}, which the release tooling does not stage`,
+        );
+      }
       const firstUse = steps.findIndex(usesTooling);
       if (firstUse < 0) {
         continue;
@@ -1903,8 +1947,8 @@ function checkIsolation(workflows) {
   const inputs = Object.keys(callable.inputs ?? {});
   check(
     rule,
-    inputs.every((name) => name === 'ref'),
-    `${PR_CHECK} should accept only a ref input through workflow_call, found ${JSON.stringify(inputs)}`,
+    inputs.every((name) => name === 'ref' || name === 'cache'),
+    `${PR_CHECK} should accept only ref and cache inputs through workflow_call, found ${JSON.stringify(inputs)}`,
   );
   const callers = [...workflows.entries()]
     .filter(([, { doc }]) =>
@@ -3468,6 +3512,237 @@ export function isMainModule(argv1, moduleUrl) {
   }
 }
 
+/** The shared Node setup's `cache` mapping; 'npm' must stay the truthy middle operand. */
+const NODE_CACHE_SWITCH = "${{ inputs.cache != 'false' && 'npm' || '' }}";
+
+/** The shared Node setup's `package-manager-cache` mapping. */
+const NODE_PACKAGE_MANAGER_SWITCH = "${{ inputs.cache != 'false' }}";
+
+/**
+ * Whether a job holds something a poisoned dependency cache could abuse: a
+ * secret other than the run token, a write permission (or the repository
+ * default, when nothing narrows it), or an Environment.
+ *
+ * @param {any} job - The parsed job.
+ * @param {any} doc - The parsed workflow, for inherited env and permissions.
+ * @returns {boolean} Whether the job is privileged.
+ */
+function holdsPrivilege(job, doc) {
+  const permissions = job?.permissions ?? doc?.permissions;
+  const writes =
+    permissions === undefined ||
+    permissions === 'write-all' ||
+    (typeof permissions === 'object' &&
+      permissions !== null &&
+      Object.values(permissions).includes('write'));
+  const secrets = [...secretReadsIn(job), ...secretReadsIn({ env: doc?.env })].filter(
+    (name) => name !== 'GITHUB_TOKEN',
+  );
+  return writes || job?.environment !== undefined || secrets.length > 0;
+}
+
+/**
+ * A step's `uses`, normalized the way the runner resolves it so an alias
+ * cannot dodge a match. The runner drops empty segments from an external
+ * path, splitting on either slash, and owner and repository names are
+ * case-insensitive on GitHub. The rest of an external path, and the whole of a
+ * local one, including a self-repository `$/` path, resolves on the file
+ * system, so it is normalized as a path; a local path keeps its case.
+ *
+ * @param {unknown} uses - The raw `uses` value.
+ * @returns {string} The comparable reference.
+ */
+function usesRef(uses) {
+  const text = String(uses ?? '').trim();
+  const local = /^(?:\.[/\\]|\$\/)/u.exec(text);
+  if (local !== null) {
+    const relative = text.slice(local[0].length).replaceAll('\\', '/').replace(/^\/+/u, '');
+    return `./${posix.normalize(relative)}`.replace(/\/+$/u, '');
+  }
+  const [path, ...ref] = text.split('@');
+  const [owner, repo, ...rest] = path.split(/[/\\]/u).filter((segment) => segment !== '');
+  const subpath = posix.normalize(rest.join('/'));
+  const resolved = [owner, repo, subpath].filter((part) => part !== undefined && part !== '.');
+  return [resolved.join('/'), ...ref].join('@').toLowerCase();
+}
+
+/**
+ * Whether a normalized reference climbs out of the repository it names. The
+ * runner follows the path on disk, where it can reach another action the job
+ * has, so the check cannot tell what it runs.
+ *
+ * @param {string} ref - A reference from usesRef.
+ * @returns {boolean} Whether the reference leaves its repository.
+ */
+function leavesRepository(ref) {
+  const [path = ''] = ref.split('@');
+  return path.split('/')[path.startsWith('./') ? 1 : 2] === '..';
+}
+
+/**
+ * Whether a local action caches. One the check cannot read, or that is not a
+ * composite of steps it can judge, counts as caching.
+ *
+ * @param {string} uses - The normalized local path.
+ * @param {Map<string, any>} actions - Every local composite action.
+ * @param {Set<string>} seen - Local actions already expanded.
+ * @returns {boolean} Whether the action caches.
+ */
+function localActionCaches(uses, actions, seen) {
+  const prefix = `./${ACTIONS}/`;
+  const action = uses.startsWith(prefix) ? actions.get(uses.slice(prefix.length)) : undefined;
+  if (action?.runs?.using !== 'composite') {
+    return true;
+  }
+  if (seen.has(uses)) {
+    return false;
+  }
+  seen.add(uses);
+  const steps = Array.isArray(action.runs.steps) ? action.runs.steps : [];
+  return steps.some((inner) => cachesDependencies(inner, actions, seen));
+}
+
+/**
+ * Whether a step restores or saves a dependency cache. The shared Node setup
+ * is judged by the input it is given, since its own mapping is pinned
+ * separately; any other local action is judged by its steps.
+ *
+ * @param {any} step - The parsed step.
+ * @param {Map<string, any>} actions - Every local composite action.
+ * @param {Set<string>} [seen] - Local actions already expanded.
+ * @returns {boolean} Whether the step caches.
+ */
+function cachesDependencies(step, actions, seen = new Set()) {
+  const uses = usesRef(step?.uses);
+  const off = (value) =>
+    value === undefined || value === '' || value === false || value === 'false';
+  if (uses === `./${ACTIONS}/${NODE_ACTION}`) {
+    return step.with?.cache !== false && step.with?.cache !== 'false';
+  }
+  if (leavesRepository(uses)) {
+    return true;
+  }
+  if (uses.startsWith('./')) {
+    return localActionCaches(uses, actions, seen);
+  }
+  if (/^actions\/cache(?:\/|@)/u.test(uses)) {
+    return true;
+  }
+  if (/^gradle\/(?:actions\/setup-gradle|gradle-build-action)@/u.test(uses)) {
+    const disabled = step.with?.['cache-disabled'];
+    return disabled !== true && disabled !== 'true';
+  }
+  if (uses.startsWith('actions/setup-node@')) {
+    const managerCache = step.with?.['package-manager-cache'];
+    return !off(step.with?.cache) || (managerCache !== false && managerCache !== 'false');
+  }
+  return /^actions\/setup-[\w-]+@/u.test(uses) && !off(step.with?.cache);
+}
+
+/**
+ * Asserts that no privileged job restores the npm cache and no refresh job
+ * saves one. The cache is scoped by ref, so every run on main shares it; the
+ * refresh installs versions nobody has reviewed yet, on main, and npm does not
+ * re-verify everything it reads back. The shared Node setup must stay a
+ * composite whose setup-node step honors the input that turns its cache off,
+ * since every caller is judged by that input alone. The native check must
+ * declare that input as a boolean, forward it, and cache nothing else, since
+ * its jobs are judged only here. A local action the check cannot read counts
+ * as caching.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ * @param {Map<string, any>} actions - Every local composite action.
+ */
+function checkPrivilegedCache(workflows, actions) {
+  const rule = 'privileged cache';
+  const nodeUses = `./${ACTIONS}/${NODE_ACTION}`;
+  const jobSteps = (job) => (Array.isArray(job?.steps) ? job.steps : []);
+  for (const [name, { doc }] of workflows) {
+    for (const [jobId, job] of jobsOf(doc)) {
+      if (name !== REFRESH_WORKFLOW && !holdsPrivilege(job, doc)) {
+        continue;
+      }
+      if (usesRef(job.uses) === `./${WORKFLOWS}/${PR_CHECK}`) {
+        check(
+          rule,
+          job.with?.cache === false,
+          `${name} job ${jobId} must pass cache: false to ${PR_CHECK}`,
+        );
+      }
+      check(
+        rule,
+        !jobSteps(job).some((step) => cachesDependencies(step, actions)),
+        `${name} job ${jobId} must not restore or save a dependency cache`,
+      );
+    }
+  }
+  const prDoc = workflows.get(PR_CHECK)?.doc;
+  check(
+    rule,
+    triggersOf(prDoc).workflow_call?.inputs?.cache?.type === 'boolean',
+    `${PR_CHECK} must declare its cache input as a boolean`,
+  );
+  for (const [jobId, job] of jobsOf(prDoc)) {
+    check(
+      rule,
+      jobSteps(job).every((step) =>
+        usesRef(step.uses) === nodeUses
+          ? step.with?.cache === '${{ inputs.cache }}'
+          : !cachesDependencies(step, actions),
+      ),
+      `${PR_CHECK} job ${jobId} must forward its cache input to ${NODE_ACTION} and cache nothing else`,
+    );
+  }
+  // The exemption above holds only for a composite whose steps the check can
+  // read: the runner ignores the steps of any other kind of action, and one
+  // without the mapped setup-node step has no switch the input could turn off.
+  const action = actions.get(NODE_ACTION);
+  const steps = Array.isArray(action?.runs?.steps) ? action.runs.steps : [];
+  const mapped = (step) =>
+    String(step.uses ?? '').startsWith('actions/setup-node@') &&
+    step.with?.cache === NODE_CACHE_SWITCH &&
+    step.with?.['package-manager-cache'] === NODE_PACKAGE_MANAGER_SWITCH;
+  check(
+    rule,
+    action?.runs?.using === 'composite' &&
+      action.inputs?.cache !== undefined &&
+      steps.some(mapped) &&
+      steps.every((step) => mapped(step) || !cachesDependencies(step, actions)),
+    `${NODE_ACTION} action must map its cache input onto setup-node's cache and package-manager-cache`,
+  );
+}
+
+/**
+ * Asserts that every action a workflow or local composite runs stays inside
+ * the repository it names. The runner joins an action's path onto the
+ * directory it downloaded and follows `..` on disk without checking where it
+ * lands, so a path that climbs out runs another action the job downloaded
+ * under a name every other rule takes at its word.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ * @param {Map<string, any>} actions - Every local composite action.
+ */
+function checkActionPaths(workflows, actions) {
+  const rule = 'action paths';
+  const stepsOf = (holder) => (Array.isArray(holder?.steps) ? holder.steps : []);
+  const refs = [];
+  for (const [name, { doc }] of workflows) {
+    for (const [jobId, job] of jobsOf(doc)) {
+      refs.push(...stepsOf(job).map((step) => [`${name} job ${jobId}`, step?.uses]));
+    }
+  }
+  for (const [dir, action] of actions) {
+    refs.push(...stepsOf(action?.runs).map((step) => [`${dir} action`, step?.uses]));
+  }
+  for (const [where, uses] of refs) {
+    check(
+      rule,
+      typeof uses !== 'string' || !leavesRepository(usesRef(uses)),
+      `${where} uses ${uses}, which climbs out of the repository it names`,
+    );
+  }
+}
+
 /**
  * Runs every release rule against the real tree or an injected fixture.
  *
@@ -3506,7 +3781,7 @@ export function collectReleaseFailures({
       checkChannel(workflows);
     }
     checkProvenance(workflows);
-    checkReleaseTooling(workflows);
+    checkReleaseTooling(workflows, actions);
     checkToken(workflows, actions);
     checkIsolation(workflows);
     checkOrchestration(workflows);
@@ -3516,6 +3791,8 @@ export function collectReleaseFailures({
     checkSignatureProfile(workflows);
     checkSecretBoundary(workflows);
     checkSecretDelivery(workflows);
+    checkPrivilegedCache(workflows, actions);
+    checkActionPaths(workflows, actions);
     return failures.slice();
   } finally {
     currentSources = savedSources;
@@ -3612,6 +3889,68 @@ function moveJobStep(workflows, workflow, fromJob, toJob, matcher) {
   const text = stringify(doc);
   workflows.set(workflow, { text, doc: parse(text) });
 }
+
+/**
+ * Edits a cloned workflow document and re-serializes it.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @param {string} workflow - The workflow file name.
+ * @param {(doc: any) => void} edit - Mutates the cloned document.
+ * @returns {void}
+ */
+function editWorkflow(workflows, workflow, edit) {
+  const entry = workflows.get(workflow);
+  if (entry === undefined) {
+    throw new Error(`fixture is missing ${workflow}`);
+  }
+  const doc = structuredClone(entry.doc);
+  edit(doc);
+  const text = stringify(doc);
+  workflows.set(workflow, { text, doc: parse(text) });
+}
+
+/**
+ * Adds a job that runs the shared Node setup with its cache left on.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - The fixture map.
+ * @param {Record<string, unknown>} privilege - The job keys that grant privilege.
+ * @param {Record<string, string>} [workflowEnv] - Env to add at workflow level.
+ * @returns {void}
+ */
+function addCachedJob(workflows, privilege, workflowEnv = {}) {
+  editWorkflow(workflows, 'ci.yml', (doc) => {
+    doc.env = { ...(doc.env ?? {}), ...workflowEnv };
+    doc.jobs.decoy = {
+      'runs-on': 'ubuntu-latest',
+      permissions: { contents: 'read' },
+      ...privilege,
+      steps: [{ uses: './.github/actions/setup-node' }],
+    };
+  });
+}
+
+/**
+ * The parsed `actions/setup-node` step of the shared Node setup action.
+ *
+ * @param {Map<string, any>} actions - The fixture action map.
+ * @returns {any} The step, for a fixture to mutate in place.
+ */
+function nodeSetupStep(actions) {
+  const step = (actions.get(NODE_ACTION)?.runs?.steps ?? []).find((candidate) =>
+    String(candidate.uses ?? '').startsWith('actions/setup-node@'),
+  );
+  if (step === undefined) {
+    throw new Error(`fixture is missing the ${NODE_ACTION} setup step`);
+  }
+  return step;
+}
+
+/** The shared Node setup step with its npm cache turned off. */
+const CACHE_OFF =
+  "        uses: ./.github/actions/setup-node\n        with:\n          cache: 'false'\n";
+
+/** The same step with the cache left at its default. */
+const CACHE_ON = '        uses: ./.github/actions/setup-node\n';
 
 /**
  * Declarative fixture table. Each case mutates a cloned tree and must add a
@@ -6410,10 +6749,566 @@ const FIXTURES = [
       );
     },
   },
+  {
+    name: 'release job restores the npm cache',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, OTA_WORKFLOW, CACHE_OFF, CACHE_ON);
+    },
+  },
+  {
+    name: 'sonar job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job sonar must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, 'ci.yml', CACHE_OFF, CACHE_ON);
+    },
+  },
+  {
+    name: 'Environment job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, { environment: 'staging' });
+    },
+  },
+  {
+    name: 'write job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, { permissions: { contents: 'read', 'pull-requests': 'write' } });
+    },
+  },
+  {
+    name: 'write-all job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, { permissions: 'write-all' });
+    },
+  },
+  {
+    name: 'job with the default token restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, {});
+      editWorkflow(workflows, 'ci.yml', (doc) => {
+        delete doc.permissions;
+        delete doc.jobs.decoy.permissions;
+      });
+    },
+  },
+  {
+    name: 'secret job restores the npm cache',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, { env: { NPM_TOKEN: "${{ secrets['NPM_TOKEN'] }}" } });
+    },
+  },
+  {
+    name: 'workflow secret reaches a cached job',
+    rule: 'privileged cache',
+    message: /ci\.yml job decoy must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      addCachedJob(workflows, {}, { NPM_TOKEN: '${{ secrets.NPM_TOKEN }}' });
+    },
+  },
+  {
+    name: 'privileged job restores a cache directly',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        doc.jobs['publish-ota'].steps.push({
+          uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+          with: { path: '~/.npm', key: 'npm' },
+        });
+      });
+    },
+  },
+  {
+    name: 'privileged job caches through another local action',
+    rule: 'privileged cache',
+    message: /release-apk-sms\.yml job build-apk-sms must not restore or save a dependency cache/u,
+    mutate(workflows, actions) {
+      actions.get('setup-android-build').runs.steps.push({
+        uses: 'actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9',
+        with: { distribution: 'temurin', 'java-version': '17', cache: 'gradle' },
+      });
+    },
+  },
+  {
+    name: 'refresh setup restores the npm cache',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.refresh.steps.find((candidate) =>
+          String(candidate.uses ?? '').startsWith('actions/setup-node@'),
+        );
+        step.with.cache = 'npm';
+      });
+    },
+  },
+  {
+    name: 'refresh setup keeps the package-manager cache',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          package-manager-cache: false\n',
+        '',
+      );
+    },
+  },
+  {
+    name: 'refresh setup-node behind a trailing slash restores the npm cache',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.refresh.steps.find((candidate) =>
+          String(candidate.uses ?? '').startsWith('actions/setup-node@'),
+        );
+        step.uses = step.uses.replace('actions/setup-node@', 'actions/setup-node/@');
+        step.with.cache = 'npm';
+      });
+    },
+  },
+  {
+    name: 'refresh setup-node behind a dot segment restores the npm cache',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.refresh.steps.find((candidate) =>
+          String(candidate.uses ?? '').startsWith('actions/setup-node@'),
+        );
+        step.uses = step.uses.replace('actions/setup-node@', 'actions/setup-node/.@');
+        step.with.cache = 'npm';
+      });
+    },
+  },
+  {
+    name: 'refresh sets up Gradle through a parent segment',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({
+          uses: 'gradle/actions/wrapper/../setup-gradle@0057852bfaa89a56745cba8c7296529d2fc39830',
+        });
+      });
+    },
+  },
+  {
+    name: 'refresh runs an action from outside the repository it names',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({
+          uses: 'octo/tool/../../actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+        });
+      });
+    },
+  },
+  {
+    name: 'refresh restores a cache behind a backslash',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({
+          uses: 'actions\\cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+          with: { path: '~/.npm', key: 'npm' },
+        });
+      });
+    },
+  },
+  {
+    name: 'refresh sets up Gradle behind a doubled slash',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job refresh must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({
+          uses: 'gradle//actions/setup-gradle/@0057852bfaa89a56745cba8c7296529d2fc39830',
+        });
+      });
+    },
+  },
+  {
+    name: 'release job reaches the Node setup as a self-repository path',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        OTA_WORKFLOW,
+        CACHE_OFF,
+        '        uses: $/.github/actions/setup-node\n',
+      );
+    },
+  },
+  {
+    name: 'release job reaches the Node setup through backslashes',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        OTA_WORKFLOW,
+        CACHE_OFF,
+        '        uses: .\\.github\\actions\\setup-node\n',
+      );
+    },
+  },
+  {
+    name: 'refresh calls the native check through a doubled slash with the cache on',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job native must pass cache: false/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '    uses: ./.github/workflows/sms-apk-check.yml\n',
+        '    uses: .//.github/workflows/sms-apk-check.yml\n',
+      );
+      replaceInWorkflow(workflows, REFRESH_WORKFLOW, '      cache: false\n', '');
+    },
+  },
+  {
+    name: 'refresh calls the native check with the cache on',
+    rule: 'privileged cache',
+    message: /expo-sdk-refresh\.yml job native must pass cache: false/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, REFRESH_WORKFLOW, '      cache: false\n', '');
+    },
+  },
+  {
+    name: 'native check ignores its cache input',
+    rule: 'privileged cache',
+    message: /sms-apk-check\.yml job build-apk-sms must forward its cache input/u,
+    mutate(workflows) {
+      editWorkflow(workflows, PR_CHECK, (doc) => {
+        const step = doc.jobs['build-apk-sms'].steps.find(
+          (candidate) => candidate.uses === `./${ACTIONS}/${NODE_ACTION}`,
+        );
+        delete step.with;
+      });
+    },
+  },
+  {
+    name: 'node setup inverts the cache switch',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      nodeSetupStep(actions).with.cache = "${{ inputs.cache == 'false' && '' || 'npm' }}";
+    },
+  },
+  {
+    name: 'node setup keeps the package-manager cache',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      delete nodeSetupStep(actions).with['package-manager-cache'];
+    },
+  },
+  {
+    name: 'node setup adds a cache step',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      actions.get(NODE_ACTION).runs.steps.push({
+        uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+        with: { path: '~/.npm', key: 'npm' },
+      });
+    },
+  },
+  {
+    name: 'node setup swaps in a cache action',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      nodeSetupStep(actions).uses = 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830';
+    },
+  },
+  {
+    name: 'node setup drops its cache input',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      delete actions.get(NODE_ACTION).inputs.cache;
+    },
+  },
+  {
+    name: 'node setup becomes a JavaScript action',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      // The runner ignores the steps of a non-composite action, so the mapped
+      // step left behind proves nothing about what the action runs.
+      Object.assign(actions.get(NODE_ACTION).runs, { using: 'node24', main: 'index.js' });
+    },
+  },
+  {
+    name: 'node setup drops its setup-node step',
+    rule: 'privileged cache',
+    message: /setup-node action must map its cache input/u,
+    mutate(workflows, actions) {
+      const { runs } = actions.get(NODE_ACTION);
+      runs.steps = runs.steps.filter(
+        (step) => !String(step.uses ?? '').startsWith('actions/setup-node@'),
+      );
+    },
+  },
+  {
+    name: 'standard build runs the Node setup from the tag',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk should stage the release tooling before the first helper/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        const job = doc.jobs['build-apk'];
+        job.steps = job.steps.filter(
+          (step) => !String(step.name ?? '').endsWith('release tooling'),
+        );
+      });
+    },
+  },
+  // The runner resolves each of these to the shared Node setup in the tag.
+  ...[
+    ['a trailing slash', `./${ACTIONS}/${NODE_ACTION}/`],
+    ['a dot segment', `./${ACTIONS}/./${NODE_ACTION}`],
+    ['backslashes and a dot segment', `.\\${ACTIONS.replaceAll('/', '\\')}\\.\\${NODE_ACTION}`],
+    ['a self-repository path', `$/${ACTIONS}/${NODE_ACTION}`],
+    ['a path through the parent', `./../israeli-bank-importer-app/${ACTIONS}/${NODE_ACTION}`],
+  ].map(([alias, uses]) => ({
+    name: `standard build names the tag Node setup with ${alias}`,
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk should stage the release tooling before the first helper/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        const job = doc.jobs['build-apk'];
+        job.steps = job.steps.filter(
+          (step) => !String(step.name ?? '').endsWith('release tooling'),
+        );
+        const setup = job.steps.find((step) => step.uses === `./${ACTIONS}/${NODE_ACTION}`);
+        setup.uses = uses;
+      });
+    },
+  })),
+  {
+    name: 'standard build runs a local Node wrapper before staging the tooling',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk should stage the release tooling before the first helper/u,
+    mutate(workflows, actions) {
+      // The cache rule reads this wrapper from the tooling revision; the tag's
+      // copy, and the Node setup it calls, are what would run.
+      actions.set('wrap-node', {
+        runs: {
+          using: 'composite',
+          steps: [{ uses: `./${ACTIONS}/${NODE_ACTION}`, with: { cache: 'false' } }],
+        },
+      });
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        doc.jobs['build-apk'].steps.splice(2, 0, { uses: `./${ACTIONS}/wrap-node` });
+      });
+    },
+  },
+  {
+    name: 'standard build runs a local action the tooling does not stage',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs \.\/scripts\/setup-node, which the release tooling does not stage/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        const setup = doc.jobs['build-apk'].steps.find(
+          (step) => step.uses === `./${ACTIONS}/${NODE_ACTION}`,
+        );
+        setup.uses = './scripts/setup-node';
+      });
+    },
+  },
+  {
+    name: 'a staged action calls a local action the tooling does not stage',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs \.\/scripts\/node-cache, which the release tooling does not stage/u,
+    mutate(workflows, actions) {
+      actions.get(NODE_ACTION).runs.steps.push({ uses: './scripts/node-cache' });
+    },
+  },
+  {
+    name: 'standard build runs an action only the tag has',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs \.\/\.github\/actions\/tag-only, which the release tooling does not stage/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        doc.jobs['build-apk'].steps.push({ uses: './.github/actions/tag-only' });
+      });
+    },
+  },
+  {
+    name: 'a staged action that calls itself still reports what it runs',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs \.\/scripts\/node-cache, which the release tooling does not stage/u,
+    mutate(workflows, actions) {
+      actions
+        .get(NODE_ACTION)
+        .runs.steps.push(
+          { uses: `./.github/actions/${NODE_ACTION}` },
+          { uses: './scripts/node-cache' },
+        );
+    },
+  },
+  {
+    name: 'standard build reaches past an external action into the workspace',
+    rule: 'release tooling',
+    message:
+      /release-apk\.yml job build-apk runs octo\/tool\/\.\.\/\.\.\/\.\.\/\.\.\/repo\/repo\/scripts\/setup@0057852bfaa89a56745cba8c7296529d2fc39830, which the release tooling does not stage/u,
+    mutate(workflows) {
+      editWorkflow(workflows, STANDARD_WORKFLOW, (doc) => {
+        doc.jobs['build-apk'].steps.splice(5, 0, {
+          uses: 'octo/tool/../../../../repo/repo/scripts/setup@0057852bfaa89a56745cba8c7296529d2fc39830',
+        });
+      });
+    },
+  },
+  {
+    name: 'update publish runs the Node setup from the tag',
+    rule: 'release tooling',
+    message:
+      /release-ota\.yml job publish-ota should stage the release tooling before the first helper/u,
+    mutate(workflows) {
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        const job = doc.jobs['publish-ota'];
+        job.steps = job.steps.filter(
+          (step) => !String(step.name ?? '').endsWith('release tooling'),
+        );
+      });
+    },
+  },
+  {
+    name: 'native check restores a cache of its own',
+    rule: 'privileged cache',
+    message:
+      /sms-apk-check\.yml job build-apk-sms must forward its cache input to setup-node and cache nothing else/u,
+    mutate(workflows) {
+      editWorkflow(workflows, PR_CHECK, (doc) => {
+        doc.jobs['build-apk-sms'].steps.push({
+          uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+          with: { path: '~/.gradle/caches', key: 'gradle' },
+        });
+      });
+    },
+  },
+  {
+    name: 'native check drops its cache input',
+    rule: 'privileged cache',
+    message: /sms-apk-check\.yml must declare its cache input as a boolean/u,
+    mutate(workflows) {
+      editWorkflow(workflows, PR_CHECK, (doc) => {
+        delete doc.on.workflow_call.inputs.cache;
+      });
+    },
+  },
+  {
+    name: 'native check takes its cache input as text',
+    rule: 'privileged cache',
+    message: /sms-apk-check\.yml must declare its cache input as a boolean/u,
+    mutate(workflows) {
+      editWorkflow(workflows, PR_CHECK, (doc) => {
+        doc.on.workflow_call.inputs.cache.type = 'string';
+      });
+    },
+  },
+  {
+    name: 'privileged job names the cache action in capitals',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        doc.jobs['publish-ota'].steps.push({
+          uses: 'Actions/Cache@0057852bfaa89a56745cba8c7296529d2fc39830',
+          with: { path: '~/.npm', key: 'npm' },
+        });
+      });
+    },
+  },
+  {
+    name: 'privileged job sets up Gradle with its cache',
+    rule: 'privileged cache',
+    message: /release-apk-sms\.yml job build-apk-sms must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, SMS_WORKFLOW, (doc) => {
+        doc.jobs['build-apk-sms'].steps.push({
+          uses: 'gradle/actions/setup-gradle@ac638b010cf58a27ee6c972d7336334ccaf61c96',
+        });
+      });
+    },
+  },
+  {
+    name: 'privileged job runs a local action the check cannot read',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows) {
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        doc.jobs['publish-ota'].steps.push({ uses: `./${ACTIONS}/unvetted` });
+      });
+    },
+  },
+  {
+    name: 'privileged job runs a JavaScript local action',
+    rule: 'privileged cache',
+    message: /release-ota\.yml job publish-ota must not restore or save a dependency cache/u,
+    mutate(workflows, actions) {
+      actions.set('script-helper', { runs: { using: 'node24', main: 'index.js' } });
+      editWorkflow(workflows, OTA_WORKFLOW, (doc) => {
+        doc.jobs['publish-ota'].steps.push({ uses: `./${ACTIONS}/script-helper` });
+      });
+    },
+  },
+  {
+    name: 'an unprivileged job reaches the Expo setup through checkout',
+    rule: 'action paths',
+    message:
+      /ci\.yml job build uses actions\/checkout\/\.\.\/\.\.\/\.\.\/expo\/expo-github-action\/5273c2136bd09c2a341fe3340d3e767ce5a13015@3d3c42e5aac5ba805825da76410c181273ba90b1, which climbs out of the repository it names/u,
+    mutate(workflows) {
+      editWorkflow(workflows, 'ci.yml', (doc) => {
+        doc.jobs.build.steps.push({
+          uses: 'actions/checkout/../../../expo/expo-github-action/5273c2136bd09c2a341fe3340d3e767ce5a13015@3d3c42e5aac5ba805825da76410c181273ba90b1',
+          with: { 'eas-version': 'latest' },
+        });
+      });
+    },
+  },
+  {
+    name: 'a composite action reaches the Expo setup through checkout',
+    rule: 'action paths',
+    message:
+      /setup-android-build action uses actions\/checkout\/\.\.\/\.\.\/\.\.\/expo\/expo-github-action\/5273c2136bd09c2a341fe3340d3e767ce5a13015@3d3c42e5aac5ba805825da76410c181273ba90b1, which climbs out of the repository it names/u,
+    mutate(workflows, actions) {
+      actions.get('setup-android-build').runs.steps.push({
+        uses: 'actions/checkout/../../../expo/expo-github-action/5273c2136bd09c2a341fe3340d3e767ce5a13015@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      });
+    },
+  },
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 217;
+const MIN_FIXTURES = 269;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked
@@ -6540,7 +7435,8 @@ function main() {
       'Release workflows agree with the app: asset names, update channels, the\n' +
         'preview namespace, tag provenance, gh tokens, pull-request isolation,\n' +
         'orchestration, asset safety, paginated update lookup, local build hygiene,\n' +
-        'APK signature profiles, release-secret boundaries and secret delivery all hold.',
+        'APK signature profiles, release-secret boundaries, secret delivery, the\n' +
+        'privileged npm cache and action paths all hold.',
     );
   }
 }

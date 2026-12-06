@@ -293,6 +293,87 @@ function logicalShellLines(run) {
   return tidyLines(joinContinuations(run, ' ').lines);
 }
 
+// Constructs whose extent a line-by-line scan cannot follow: a backtick
+// substitution, `$[...]` arithmetic, a here-document, whose body and delimiter
+// the shell reads apart from its command lines, and `case`, whose patterns
+// close parentheses they never opened.
+const SPAN_UNREAD = /`|\$\[|<<|(?<![\w.-])case(?![\w.-])/u;
+const QUOTE_OPENERS = [
+  ["$'", 'ansi'],
+  ["'", 'quote'],
+  ['"', 'dquote'],
+];
+// What each open construct can open in turn, a longer opener first. Code is
+// the step body, a subshell or a `$(...)` substitution; a brace is a
+// parameter expansion, quoted when it sits inside double quotes.
+const SPAN_OPENERS = new Map([
+  ['code', [...QUOTE_OPENERS, ['$(', 'code'], ['${', 'brace'], ['(', 'code']]],
+  ['brace', [...QUOTE_OPENERS, ['$(', 'code'], ['${', 'brace']]],
+  [
+    'dquote',
+    [
+      ['$(', 'code'],
+      ['${', 'qbrace'],
+    ],
+  ],
+  [
+    'qbrace',
+    [
+      ['$(', 'code'],
+      ['${', 'qbrace'],
+    ],
+  ],
+]);
+const SPAN_CLOSERS = new Map([
+  ['code', ')'],
+  ['brace', '}'],
+  ['qbrace', '}'],
+  ['dquote', '"'],
+  ['quote', "'"],
+  ['ansi', "'"],
+]);
+
+/**
+ * Whether a shell body holds a quote, substitution or parameter expansion
+ * open across a line break, so the shell reads as one command what a
+ * line-by-line read takes for two. A construct this scan cannot follow
+ * ({@link SPAN_UNREAD}) counts as open, as does a quote inside a quoted
+ * parameter expansion, whose rules vary. A backslash-newline only joins lines,
+ * as the shell removes it, and a comment is read as code, which can only find
+ * more held open. A construct still open where the body ends is one the shell
+ * refuses to run.
+ *
+ * @param {string} run - A workflow step's shell body.
+ * @returns {boolean} Whether a construct stays open across a line break.
+ */
+function spansLines(run) {
+  if (SPAN_UNREAD.test(joinContinuations(run, '').lines.join('\n'))) {
+    return true;
+  }
+  const stack = [];
+  for (let at = 0; at < run.length; at += 1) {
+    const kind = stack.at(-1) ?? 'code';
+    const char = run[at];
+    if (char === '\n' && stack.length > 0) {
+      return true;
+    }
+    if (char === '\\' && kind !== 'quote') {
+      at += 1;
+    } else if (kind === 'qbrace' && (char === "'" || char === '"')) {
+      return true;
+    } else {
+      const opener = (SPAN_OPENERS.get(kind) ?? []).find(([text]) => run.startsWith(text, at));
+      if (opener !== undefined) {
+        stack.push(opener[1]);
+        at += opener[0].length - 1;
+      } else if (char === SPAN_CLOSERS.get(kind)) {
+        stack.pop();
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Accepts only the narrow shell forms used by credentialed EAS steps.
  *
@@ -587,14 +668,18 @@ function publicConfig(flag) {
  */
 function checkEasCli(workflows, actions) {
   const rule = 'eas-pin';
-  const installsEasCli = (text) =>
-    // Splitting at a quoted `#` would hide an install the shell joins, so this
-    // deny check reads the fully joined lines too.
-    [text, text.replace(/\\\r?\n/gu, ' ')].some((view) =>
-      logicalShellLines(view).some((line) =>
-        /\b(?:npx|bunx|pnpx|npm|pnpm|yarn|bun|volta)\b[^\n]*\beas-cli\b/u.test(line),
-      ),
+  const installsEasCli = (text) => {
+    // Splitting at a quoted `#` would hide an install the shell joins, and so
+    // would a construct held open across lines, so this deny check also reads
+    // the continuations removed and, for such a step, the whole step as one line.
+    const joined = text.replace(/\\\r?\n/gu, '');
+    return [text, joined, ...(spansLines(text) ? [joined.replace(/\r?\n/gu, ' ')] : [])].some(
+      (view) =>
+        logicalShellLines(view).some((line) =>
+          /\b(?:npx|bunx|pnpx|npm|pnpm|yarn|bun|volta)\b[^\n]*\beas-cli\b/u.test(line),
+        ),
     );
+  };
   const localActionText = (uses) => {
     if (typeof uses !== 'string' || !uses.startsWith('./.github/actions/')) return '';
     const name = uses.slice('./.github/actions/'.length);
@@ -1219,10 +1304,23 @@ function namespaceSteps(step, actions, seen = new Set()) {
 }
 
 /**
+ * Whether a shell body names an EAS command anywhere, read as written and with
+ * its continuations removed, quotes and backslashes dropped.
+ *
+ * @param {string} run - A workflow step's shell body.
+ * @returns {boolean} Whether an EAS command name appears in it.
+ */
+function mentionsEas(run) {
+  return [run, joinContinuations(run, '').lines.join('\n')].some((view) =>
+    EAS_WORD.test(view.replace(/["'\\]/gu, '')),
+  );
+}
+
+/**
  * A run step's command lines for the namespace check. It fails closed where it
  * cannot tell how the shell splits them: a continued line that may end in a
- * comment, or an EAS command line that leaves a quote open, whose subcommand
- * the next line could hold.
+ * comment, or a step naming EAS that holds a quote, substitution or
+ * here-document open across lines, whose subcommand another line could hold.
  *
  * @param {string} rule - The rule the failures belong to.
  * @param {string} where - The workflow and job the step runs in.
@@ -1238,10 +1336,8 @@ function namespaceCode(rule, where, run) {
   );
   check(
     rule,
-    !(code ?? []).some(
-      (line) => shellWords(line) === null && EAS_WORD.test(line.replace(/["'\\]/gu, '')),
-    ),
-    `${where} leaves a quote open on an EAS command line, which the release namespace check cannot read`,
+    !(mentionsEas(run) && spansLines(run)),
+    `${where} holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read`,
   );
   return code ?? [];
 }
@@ -1257,9 +1353,10 @@ function namespaceCode(rule, where, run) {
  * between them. A local composite action's commands are judged in the job that
  * calls it, and an action this check cannot read, or an Expo sub-action, fails
  * closed, as does a line break it cannot place: a continued line that may end
- * in a comment, or a quote an EAS command line leaves open. This guards
- * reviewed workflows against drift; it is not a shell sandbox, and a command
- * assembled from variables or `eval` is not recognized.
+ * in a comment, or a quote, substitution or here-document a step naming EAS
+ * holds open across lines. This guards reviewed workflows against drift; it is
+ * not a shell sandbox, and a command assembled from variables, expansions or
+ * `eval` is not recognized.
  *
  * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
  * @param {Map<string, any>} actions - Every local action, by directory.
@@ -3734,6 +3831,32 @@ const FIXTURES = [
     },
   },
   {
+    name: 'a continuation inside a word hides the eas-cli package',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: |\n          npx -y eas-\\\n          cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'a quote held open across lines hides the eas-cli package',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        '      - run: |\n          npx -y "\n          " eas-cli@latest whoami\n      - if: steps.guard.outputs.run == \'true\'\n        name: Build Android APK (EAS cloud)',
+      );
+    },
+  },
+  {
     name: 'setup-node moved after the keystore',
     rule: 'secret boundary',
     message: /prepare before the keystore/u,
@@ -5257,10 +5380,166 @@ const FIXTURES = [
     name: 'an EAS command line leaves a quote open onto the next',
     rule: 'release namespace',
     message:
-      /ci\.yml job [\w-]+ leaves a quote open on an EAS command line, which the release namespace check cannot read/u,
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
     mutate(workflows, actions) {
       actions.get('setup-node').runs.steps.push({
         run: 'eas "--message=\n" update --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a here-document delimiter that ends in a backslash hides the next command',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: "cat <\\\n<'x\\'\nx\\\neas update --channel production --non-interactive",
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a quote opened and closed on other lines hides an EAS subcommand',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'FOO="\n" eas "\n" update --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a command substitution carries an EAS subcommand onto the next line',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'e\\\nas $(\necho update) --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a substitution inside a quote carries an EAS subcommand onto the next line',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'eas "$(echo "\n")" update --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a backtick substitution carries a quoted EAS command onto the next line',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'e"a"s `\necho update` --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a case pattern closes a substitution that carries an EAS subcommand',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'eas $(case x in x)\necho update;; esac) --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a subshell inside a substitution carries an EAS subcommand onto the next line',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'eas $( (:)\necho update) --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'an escaped quote holds a double-quoted word open across lines',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'eas "\\"\n" update --channel production --non-interactive #"',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a $[ expression carries an EAS subcommand onto the next line',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'eas $[\n1] update --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a "#" inside a word does not end an EAS command line',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'eas x#"\n" update --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'an ANSI-C quote escapes its closing quote onto the next line',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: "eas $'\\'\n' update --channel production --non-interactive #'",
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a quote inside a parameter expansion holds it open across lines',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: "eas ${X:-'}'\\'\n} update --channel production --non-interactive",
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a quote inside a quoted parameter expansion holds it open across lines',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'eas "${X:-"}"\n}" update --channel production --non-interactive #"',
         shell: 'bash',
       });
     },
@@ -5813,7 +6092,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 179;
+const MIN_FIXTURES = 194;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

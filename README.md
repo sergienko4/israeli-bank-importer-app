@@ -303,7 +303,7 @@ Useful scripts:
 | `npm run lint` | Strict, type-aware ESLint (`--max-warnings=0`) |
 | `npm run lint:fix` | ESLint with autofix |
 | `npm run lint:actions` | Verify every GitHub Action is pinned to a commit SHA (`-- --fix` to pin) |
-| `npm run lint:lockfile` | Verify every lockfile resolution points at the public npm registry |
+| `npm run lint:lockfile` | Self-test the lockfile rules, then verify every package resolves to its own tarball on the public npm registry |
 | `npm run format` | Format the repo with Prettier |
 | `npm run format:check` | Verify Prettier formatting |
 | `npm test` | Jest unit tests (fast, no coverage) |

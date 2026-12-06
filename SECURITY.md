@@ -76,9 +76,29 @@ checks. The rules below are enforced automatically, not by convention:
   example `contents: write` to upload a release asset) requests it at the job
   level with a comment explaining why.
 - **The lockfile resolves only to the public registry.** `npm run lint:lockfile`
-  asserts every `resolved` URL starts with `https://registry.npmjs.org/`. This
-  keeps internal mirror hostnames out of a public repo and guarantees external
-  contributors and CI can install.
+  asserts every package sits under `node_modules/` in a folder named like an
+  npm package and resolves to exactly its own tarball, by strict semver version, on
+  `https://registry.npmjs.org/`, that the lockfile is v3 with
+  one sha512 hash per package, and that each entry carries only fields npm
+  writes (`npm ci` would run a `scripts` field found there). It also rejects
+  any run of seven `<`, `=`, `>` or `|`: npm reads such a file as a merge
+  conflict and installs from entries `JSON.parse` never shows the check. Each
+  dependency an entry names must be a registry version, range, tag or alias,
+  since `npm ci` fetches a URL, git or file spec in place of the locked tarball
+  and checks only its version. For the same reason an alias must keep a
+  dependency name the base lockfile already aliased to that package, or npm
+  could put another registry package at a checked path. An entry may keep
+  `hasShrinkwrap` only as the base lockfile had it, since npm installs that
+  package's own nested lockfile, and a `bundleDependencies` list likewise,
+  since npm takes each package it names from that entry's tarball instead of
+  the package's own locked one.
+  With `--registry`, every entry whose version, tarball, hash or shrinkwrap
+  flag differs from the base lockfile must also carry the hash and shrinkwrap
+  flag the registry published for that version. A hash
+  npm cannot match makes `npm ci` re-resolve the package from the registry
+  and install whatever nested lockfile it ships, and a failed read fails the
+  check. This keeps internal mirror hostnames out of a public repo and
+  guarantees external contributors and CI can install.
 - **The registry is pinned to the public one.** The committed `.npmrc` sets
   `registry=https://registry.npmjs.org/`, and
   `.github/actions/setup-node/action.yml`, which every workflow consumes,

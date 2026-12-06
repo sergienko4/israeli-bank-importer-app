@@ -76,7 +76,7 @@
     "lint:fix": "eslint . --fix",
     "lint:actions": "node scripts/lint-actions.mjs",
     "lint:md": "markdownlint-cli2 \"**/*.md\" \"!node_modules\" \"!CHANGELOG.md\"",
-    "lint:lockfile": "node scripts/lint-lockfile.mjs",
+    "lint:lockfile": "node scripts/lint-lockfile.mjs --self-test && node scripts/lint-lockfile.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "jest",

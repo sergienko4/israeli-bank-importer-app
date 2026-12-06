@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.2.17](https://github.com/sergienko4/israeli-bank-importer-app/compare/israeli-bank-importer-app-v0.2.16...israeli-bank-importer-app-v0.2.17) (2026-12-06)
+
+
+### Features
+
+* **android:** keep the SMS stash out of backup and device transfer ([#273](https://github.com/sergienko4/israeli-bank-importer-app/issues/273)) ([87e9dc5](https://github.com/sergienko4/israeli-bank-importer-app/commit/87e9dc5d7903f1bc6c8fe8a79c7cc32ac5bac4c4))
+* **auth:** release the push registration on disconnect and re-pair ([#276](https://github.com/sergienko4/israeli-bank-importer-app/issues/276)) ([e667bd7](https://github.com/sergienko4/israeli-bank-importer-app/commit/e667bd746fc25d194f92c276cb7dc7c6fe2cea14))
+* **security:** add a persisted OTP send ledger ([#249](https://github.com/sergienko4/israeli-bank-importer-app/issues/249)) ([3badd1a](https://github.com/sergienko4/israeli-bank-importer-app/commit/3badd1a73cbbd1a001bdf7c084f8bc9bf9d44784))
+* **security:** bind held messages to the pairing they were captured under ([#259](https://github.com/sergienko4/israeli-bank-importer-app/issues/259)) ([b12359b](https://github.com/sergienko4/israeli-bank-importer-app/commit/b12359bafd9198ac0248d6691bed9070d1ca7cdc))
+* **security:** bind OTP capture to its pairing — part 4/8 (1/2): the hold flag carries the pairing id ([#270](https://github.com/sergienko4/israeli-bank-importer-app/issues/270)) ([19f1f5a](https://github.com/sergienko4/israeli-bank-importer-app/commit/19f1f5aef88459b5bf17577c03eda527d58e14d0))
+* **security:** bind OTP capture to its pairing — part 4/8 (2/2): re-open holding once a legacy pairing stores its id ([#271](https://github.com/sergienko4/israeli-bank-importer-app/issues/271)) ([2b7dca5](https://github.com/sergienko4/israeli-bank-importer-app/commit/2b7dca56ebc7eab748a97e100a10c47cf00716e6))
+* **security:** bind OTP capture to its pairing — part 7/8: native: held messages record their pairing ([#263](https://github.com/sergienko4/israeli-bank-importer-app/issues/263)) ([ce7dcd6](https://github.com/sergienko4/israeli-bank-importer-app/commit/ce7dcd6a376bf771c05db5c0664a96356739f830))
+* **security:** bind the auto-read window to the pairing that read its requests ([#261](https://github.com/sergienko4/israeli-bank-importer-app/issues/261)) ([c3255b5](https://github.com/sergienko4/israeli-bank-importer-app/commit/c3255b5302b35cb7ae2ec3a52ceb92cfa239584f))
+* **security:** enforce one automatic OTP send — part 2/7: pairing id ([#250](https://github.com/sergienko4/israeli-bank-importer-app/issues/250)) ([52fa114](https://github.com/sergienko4/israeli-bank-importer-app/commit/52fa114b23b06b046a616e8c210e05a7e4ce9273))
+* **security:** enforce one automatic OTP send — part 4/7: channel pairing ([#252](https://github.com/sergienko4/israeli-bank-importer-app/issues/252)) ([f61e61e](https://github.com/sergienko4/israeli-bank-importer-app/commit/f61e61e70bc315f7a6084d4e03e9da14320f64d0))
+* **security:** enforce one automatic OTP send — part 5/7: pairing clean-up ([#253](https://github.com/sergienko4/israeli-bank-importer-app/issues/253)) ([f380507](https://github.com/sergienko4/israeli-bank-importer-app/commit/f3805070d5b102ab849c60b7b53c8ad860fde7a6))
+* **security:** enforce one automatic OTP send — part 7/7: held-code drain ([#255](https://github.com/sergienko4/israeli-bank-importer-app/issues/255)) ([271937d](https://github.com/sergienko4/israeli-bank-importer-app/commit/271937d53a3120e7021e24868d4509393d97fb07))
+* **security:** give the direct background send its one claim ([#254](https://github.com/sergienko4/israeli-bank-importer-app/issues/254)) ([b37c8ac](https://github.com/sergienko4/israeli-bank-importer-app/commit/b37c8ac3f107e933816a8786a857db321de8e979))
+* **security:** harden the release pipeline (phase 0-1) ([#245](https://github.com/sergienko4/israeli-bank-importer-app/issues/245)) ([e909686](https://github.com/sergienko4/israeli-bank-importer-app/commit/e9096860b80fdd97c8e170c062249d81aa5bf117))
+* **security:** refuse a captured message sent under another pairing ([#262](https://github.com/sergienko4/israeli-bank-importer-app/issues/262)) ([c89397e](https://github.com/sergienko4/israeli-bank-importer-app/commit/c89397e428a0ee0013bd9551c4e8ae6871078e1d))
+* **security:** refuse background capture on a revoked or unreadable grant ([#257](https://github.com/sergienko4/israeli-bank-importer-app/issues/257)) ([709fcf7](https://github.com/sergienko4/israeli-bank-importer-app/commit/709fcf79b2ecdcb4e9bdc229f08b73d16b0f008b))
+* **security:** run one capture task and keep a merged start's message ([#264](https://github.com/sergienko4/israeli-bank-importer-app/issues/264)) ([5ba740b](https://github.com/sergienko4/israeli-bank-importer-app/commit/5ba740b9b0822517378687c476272a724fb81b81))
+* **ui:** rebuild the app on one design system ([#229](https://github.com/sergienko4/israeli-bank-importer-app/issues/229)) ([8cfe698](https://github.com/sergienko4/israeli-bank-importer-app/commit/8cfe6986f0fdf465ed391261906e3576e07dd988))
+
+
+### Bug Fixes
+
+* address merged-PR review findings ([#243](https://github.com/sergienko4/israeli-bank-importer-app/issues/243)) ([c5de9c0](https://github.com/sergienko4/israeli-bank-importer-app/commit/c5de9c083b9126216cae477042ea154db626ed01))
+* **android:** hold a future-dated SMS as arriving now ([#274](https://github.com/sergienko4/israeli-bank-importer-app/issues/274)) ([f4b96b5](https://github.com/sergienko4/israeli-bank-importer-app/commit/f4b96b572428a9877933ae2e5ffdfb17ccc20a97))
+* **api:** keep authenticated requests on their session origin ([#272](https://github.com/sergienko4/israeli-bank-importer-app/issues/272)) ([486047b](https://github.com/sergienko4/israeli-bank-importer-app/commit/486047bd416b7598100ed1d537228774cc978351))
+* **ci:** keep preview updates out of the release channels' branches ([#278](https://github.com/sergienko4/israeli-bank-importer-app/issues/278)) ([e542732](https://github.com/sergienko4/israeli-bank-importer-app/commit/e5427323353e0e212915bb7a58063a3b2b3e0dbf))
+* **ci:** keep the npm cache out of privileged jobs ([#277](https://github.com/sergienko4/israeli-bank-importer-app/issues/277)) ([cd337f4](https://github.com/sergienko4/israeli-bank-importer-app/commit/cd337f4222e975250ca399ac425577b114dd739c))
+* make cold-run tests deterministic and preserve mount animations ([#239](https://github.com/sergienko4/israeli-bank-importer-app/issues/239)) ([8de47de](https://github.com/sergienko4/israeli-bank-importer-app/commit/8de47dec9e24a4bb301a6a74b9d33ac1af2b255a))
+* **security:** keep startup from re-opening a flag a concurrent repair closed ([#269](https://github.com/sergienko4/israeli-bank-importer-app/issues/269)) ([74b2ba0](https://github.com/sergienko4/israeli-bank-importer-app/commit/74b2ba05b8b6e16c1c18a87883c8772017682e35))
+* **security:** repair a revoked SMS grant on every background path ([#267](https://github.com/sergienko4/israeli-bank-importer-app/issues/267)) ([985b78e](https://github.com/sergienko4/israeli-bank-importer-app/commit/985b78ea631359d9733b720932a1e2d329ee66c2))
+
 ## [0.2.16](https://github.com/sergienko4/israeli-bank-importer-app/compare/israeli-bank-importer-app-v0.2.15...israeli-bank-importer-app-v0.2.16) (2026-11-22)
 
 

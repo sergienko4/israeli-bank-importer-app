@@ -90,10 +90,9 @@ checks. The rules below are enforced automatically, not by convention:
   could put another registry package at a checked path. An entry may keep
   `hasShrinkwrap` only as the base lockfile had it, since npm installs that
   package's own nested lockfile.
-  With `--registry`, which the SDK refresh's verify job passes, every entry
-  whose version, tarball, hash or shrinkwrap flag differs from the base
-  lockfile must also carry the hash and shrinkwrap flag the registry published
-  for that version. A hash
+  With `--registry`, every entry whose version, tarball, hash or shrinkwrap
+  flag differs from the base lockfile must also carry the hash and shrinkwrap
+  flag the registry published for that version. A hash
   npm cannot match makes `npm ci` re-resolve the package from the registry
   and install whatever nested lockfile it ships, and a failed read fails the
   check. This keeps internal mirror hostnames out of a public repo and

@@ -26,7 +26,7 @@
  * Run with `--registry` to also read, from the public registry, the manifest of
  * every entry whose version, tarball, hash or shrinkwrap flag differs from the
  * base lockfile, and fail unless it carries the published hash and shrinkwrap
- * flag. The SDK refresh verify job runs it that way.
+ * flag.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -34,8 +34,8 @@ import { join } from 'node:path';
 import process from 'node:process';
 
 /**
- * The lockfile in the working directory, not beside this script: the SDK
- * refresh verify job runs a copy kept outside the tree the patch changes.
+ * The lockfile in the working directory, not beside this script, so a copy run
+ * from another folder still checks the checkout's lockfile.
  */
 const LOCKFILE = join(process.cwd(), 'package-lock.json');
 
@@ -49,8 +49,8 @@ const MIRROR_PREFIX = /^https:\/\/[^/]+\/\S*?\/npm\/registry\//;
  * The base lockfile's package names, used to allow an existing alias.
  *
  * In a pull-request merge checkout HEAD already contains the lockfile under
- * test, so the base-relative rules are inert there. They bite in the SDK
- * refresh verify job, which applies the two-file patch to the base commit.
+ * test, so the base-relative rules are inert there. They bite only where a
+ * patch is applied on top of the base commit.
  *
  * @returns The base `packages` object, or an empty one outside a repository.
  */

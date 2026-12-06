@@ -1169,6 +1169,64 @@ function checkUpdatesUrl(workflows) {
     ),
     `${SMS_WORKFLOW} should apply the update URL with scripts/apply-updates-url.mjs`,
   );
+
+  // The runtime fingerprint hashes eas.json byte for byte, and the
+  // production-sms update is published from a workspace `eas update:configure`
+  // edited. The signing build cannot run the CLI, so it applies the same edit,
+  // and the prepare job proves the CLI made no other.
+  const smsJobs = new Map(jobsOf(workflows.get(SMS_WORKFLOW)?.doc));
+  const stepsOfJob = (job) => (Array.isArray(job?.steps) ? job.steps : []);
+  const buildSteps = stepsOfJob(smsJobs.get('build-apk-sms'));
+  const applyIndex = buildSteps.findIndex(
+    (step) => typeof step.run === 'string' && step.run.includes('scripts/apply-updates-url.mjs'),
+  );
+  const smsBuildIndex = buildSteps.findIndex(
+    (step) => step.name === 'Build the SMS APK (Gradle on this runner)',
+  );
+  const applyStep = buildSteps[applyIndex];
+  check(
+    rule,
+    applyStep !== undefined &&
+      applyStep.if === undefined &&
+      applyStep['continue-on-error'] === undefined &&
+      JSON.stringify(logicalShellLines(applyStep.run)) ===
+        JSON.stringify([
+          'node scripts/apply-updates-url.mjs --app-json app.json --url "$(cat "$RUNNER_TEMP/sms-eas-env/updates-url.txt")" --eas-json eas.json',
+        ]),
+    `${SMS_WORKFLOW} build-apk-sms should give eas.json the channels eas update:configure writes`,
+  );
+  check(
+    rule,
+    applyIndex >= 0 && applyIndex < smsBuildIndex,
+    `${SMS_WORKFLOW} build-apk-sms should apply the update config before the SMS build`,
+  );
+  const prepareSteps = stepsOfJob(smsJobs.get('prepare'));
+  const configureIndex = prepareSteps.findIndex(
+    (step) => typeof step.run === 'string' && step.run.includes('eas update:configure'),
+  );
+  const parityIndex = prepareSteps.findIndex(
+    (step) => step.name === 'Check the signing build gets the same eas.json',
+  );
+  const parityStep = prepareSteps[parityIndex];
+  check(
+    rule,
+    configureIndex >= 0 &&
+      parityIndex > configureIndex &&
+      parityStep.if === "steps.guard.outputs.run == 'true'" &&
+      parityStep['continue-on-error'] === undefined &&
+      typeof parityStep.run === 'string' &&
+      JSON.stringify(logicalShellLines(parityStep.run)) ===
+        JSON.stringify([
+          'git show HEAD:eas.json > "$RUNNER_TEMP/eas.expected.json"',
+          'node scripts/apply-updates-url.mjs --eas-json "$RUNNER_TEMP/eas.expected.json"',
+          'if ! cmp -s eas.json "$RUNNER_TEMP/eas.expected.json"; then',
+          'echo "::error::eas update:configure changed eas.json in a way the signing build does not, so the SMS APK runtime would not match the production-sms update."',
+          'diff -u "$RUNNER_TEMP/eas.expected.json" eas.json || true',
+          'exit 1',
+          'fi',
+        ]),
+    `${SMS_WORKFLOW} prepare should prove eas update:configure wrote the eas.json the signing build applies`,
+  );
 }
 
 const EAS_ENTRY = String.raw`(?:"?\$\{?EAS_BIN\}?"?|eas(?:-cli)?)`;
@@ -5756,6 +5814,121 @@ const FIXTURES = [
     message: /apply the update URL/u,
     mutate(workflows) {
       replaceInWorkflow(workflows, SMS_WORKFLOW, 'node scripts/apply-updates-url.mjs', 'true #');
+    },
+  },
+  {
+    name: 'SMS build without the update channels',
+    rule: 'updates-url',
+    message: /give eas\.json the channels/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, SMS_WORKFLOW, ' \\\n            --eas-json eas.json', '');
+    },
+  },
+  {
+    name: 'update config applied after the SMS build',
+    rule: 'updates-url',
+    message: /apply the update config before the SMS build/u,
+    mutate(workflows) {
+      moveBuildStep(
+        workflows,
+        (step) => step.name === 'Apply the validated update config',
+        (step) => step.name === 'Build the SMS APK (Gradle on this runner)',
+      );
+    },
+  },
+  {
+    name: 'eas.json parity check that never fails',
+    rule: 'updates-url',
+    message: /prove eas update:configure wrote the eas\.json/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        'if ! cmp -s eas.json',
+        'if false && cmp -s eas.json',
+      );
+    },
+  },
+  {
+    name: 'update config step skipped',
+    rule: 'updates-url',
+    message: /give eas\.json the channels/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Apply the validated update config\n',
+        '      - name: Apply the validated update config\n        if: false\n',
+      );
+    },
+  },
+  {
+    name: 'update config step allowed to fail',
+    rule: 'updates-url',
+    message: /give eas\.json the channels/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '      - name: Apply the validated update config\n',
+        '      - name: Apply the validated update config\n        continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'eas.json parity check allowed to fail',
+    rule: 'updates-url',
+    message: /prove eas update:configure wrote the eas\.json/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        '        name: Check the signing build gets the same eas.json\n',
+        '        name: Check the signing build gets the same eas.json\n        continue-on-error: true\n',
+      );
+    },
+  },
+  {
+    name: 'eas.json parity check without the token gate',
+    rule: 'updates-url',
+    message: /prove eas update:configure wrote the eas\.json/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        SMS_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Check the signing build gets the same eas.json\n",
+        '      - if: always()\n        name: Check the signing build gets the same eas.json\n',
+      );
+    },
+  },
+  {
+    name: 'eas.json parity check before update:configure',
+    rule: 'updates-url',
+    message: /prove eas update:configure wrote the eas\.json/u,
+    mutate(workflows) {
+      const entry = workflows.get(SMS_WORKFLOW);
+      if (entry === undefined) {
+        throw new Error(`fixture is missing ${SMS_WORKFLOW}`);
+      }
+      const doc = structuredClone(entry.doc);
+      const steps = doc?.jobs?.prepare?.steps;
+      const parity = steps?.findIndex(
+        (step) => step.name === 'Check the signing build gets the same eas.json',
+      );
+      if (!Array.isArray(steps) || parity === undefined || parity < 0) {
+        throw new Error('fixture did not find the eas.json parity check');
+      }
+      const [step] = steps.splice(parity, 1);
+      const configure = steps.findIndex(
+        (candidate) =>
+          typeof candidate.run === 'string' && candidate.run.includes('eas update:configure'),
+      );
+      if (configure < 0) {
+        throw new Error('fixture did not find eas update:configure');
+      }
+      steps.splice(configure, 0, step);
+      const text = stringify(doc);
+      workflows.set(SMS_WORKFLOW, { text, doc: parse(text) });
     },
   },
   {

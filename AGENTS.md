@@ -185,6 +185,12 @@ changes both fields together.
 id with `eas update:configure`, so the endpoint cannot drift away from the
 project it points at.
 
+That command also gives each `eas.json` build profile that has no channel its
+own name as the channel. The runtime fingerprint hashes `eas.json` byte for
+byte, so the SMS signing job, which cannot run the CLI, repeats that edit with
+`scripts/apply-updates-url.mjs --eas-json`, and its `prepare` job fails if the
+CLI wrote anything else. Re-check that step when bumping `eas-version`.
+
 ## E2E has flows but no runner
 
 `.maestro/` holds two flows and `eas.json` has an `e2e-test` build profile, but

@@ -24,12 +24,14 @@
  * Run with `--json` to emit a machine-readable summary instead of a report.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const LOCKFILE = join(REPO_ROOT, 'package-lock.json');
+/**
+ * The lockfile in the working directory, not beside this script, so a copy run
+ * from another folder still checks the checkout's lockfile.
+ */
+const LOCKFILE = join(process.cwd(), 'package-lock.json');
 
 /** Only tarballs served by the public npm registry are allowed in the lockfile. */
 const ALLOWED_PREFIX = 'https://registry.npmjs.org/';

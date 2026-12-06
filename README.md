@@ -445,14 +445,16 @@ user cannot act on.
   `verify-release-tag.yml` and builds the commit it returns, so a tag that is
   not on `main` builds nothing.
 - **Release wiring**: `npm run check:release` runs in CI and checks the
-  workflows against the app: asset names, update channels, tag provenance, and
-  the PR check's isolation. `sms-apk-check.yml` builds the SMS APK with a
-  throwaway key on every PR that touches its native inputs, so a break shows up
-  before a release rather than after it.
+  workflows against the app: asset names, update channels, the preview
+  namespace, tag provenance, and the PR check's isolation. `sms-apk-check.yml`
+  builds the SMS APK with a throwaway key on every PR that touches its native
+  inputs, so a break shows up before a release rather than after it.
 - **Preview updates**: `preview-update.yml` publishes every non-`main` branch to
-  its own EAS update branch, and `branch-cleanup.yml` deletes that update branch
-  when the git branch goes away. `development-build.yml` queues a development
-  client on demand from the Actions tab.
+  its own `preview/<branch>` EAS update branch, and `branch-cleanup.yml` deletes
+  that update branch when the git branch goes away. Neither touches anything
+  outside `preview/`, so a git branch named `production` cannot publish to or
+  delete a release channel's branch. `development-build.yml` queues a
+  development client on demand from the Actions tab.
 - **Everything runs in GitHub Actions.** Publishing an update only uploads a
   JavaScript bundle, so it needs no EAS compute — and a GitHub-hosted runner
   does it in about two minutes instead of waiting out the EAS free-plan queue.
@@ -519,7 +521,12 @@ setup is needed:
 
    With `EXPO_TOKEN` set and this Environment missing, the SMS APK job fails
    rather than skips, so a release never silently lacks its SMS APK.
-4. Merge the open **`release-please`** PR to tag a release. The same run attaches
+4. Create a **`release-publishing`** Environment (Settings → Environments)
+   before the first release, and limit its deployment branches to `main` as
+   well. The over-the-air publish runs in it; left to the first release, GitHub
+   creates it unprotected. `EXPO_TOKEN` stays a repository secret, so this gates
+   where a publish may run rather than who can read the token.
+5. Merge the open **`release-please`** PR to tag a release. The same run attaches
    both Android APKs to the GitHub Release and publishes the over-the-air update
    to the `production` and `production-sms` channels.
 

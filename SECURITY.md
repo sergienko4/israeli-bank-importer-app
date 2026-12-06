@@ -95,6 +95,11 @@ checks. The rules below are enforced automatically, not by convention:
   one from an older tag ignores the input. `npm run check:release` fails when
   either side caches again, and counts a local action it cannot read as
   caching.
+- **An action runs from the repository it names.** The runner follows `..` in
+  an action's path on disk, so `actions/checkout/../../../expo/…` would run
+  another action the job downloaded under checkout's name.
+  `npm run check:release` fails on any `uses` that climbs out of the repository
+  it names, so the other rules can trust an action's name.
 - **Transitive vulnerabilities are patched with version-scoped `overrides`.**
   Scoped keys (for example `brace-expansion@1`) are used deliberately: a blanket
   bump would drag a CommonJS consumer onto an ESM-only major and break the

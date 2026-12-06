@@ -1302,7 +1302,7 @@ function namespaceSteps(step, actions, seen = new Set()) {
     return typeof step?.run === 'string' ? [step] : [];
   }
   if (!/^\.[/\\]/u.test(uses)) {
-    // The runner takes the ref after the last `@`.
+    // The ref follows the `@`; the runner rejects a reference with a second one.
     const at = uses.lastIndexOf('@');
     const target = (at > 0 ? uses.slice(0, at) : uses).toLowerCase();
     const path = target.split(/[/\\]/u).filter((part) => part !== '' && part !== '.');
@@ -3713,6 +3713,37 @@ function checkPrivilegedCache(workflows, actions) {
 }
 
 /**
+ * Asserts that every action a workflow or local composite runs stays inside
+ * the repository it names. The runner joins an action's path onto the
+ * directory it downloaded and follows `..` on disk without checking where it
+ * lands, so a path that climbs out runs another action the job downloaded
+ * under a name every other rule takes at its word.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ * @param {Map<string, any>} actions - Every local composite action.
+ */
+function checkActionPaths(workflows, actions) {
+  const rule = 'action paths';
+  const stepsOf = (holder) => (Array.isArray(holder?.steps) ? holder.steps : []);
+  const refs = [];
+  for (const [name, { doc }] of workflows) {
+    for (const [jobId, job] of jobsOf(doc)) {
+      refs.push(...stepsOf(job).map((step) => [`${name} job ${jobId}`, step?.uses]));
+    }
+  }
+  for (const [dir, action] of actions) {
+    refs.push(...stepsOf(action?.runs).map((step) => [`${dir} action`, step?.uses]));
+  }
+  for (const [where, uses] of refs) {
+    check(
+      rule,
+      typeof uses !== 'string' || !leavesRepository(usesRef(uses)),
+      `${where} uses ${uses}, which climbs out of the repository it names`,
+    );
+  }
+}
+
+/**
  * Runs every release rule against the real tree or an injected fixture.
  *
  * The rule functions close over the module-level {@link failures} and
@@ -3761,6 +3792,7 @@ export function collectReleaseFailures({
     checkSecretBoundary(workflows);
     checkSecretDelivery(workflows);
     checkPrivilegedCache(workflows, actions);
+    checkActionPaths(workflows, actions);
     return failures.slice();
   } finally {
     currentSources = savedSources;
@@ -7248,10 +7280,35 @@ const FIXTURES = [
       });
     },
   },
+  {
+    name: 'an unprivileged job reaches the Expo setup through checkout',
+    rule: 'action paths',
+    message:
+      /ci\.yml job build uses actions\/checkout\/\.\.\/\.\.\/\.\.\/expo\/expo-github-action\/5273c2136bd09c2a341fe3340d3e767ce5a13015@3d3c42e5aac5ba805825da76410c181273ba90b1, which climbs out of the repository it names/u,
+    mutate(workflows) {
+      editWorkflow(workflows, 'ci.yml', (doc) => {
+        doc.jobs.build.steps.push({
+          uses: 'actions/checkout/../../../expo/expo-github-action/5273c2136bd09c2a341fe3340d3e767ce5a13015@3d3c42e5aac5ba805825da76410c181273ba90b1',
+          with: { 'eas-version': 'latest' },
+        });
+      });
+    },
+  },
+  {
+    name: 'a composite action reaches the Expo setup through checkout',
+    rule: 'action paths',
+    message:
+      /setup-android-build action uses actions\/checkout\/\.\.\/\.\.\/\.\.\/expo\/expo-github-action\/5273c2136bd09c2a341fe3340d3e767ce5a13015@3d3c42e5aac5ba805825da76410c181273ba90b1, which climbs out of the repository it names/u,
+    mutate(workflows, actions) {
+      actions.get('setup-android-build').runs.steps.push({
+        uses: 'actions/checkout/../../../expo/expo-github-action/5273c2136bd09c2a341fe3340d3e767ce5a13015@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      });
+    },
+  },
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 267;
+const MIN_FIXTURES = 269;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked
@@ -7378,8 +7435,8 @@ function main() {
       'Release workflows agree with the app: asset names, update channels, the\n' +
         'preview namespace, tag provenance, gh tokens, pull-request isolation,\n' +
         'orchestration, asset safety, paginated update lookup, local build hygiene,\n' +
-        'APK signature profiles, release-secret boundaries, secret delivery and the\n' +
-        'privileged npm cache all hold.',
+        'APK signature profiles, release-secret boundaries, secret delivery, the\n' +
+        'privileged npm cache and action paths all hold.',
     );
   }
 }

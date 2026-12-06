@@ -80,8 +80,12 @@ const SEGMENT = String.raw`[A-Za-z0-9_~-][A-Za-z0-9._~-]*`;
 /** One package folder name, scoped or not. */
 const FOLDER = String.raw`(?:@${SEGMENT}/)?${SEGMENT}`;
 
-/** A semver version, which cannot add a path to the tarball URL. */
-const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+/**
+ * A strict semver 2.0.0 version, which cannot add a path to the tarball URL.
+ * Each version number keeps to 15 digits, a safe integer.
+ */
+const SEMVER =
+  /^(?:0|[1-9]\d{0,14})\.(?:0|[1-9]\d{0,14})\.(?:0|[1-9]\d{0,14})(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][\dA-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][\dA-Za-z-]*))*)?(?:\+[\dA-Za-z-]+(?:\.[\dA-Za-z-]+)*)?$/u;
 
 /** A package installed under `node_modules`, at any depth, and nowhere else. */
 const PACKAGE_PATH = new RegExp(
@@ -142,6 +146,8 @@ const ALIAS_SPEC = new RegExp(String.raw`^npm:(${FOLDER})(?:@(.*))?$`, 'u');
 /**
  * Anything npm-package-arg routes away from the registry: a leading dot, a
  * protocol, host or drive colon, a path or git-host slash, or a tarball name.
+ * The dot in `tar.gz` is a wildcard on purpose: npm 10's npm-package-arg has
+ * the same pattern, so it reads a tag such as `release.tarXgz` as a file.
  */
 const NON_REGISTRY_SPEC = /^\.|[:/\\]|\.(?:tgz|tar.gz|tar)$/iu;
 
@@ -243,9 +249,22 @@ function shapeProblem(lockfile) {
 }
 
 /**
- * Whether a link, bundled or shrinkwrapped entry is the one the base lockfile
- * already had: it keeps its kind, its target and its hash. npm installs a
- * shrinkwrapped package's own nested lockfile, which this check never reads.
+ * The packages an entry bundles, as text to compare: npm reads only a list.
+ *
+ * @param entry A lockfile entry, if any.
+ * @returns The list as JSON, `[]` when the entry bundles nothing.
+ */
+function bundleList(entry) {
+  const list = entry?.bundleDependencies;
+  return Array.isArray(list) ? JSON.stringify(list) : '[]';
+}
+
+/**
+ * Whether a link, bundled, bundling or shrinkwrapped entry is the one the base
+ * lockfile already had: it keeps its kind, its bundle list, its target and its
+ * hash. npm installs a shrinkwrapped package's own nested lockfile, which this
+ * check never reads, and takes each package a parent's `bundleDependencies`
+ * names from that parent's tarball instead of the package's own locked one.
  *
  * @param entry The lockfile entry.
  * @param baseEntry The base entry at the same path, if any.
@@ -256,6 +275,7 @@ function sameLocalEntry(entry, baseEntry) {
     entry.link === baseEntry?.link &&
     entry.inBundle === baseEntry?.inBundle &&
     entry.hasShrinkwrap === baseEntry?.hasShrinkwrap &&
+    bundleList(entry) === bundleList(baseEntry) &&
     entry.resolved === baseEntry?.resolved &&
     entry.integrity === baseEntry?.integrity
   );
@@ -306,6 +326,10 @@ function findForeignResolutions(lockfile, base = basePackages()) {
     }
     if (Boolean(entry?.hasShrinkwrap) && !sameLocalEntry(entry, baseEntry)) {
       offenders.push({ path, host: 'new-shrinkwrap' });
+      continue;
+    }
+    if (bundleList(entry) !== '[]' && !sameLocalEntry(entry, baseEntry)) {
+      offenders.push({ path, host: 'new-bundle-declaration' });
       continue;
     }
     const resolved = entry?.resolved;
@@ -601,6 +625,7 @@ async function selfTest() {
       '.1',
       'b.tgz',
       'b.tar.gz',
+      'b.tarXgz',
       'b.TAR',
       'npm:b@attacker/evil',
       'npm:b@.1',
@@ -635,6 +660,24 @@ async function selfTest() {
       { 'node_modules/a': { inBundle: true } },
     ],
     ['new shrinkwrap', v3({ 'node_modules/a': { ...good, hasShrinkwrap: true } }), 1],
+    [
+      'registry entry that gains a bundle declaration',
+      v3({
+        'node_modules/a': { ...good, bundleDependencies: ['b'] },
+        'node_modules/a/node_modules/b': {
+          ...good,
+          resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz',
+        },
+      }),
+      1,
+      { 'node_modules/a': good },
+    ],
+    [
+      'existing bundle declaration',
+      v3({ 'node_modules/a': { ...good, bundleDependencies: ['b'] } }),
+      0,
+      { 'node_modules/a': { ...good, bundleDependencies: ['b'] } },
+    ],
     [
       'registry entry that gains a shrinkwrap',
       v3({ 'node_modules/a': { ...good, hasShrinkwrap: true } }),
@@ -781,6 +824,28 @@ async function selfTest() {
       'name mismatch',
       v3({ 'node_modules/a': { ...good, resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz' } }),
       1,
+    ],
+    ...['01.0.0', '1.0.0-01', '1.0.0-.alpha'].map((version) => [
+      `non-semver version ${version}`,
+      v3({
+        'node_modules/a': {
+          ...good,
+          version,
+          resolved: `https://registry.npmjs.org/a/-/a-${version}.tgz`,
+        },
+      }),
+      1,
+    ]),
+    [
+      'semver prerelease and build',
+      v3({
+        'node_modules/a': {
+          ...good,
+          version: '1.0.0-rc.1+build.5',
+          resolved: 'https://registry.npmjs.org/a/-/a-1.0.0-rc.1+build.5.tgz',
+        },
+      }),
+      0,
     ],
     [
       'version mismatch',

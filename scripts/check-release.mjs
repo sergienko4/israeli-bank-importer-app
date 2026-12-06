@@ -296,9 +296,11 @@ function logicalShellLines(run) {
 // Constructs whose extent a line-by-line scan cannot follow: a backtick
 // substitution, `$[...]` arithmetic, a here-document, whose body and delimiter
 // the shell reads apart from its command lines, `case`, whose patterns close
-// parentheses they never opened, and a `${ ...; }` or `${| ...; }` command
-// substitution, whose comments close nothing.
-const SPAN_UNREAD = /`|\$\[|<<|\$\{[\s|]|(?<![\w.-])case(?![\w.-])/u;
+// parentheses they never opened, a `${ ...; }` or `${| ...; }` command
+// substitution, whose comments close nothing, and an array subscript or
+// compound array assignment, whose brackets hold a `)` or `#` that closes
+// nothing and opens no comment.
+const SPAN_UNREAD = /`|\$\[|<<|\$\{[\s|]|\w\[|=\(|(?<![\w.-])case(?![\w.-])/u;
 const QUOTE_OPENERS = [
   ["$'", 'ansi'],
   ["'", 'quote'],
@@ -684,9 +686,10 @@ function checkEasCli(workflows, actions) {
   const installsEasCli = (text) => {
     // Splitting at a quoted `#` would hide an install the shell joins, and so
     // would a construct held open across lines, so this deny check also reads
-    // the continuations removed and, for such a step, the whole step as one line.
+    // the continuations removed and, for such a step or one that continues a
+    // line that may end in a comment, the whole step as one line.
     const joined = text.replace(/\\\r?\n/gu, '');
-    const spans = spansLines(text) || spansLines(joined);
+    const spans = joinContinuations(text, '').ambiguous || spansLines(text);
     return [text, joined, ...(spans ? [joined.replace(/\r?\n/gu, ' ')] : [])].some((view) =>
       logicalShellLines(view).some((line) =>
         /\b(?:npx|bunx|pnpx|npm|pnpm|yarn|bun|volta)\b[^\n]*\beas-cli\b/u.test(line),
@@ -3925,6 +3928,45 @@ const FIXTURES = [
     },
   },
   {
+    name: 'an array subscript inside a substitution hides the eas-cli package',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: |\n          declare -A a\n          npx -y $(a[ ) ]=1\n          ) eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'a comment that ends in a backslash and a quoted "#" hide the eas-cli package',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: |\n          echo # \\\n          npx -y 'a #' $\\\n          {X:+\n          } eas-cli@latest whoami\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
+    name: 'an escaped backslash before a quoted command name hides the eas-cli package',
+    rule: 'eas-pin',
+    message: /must not install eas-cli/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        STANDARD_WORKFLOW,
+        "      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+        "      - run: |\n          echo \\\\\n          'npx' -y '\n          ' eas-cli@latest whoami #'\n      - if: steps.guard.outputs.run == 'true'\n        name: Build Android APK (EAS cloud)",
+      );
+    },
+  },
+  {
     name: 'setup-node moved after the keystore',
     rule: 'secret boundary',
     message: /prepare before the keystore/u,
@@ -5637,6 +5679,42 @@ const FIXTURES = [
     },
   },
   {
+    name: 'an array subscript holds a closing parenthesis inside a substitution',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'declare -A a\neas $(a[ ) ]=1\n) update --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a compound array assignment holds a closing parenthesis inside a substitution',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: 'declare -A a\neas $(a=( [ ) ]=1 )\n) update --channel production --non-interactive',
+        shell: 'bash',
+      });
+    },
+  },
+  {
+    name: 'a "#" inside an array subscript opens no comment',
+    rule: 'release namespace',
+    message:
+      /ci\.yml job [\w-]+ holds a quote, substitution or here-document open across lines in a step that names EAS, which the release namespace check cannot read/u,
+    mutate(workflows, actions) {
+      actions.get('setup-node').runs.steps.push({
+        run: "declare -A a\na[ #'\n' ]=1; eas ${X:+'\n'} update --channel production --non-interactive # '",
+        shell: 'bash',
+      });
+    },
+  },
+  {
     name: 'a comment inside a substitution hides its closing parenthesis',
     rule: 'release namespace',
     message:
@@ -6244,7 +6322,7 @@ const FIXTURES = [
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 204;
+const MIN_FIXTURES = 210;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked

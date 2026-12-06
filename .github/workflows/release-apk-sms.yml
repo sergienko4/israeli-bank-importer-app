@@ -145,6 +145,19 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: eas update:configure --platform android --non-interactive
       - if: steps.guard.outputs.run == 'true'
+        name: Check the signing build gets the same eas.json
+        # The signing job cannot run the CLI, so it rebuilds this file with the
+        # reviewed helper. Fail here, before a Gradle build, if the CLI edits
+        # eas.json in a way the helper does not.
+        run: |
+          git show HEAD:eas.json > "$RUNNER_TEMP/eas.expected.json"
+          node scripts/apply-updates-url.mjs --eas-json "$RUNNER_TEMP/eas.expected.json"
+          if ! cmp -s eas.json "$RUNNER_TEMP/eas.expected.json"; then
+            echo "::error::eas update:configure changed eas.json in a way the signing build does not, so the SMS APK runtime would not match the production-sms update."
+            diff -u "$RUNNER_TEMP/eas.expected.json" eas.json || true
+            exit 1
+          fi
+      - if: steps.guard.outputs.run == 'true'
         name: Read the updates URL
         run: |
           URL=$(jq -r '.expo.updates.url // empty' app.json)
@@ -253,11 +266,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/reference"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern israeli-bank-importer.apk --dir "$RUNNER_TEMP/reference"
-      - name: Apply the validated update URL
+      - name: Apply the validated update config
+        # The runtime fingerprint hashes eas.json byte for byte. The
+        # production-sms update was published from a workspace that
+        # `eas update:configure` gave build-profile channels, so this build
+        # needs the same bytes or its runtime will not match that update.
         run: |
           node scripts/apply-updates-url.mjs \
             --app-json app.json \
-            --url "$(cat "$RUNNER_TEMP/sms-eas-env/updates-url.txt")"
+            --url "$(cat "$RUNNER_TEMP/sms-eas-env/updates-url.txt")" \
+            --eas-json eas.json
       - name: Write the upload keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

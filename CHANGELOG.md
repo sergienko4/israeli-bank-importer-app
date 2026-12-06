@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.18](https://github.com/sergienko4/israeli-bank-importer-app/compare/israeli-bank-importer-app-v0.2.17...israeli-bank-importer-app-v0.2.18) (2026-12-06)
+
+
+### Bug Fixes
+
+* **release:** give the SMS build eas.json channels ([#289](https://github.com/sergienko4/israeli-bank-importer-app/issues/289)) ([31967ea](https://github.com/sergienko4/israeli-bank-importer-app/commit/31967eaf1b262b28ba46c710957d6006d0ec645a))
+* **release:** read apksigner 37 signer lines ([#287](https://github.com/sergienko4/israeli-bank-importer-app/issues/287)) ([37b1ff8](https://github.com/sergienko4/israeli-bank-importer-app/commit/37b1ff833bbc8d6d12f0a66e9a7138181b7b379e))
+
 ## [0.2.17](https://github.com/sergienko4/israeli-bank-importer-app/compare/israeli-bank-importer-app-v0.2.16...israeli-bank-importer-app-v0.2.17) (2026-12-06)
 
 

@@ -16,8 +16,15 @@ name: Expo SDK patch refresh
 # with GITHUB_TOKEN starts no workflows, so without that call they would never
 # see an SDK refresh.
 #
-# Adding a PAT would let the normal pull-request workflows run and remove the
-# manual merge; until then this is the trade.
+# The refreshed versions are unreviewed code, so the job that installs and tests
+# them is read-only and skips install scripts. It hands over a two-file patch; a
+# read-only job re-checks that patch from the base commit with the committed
+# checkers, and only a job that runs no Node or npm applies it and pushes.
+# `npm run check:release` holds that split.
+#
+# A GitHub App token (or a maintainer close/reopen) would let the normal
+# pull-request workflows run and remove the manual merge; until then this is
+# the trade, and the App/reopen gate stays owner-gated.
 #
 # A new SDK *major* is still a deliberate manual upgrade. This only follows the
 # patch line of the installed SDK.
@@ -44,10 +51,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
-      contents: write
-      pull-requests: read
+      contents: read
+    env:
+      # Every npm call in this job, including the install `expo install --fix`
+      # runs, skips dependency install scripts. No script here has a pre or
+      # post hook for this to suppress.
+      npm_config_ignore_scripts: 'true'
     outputs:
-      branch: ${{ steps.push.outputs.branch }}
+      drift: ${{ steps.check.outputs.drift }}
+      changed: ${{ steps.package.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,7 +74,7 @@ jobs:
       - name: Pin the public registry
         run: echo 'NPM_CONFIG_REGISTRY=https://registry.npmjs.org/' >> "$GITHUB_ENV"
       - name: Install the lockfile
-        run: npm ci
+        run: npm ci --ignore-scripts
       # The exit code alone is not enough: a network failure also exits
       # non-zero. Only output that names outdated packages counts as drift;
       # anything else fails the job instead of committing a half-resolved tree.
@@ -84,6 +96,9 @@ jobs:
       - name: Apply the SDK pins
         if: steps.check.outputs.drift == 'true'
         run: npx --no-install expo install --fix
+      - name: Check the refreshed manifest before any gate runs
+        if: steps.check.outputs.drift == 'true'
+        run: node scripts/check-refresh-diff.mjs
       - name: Format the refreshed manifests
         if: steps.check.outputs.drift == 'true'
         run: npm run format
@@ -116,7 +131,7 @@ jobs:
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           args: --offline --no-progress --exclude-path CHANGELOG.md "./**/*.md"
-          # The report must stay outside the checkout: the push guard below
+          # The report must stay outside the checkout: the refresh check below
           # rejects any file the refresh does not own.
           output: ${{ runner.temp }}/lychee/out.md
           fail: true
@@ -128,9 +143,166 @@ jobs:
         env:
           EXPO_DOCTOR_SKIP_DEPENDENCY_VERSION_CHECK: true
         run: npx --yes expo-doctor@1.20.1
+      - name: Package the two-file refresh
+        id: package
+        if: steps.check.outputs.drift == 'true'
+        run: |
+          set -euo pipefail
+          node scripts/check-refresh-diff.mjs
+          unexpected="$(git status --porcelain --untracked-files=all \
+            | LC_ALL=C grep -vE '^[ MARC?]{1,2} (package\.json|package-lock\.json)$' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::The refresh changed files it does not own:"
+            printf '%s\n' "$unexpected"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/refresh"
+          git diff -- package.json package-lock.json > "$RUNNER_TEMP/refresh/refresh.patch"
+          # A drift report with no manifest change is a registry rollback, not a
+          # failure: there is nothing to push.
+          if [ -s "$RUNNER_TEMP/refresh/refresh.patch" ]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'No manifest change after the fix; nothing to push.'
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Keep the refresh for the verify and push jobs
+        if: steps.check.outputs.drift == 'true' && steps.package.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: expo-sdk-refresh
+          path: ${{ runner.temp }}/refresh/refresh.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    name: Verify the refresh from the base commit
+    needs: refresh
+    if: needs.refresh.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      patchSha: ${{ steps.check.outputs.patchSha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The base commit: the committed checkers run against the patch, not
+          # refreshed copies that could rewrite the checks.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: expo-sdk-refresh
+          path: ${{ runner.temp }}/refresh
+      - name: Apply the patch and run the committed checks
+        id: check
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/refresh/refresh.patch"
+          numstat="$(git apply --numstat "$patch")"
+          if [ -n "$(git apply --summary "$patch")" ]; then
+            echo "::error::The refresh patch must not change a mode or make a rename"
+            git apply --summary "$patch"
+            exit 1
+          fi
+          if printf '%s\n' "$numstat" | awk '$1 == "-" || $2 == "-" { found = 1 } END { exit !found }'; then
+            echo "::error::The refresh patch must not contain a binary file"
+            exit 1
+          fi
+          paths="$(printf '%s\n' "$numstat" | cut -f3- | LC_ALL=C sort -u | tr '\n' ' ')"
+          if [ "$paths" != "package-lock.json package.json " ]; then
+            echo "::error::The refresh patch must touch exactly package.json and package-lock.json"
+            printf '%s\n' "$paths"
+            exit 1
+          fi
+          tools="$(mktemp -d)"
+          cp scripts/check-refresh-diff.mjs "$tools/checker.mjs"
+          cp scripts/lint-lockfile.mjs "$tools/lockfile.mjs"
+          git apply --check "$patch"
+          git apply "$patch"
+          node "$tools/checker.mjs"
+          node "$tools/lockfile.mjs" --registry
+          echo "patchSha=$(sha256sum "$patch" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  push:
+    name: Push the refresh branch
+    needs: [refresh, verify]
+    if: needs.refresh.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      branch: ${{ steps.push.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The base commit, not the refreshed tree: the push job only applies
+          # the verified two-file patch and never runs Node, npm or an install
+          # script.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: expo-sdk-refresh
+          path: ${{ runner.temp }}/refresh
+      - name: Apply and verify exactly two text files
+        env:
+          EXPECTED: ${{ needs.verify.outputs.patchSha }}
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/refresh/refresh.patch"
+          if [ -z "$EXPECTED" ]; then
+            echo "::error::The verify job did not publish a patch checksum"
+            exit 1
+          fi
+          echo "$EXPECTED  $patch" | sha256sum -c -
+          numstat="$(git apply --numstat "$patch")"
+          if [ -n "$(git apply --summary "$patch")" ]; then
+            echo "::error::The refresh patch must not change a mode or make a rename"
+            git apply --summary "$patch"
+            exit 1
+          fi
+          if printf '%s\n' "$numstat" | awk '$1 == "-" || $2 == "-" { found = 1 } END { exit !found }'; then
+            echo "::error::The refresh patch must not contain a binary file"
+            exit 1
+          fi
+          paths="$(printf '%s\n' "$numstat" | cut -f3- | LC_ALL=C sort -u | tr '\n' ' ')"
+          if [ "$paths" != "package-lock.json package.json " ]; then
+            echo "::error::The refresh patch must touch exactly package.json and package-lock.json"
+            printf '%s\n' "$paths"
+            exit 1
+          fi
+          git apply --check "$patch"
+          git apply "$patch"
+          status="$(git status --porcelain --untracked-files=all -z | tr '\0' '\n')"
+          changed="$(printf '%s\n' "$status" | sed 's/^...//' | LC_ALL=C sort -u | tr '\n' ' ')"
+          if [ "$changed" != "package-lock.json package.json " ]; then
+            echo "::error::The applied refresh changed an unexpected file"
+            printf '%s\n' "$status"
+            exit 1
+          fi
+          if [ -n "$(git diff --summary)" ]; then
+            echo "::error::The applied refresh changed a file mode or made a rename"
+            git diff --summary
+            exit 1
+          fi
+          git add package.json package-lock.json
+          raw="$(git diff --cached --raw)"
+          if [ "$(printf '%s\n' "$raw" | wc -l)" -ne 2 ] || printf '%s\n' "$raw" | grep -qv '^:100644 100644 '; then
+            echo "::error::Both refreshed files must remain regular 100644 text files"
+            printf '%s\n' "$raw"
+            exit 1
+          fi
+          if git diff --cached --numstat | awk '$1 == "-" || $2 == "-" { found = 1 } END { exit !found }'; then
+            echo "::error::The staged refresh must not contain a binary file"
+            exit 1
+          fi
       - name: Refuse a second refresh pull request
         id: open
-        if: steps.check.outputs.drift == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -144,34 +316,19 @@ jobs:
           else
             echo 'found=false' >> "$GITHUB_OUTPUT"
           fi
-      - name: Push the refresh branch
+      - name: Commit and push without Node
         id: push
-        if: steps.check.outputs.drift == 'true' && steps.open.outputs.found == 'false'
+        if: steps.open.outputs.found == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # The attempt keeps a full "Re-run all jobs" from pushing a second
-          # commit onto the branch a failed attempt already pushed.
           branch="chore/expo-sdk-patch-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config core.hooksPath /dev/null
           git switch -c "$branch"
-          git add package.json package-lock.json
-          # `--fix` occasionally resolves to the versions already installed
-          # (for example when the registry rolled a patch back). A drift report
-          # with no manifest change is a no-op, not a failure.
-          if git diff --cached --quiet; then
-            echo 'No manifest change after the fix; nothing to open.'
-            echo 'branch=' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          unexpected="$(git status --porcelain | grep -vE '(package\.json|package-lock\.json)$' || true)"
-          if [ -n "$unexpected" ]; then
-            echo "::error::The refresh changed files it does not own:"
-            printf '%s\n' "$unexpected"
-            exit 1
-          fi
+          git diff --cached --quiet && { echo 'branch=' >> "$GITHUB_OUTPUT"; exit 0; }
           git commit -m 'chore(deps): refresh Expo SDK 57 patch line'
           # checkout runs with persist-credentials: false, so authenticate the
           # push explicitly instead of embedding the token in the remote.
@@ -183,18 +340,18 @@ jobs:
   # request. The called workflow checks out the branch pushed above.
   native:
     name: Native checks on the refreshed branch
-    needs: refresh
-    if: needs.refresh.outputs.branch != ''
+    needs: push
+    if: needs.push.outputs.branch != ''
     uses: ./.github/workflows/sms-apk-check.yml
     with:
-      ref: ${{ needs.refresh.outputs.branch }}
+      ref: ${{ needs.push.outputs.branch }}
       cache: false
 
   open-pr:
     name: Open the refresh pull request
-    needs: [refresh, native]
+    needs: [push, native]
     # A failed native check leaves the branch for inspection and opens nothing.
-    if: needs.refresh.outputs.branch != '' && needs.native.result == 'success'
+    if: needs.push.outputs.branch != '' && needs.native.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -205,7 +362,38 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          BRANCH: ${{ needs.refresh.outputs.branch }}
+          BRANCH: ${{ needs.push.outputs.branch }}
+          # The labels and body live here rather than in the script: the release
+          # check rejects any package-manager name in this write-scoped job's
+          # script, prose and label names included.
+          LABELS: dependencies,npm
+          BODY: |-
+            Automated refresh of the Expo SDK 57 patch line.
+
+            Why: the Expo family is excluded from Dependabot version updates
+            because an expo patch can move a native pin. A security fix that
+            ships only in the next SDK patch therefore had no automated path.
+            This pull request runs the same `npx expo install --fix` a
+            maintainer would.
+
+            Verification: format, action pins, lockfile hosts, the importer
+            contract, lint, markdown lint, typecheck, the full Jest suite, the
+            iOS + Android export, the bundle/manifest/release checks, license
+            compliance, Expo Doctor, an offline `expo install --check`, and the
+            SMS APK + JVM checks all ran in the workflow that opened this pull
+            request.
+
+            Note: GitHub does not start CI for a pull request created with
+            GITHUB_TOKEN. If GitHub offers "Approve workflows to run", approve it
+            and wait for the required checks; otherwise the gates above already
+            ran in this workflow. Review the diff and the run, then merge.
+
+            The refresh is read-only and checks that only existing dependency
+            versions moved. A separate read-only job re-checks the two-file patch
+            from the base commit, and the push job runs no Node or npm. The
+            GitHub App token that would make normal PR CI run is still owner-gated.
+            Accepted residual: a normal pull_request run executes the refreshed
+            dependencies' install scripts with SONAR_TOKEN available.
         run: |
           set -euo pipefail
           existing="$(gh pr list --state open --json number,title \
@@ -219,27 +407,5 @@ jobs:
             --base main \
             --head "$BRANCH" \
             --title 'chore(deps): refresh Expo SDK 57 patch line' \
-            --label dependencies \
-            --label npm \
-            --body "$(cat <<'EOF'
-          Automated refresh of the Expo SDK 57 patch line.
-
-          Why: the Expo family is excluded from Dependabot version updates
-          because an expo patch can move a native pin. A security fix that
-          ships only in the next SDK patch therefore had no automated path.
-          This pull request runs the same `npx expo install --fix` a
-          maintainer would.
-
-          Verification: format, action pins, lockfile hosts, the importer
-          contract, lint, markdown lint, typecheck, the full Jest suite, the
-          iOS + Android export, the bundle/manifest/release checks, license
-          compliance, Expo Doctor, an offline `expo install --check`, and the
-          SMS APK + JVM checks all ran in the workflow that opened this pull
-          request.
-
-          Note: GitHub does not start CI for a pull request created with
-          GITHUB_TOKEN. If GitHub offers "Approve workflows to run", approve it
-          and wait for the required checks; otherwise the gates above already
-          ran in this workflow. Review the diff and the run, then merge.
-          EOF
-          )"
+            --label "$LABELS" \
+            --body "$BODY"

@@ -3521,7 +3521,8 @@ const NODE_PACKAGE_MANAGER_SWITCH = "${{ inputs.cache != 'false' }}";
 /**
  * Whether a job holds something a poisoned dependency cache could abuse: a
  * secret other than the run token, a write permission (or the repository
- * default, when nothing narrows it), or an Environment.
+ * default, when nothing narrows it), an Environment, or every caller secret
+ * passed on to a reusable workflow with `secrets: inherit`.
  *
  * @param {any} job - The parsed job.
  * @param {any} doc - The parsed workflow, for inherited env and permissions.
@@ -3538,7 +3539,9 @@ function holdsPrivilege(job, doc) {
   const secrets = [...secretReadsIn(job), ...secretReadsIn({ env: doc?.env })].filter(
     (name) => name !== 'GITHUB_TOKEN',
   );
-  return writes || job?.environment !== undefined || secrets.length > 0;
+  return (
+    writes || job?.environment !== undefined || job?.secrets === 'inherit' || secrets.length > 0
+  );
 }
 
 /**
@@ -3744,6 +3747,532 @@ function checkActionPaths(workflows, actions) {
 }
 
 /**
+ * The commands that start Node, and so whatever dependencies a tree holds or a
+ * registry serves, and the directory those dependencies install into.
+ */
+const NODE_COMMANDS = [
+  'node',
+  'npm',
+  'npx',
+  'pnpm',
+  'pnpx',
+  'yarn',
+  'yarnpkg',
+  'bun',
+  'bunx',
+  'corepack',
+  'node_modules',
+];
+
+/**
+ * A pattern that finds any of the names as a whole word, so a hyphenated tool
+ * such as `npm-run-all` counts as `npm`. It does not try to parse the shell: a
+ * job that must not run these does not name them at all.
+ *
+ * @param {string[]} names - The names.
+ * @returns {RegExp} The pattern; its group is the name found.
+ */
+function wordPattern(names) {
+  return new RegExp(String.raw`\b(${names.join('|')})\b`, 'u');
+}
+
+/** Node or a package manager, for a job that must run neither. */
+const NODE_COMMAND = wordPattern(NODE_COMMANDS);
+
+/** A package manager, for a job that may run Node but must not install. */
+const INSTALL_COMMAND = wordPattern(NODE_COMMANDS.filter((name) => name !== 'node'));
+
+/** The only actions a refresh job that must not run Node may use. */
+const PLAIN_ACTION = /^actions\/(?:checkout|download-artifact)@/u;
+
+/**
+ * The exact inputs each plain action takes: the base commit without stored
+ * credentials, and this run's artifact outside the checkout, where it cannot
+ * replace a checker or the git config.
+ */
+const PLAIN_ACTION_INPUTS = new Map([
+  ['actions/checkout', { ref: '${{ github.sha }}', 'persist-credentials': false }],
+  ['actions/download-artifact', { name: 'expo-sdk-refresh', path: '${{ runner.temp }}/refresh' }],
+]);
+
+/**
+ * The steps of a job, or none when it has no step list.
+ *
+ * @param {any} job - The parsed job.
+ * @returns {any[]} Its steps.
+ */
+function jobStepList(job) {
+  return Array.isArray(job?.steps) ? job.steps : [];
+}
+
+/**
+ * Every shell and script text a job runs, including the default shells it
+ * inherits from the job and the workflow.
+ *
+ * @param {any} doc - The parsed workflow.
+ * @param {any} job - The parsed job.
+ * @returns {string[]} The texts.
+ */
+function commandTexts(doc, job) {
+  return [
+    doc?.defaults?.run?.shell,
+    job?.defaults?.run?.shell,
+    ...jobStepList(job).flatMap((step) => [step?.shell, step?.run]),
+  ].filter((text) => typeof text === 'string');
+}
+
+/**
+ * The first name a pattern finds in any of the texts.
+ *
+ * @param {string[]} texts - The texts to search.
+ * @param {RegExp} pattern - A {@link wordPattern}.
+ * @returns {string | undefined} The name found.
+ */
+function firstCommand(texts, pattern) {
+  for (const text of texts) {
+    const match = pattern.exec(text);
+    if (match !== null) {
+      return match[1];
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether a step's inputs are exactly the expected ones, with no extra input.
+ *
+ * @param {unknown} inputs - The step's `with` block.
+ * @param {Record<string, unknown>} expected - The pinned inputs.
+ * @returns {boolean} Whether they match.
+ */
+function hasExactInputs(inputs, expected) {
+  const actual = Object.entries(inputs ?? {});
+  return (
+    actual.length === Object.keys(expected).length &&
+    actual.every(([key, value]) => Object.hasOwn(expected, key) && expected[key] === value)
+  );
+}
+
+/**
+ * Asserts that a refresh job uses no action beyond checkout and artifact
+ * download, each with its pinned inputs: any other action, local or not, may
+ * start Node.
+ *
+ * @param {string} where - The job, for the message.
+ * @param {any} job - The parsed job.
+ */
+function checkPlainActions(where, job) {
+  for (const step of jobStepList(job)) {
+    if (step?.uses === undefined) {
+      continue;
+    }
+    const ref = usesRef(step.uses);
+    if (!PLAIN_ACTION.test(ref)) {
+      check(
+        'refresh split',
+        false,
+        `${where} may use only actions/checkout and actions/download-artifact, not ${step.uses}`,
+      );
+      continue;
+    }
+    const action = ref.slice(0, ref.indexOf('@'));
+    const expected = PLAIN_ACTION_INPUTS.get(action) ?? {};
+    const pinned = Object.entries(expected)
+      .map(([key, value]) => `${key}: ${value}`)
+      .join(', ');
+    check(
+      'refresh split',
+      hasExactInputs(step.with, expected),
+      `${where} must pass ${action} exactly ${pinned}`,
+    );
+  }
+}
+
+/**
+ * Asserts that the refresh job's installs skip dependency install scripts:
+ * the switch is set for the whole job and nothing turns it back off.
+ *
+ * @param {any} doc - The parsed workflow.
+ * @param {any} job - The refresh job.
+ */
+function checkRefreshInstall(doc, job) {
+  const where = `${REFRESH_WORKFLOW} job refresh`;
+  check(
+    'refresh split',
+    String(job?.env?.npm_config_ignore_scripts) === 'true',
+    `${where} must set npm_config_ignore_scripts: 'true' for the whole job`,
+  );
+  const envs = [doc?.env, job?.env, ...jobStepList(job).map((step) => step?.env)];
+  const overrides = envs
+    .flatMap((env) => Object.entries(env ?? {}))
+    .filter(([key, value]) => /^npm_config_ignore[-_]scripts$/iu.test(key) && `${value}` !== 'true')
+    .map(([key, value]) => `${key}: ${value}`);
+  const switches = jobStepList(job)
+    .flatMap((step) => [
+      ...String(step?.run ?? '').matchAll(
+        /(?:--)?ignore[-_]scripts(?:[ \t]+(["']?)false\1(?![\w-])|\S*)/giu,
+      ),
+    ])
+    .map((match) => match[0])
+    .filter((flag) => flag !== '--ignore-scripts');
+  const found = [...overrides, ...switches];
+  check(
+    'refresh split',
+    found.length === 0,
+    `${where} turns install scripts back on: ${found.join(', ')}`,
+  );
+}
+
+/** The patch every refresh check step reads, under strict shell options. */
+const PATCH_START = ['set -euo pipefail', 'patch="$RUNNER_TEMP/refresh/refresh.patch"'];
+
+/**
+ * The guard verify and push both run before applying: no mode change, rename
+ * or binary file, and exactly the two package files.
+ */
+const PATCH_GUARD = [
+  'numstat="$(git apply --numstat "$patch")"',
+  'if [ -n "$(git apply --summary "$patch")" ]; then',
+  'echo "::error::The refresh patch must not change a mode or make a rename"',
+  'git apply --summary "$patch"',
+  'exit 1',
+  'fi',
+  String.raw`if printf '%s\n' "$numstat" | awk '$1 == "-" || $2 == "-" { found = 1 } END { exit !found }'; then`,
+  'echo "::error::The refresh patch must not contain a binary file"',
+  'exit 1',
+  'fi',
+  String.raw`paths="$(printf '%s\n' "$numstat" | cut -f3- | LC_ALL=C sort -u | tr '\n' ' ')"`,
+  'if [ "$paths" != "package-lock.json package.json " ]; then',
+  'echo "::error::The refresh patch must touch exactly package.json and package-lock.json"',
+  String.raw`printf '%s\n' "$paths"`,
+  'exit 1',
+  'fi',
+];
+
+/**
+ * The verify job's check step, line for line. Both checkers are copied out of
+ * the tree before the patch can rewrite them, and the checksum push trusts is
+ * published only after both copies pass.
+ */
+const VERIFY_SCRIPT = [
+  ...PATCH_START,
+  ...PATCH_GUARD,
+  'tools="$(mktemp -d)"',
+  'cp scripts/check-refresh-diff.mjs "$tools/checker.mjs"',
+  'cp scripts/lint-lockfile.mjs "$tools/lockfile.mjs"',
+  'git apply --check "$patch"',
+  'git apply "$patch"',
+  'node "$tools/checker.mjs"',
+  'node "$tools/lockfile.mjs" --registry',
+  String.raw`echo "patchSha=$(sha256sum "$patch" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"`,
+];
+
+/**
+ * The push job's apply step, line for line: the patch must match verify's
+ * checksum before the guard reads it, and only the two package files, as
+ * regular text files, may be staged.
+ */
+const PUSH_APPLY_SCRIPT = [
+  ...PATCH_START,
+  'if [ -z "$EXPECTED" ]; then',
+  'echo "::error::The verify job did not publish a patch checksum"',
+  'exit 1',
+  'fi',
+  'echo "$EXPECTED  $patch" | sha256sum -c -',
+  ...PATCH_GUARD,
+  'git apply --check "$patch"',
+  'git apply "$patch"',
+  String.raw`status="$(git status --porcelain --untracked-files=all -z | tr '\0' '\n')"`,
+  String.raw`changed="$(printf '%s\n' "$status" | sed 's/^...//' | LC_ALL=C sort -u | tr '\n' ' ')"`,
+  'if [ "$changed" != "package-lock.json package.json " ]; then',
+  'echo "::error::The applied refresh changed an unexpected file"',
+  String.raw`printf '%s\n' "$status"`,
+  'exit 1',
+  'fi',
+  'if [ -n "$(git diff --summary)" ]; then',
+  'echo "::error::The applied refresh changed a file mode or made a rename"',
+  'git diff --summary',
+  'exit 1',
+  'fi',
+  'git add package.json package-lock.json',
+  'raw="$(git diff --cached --raw)"',
+  String.raw`if [ "$(printf '%s\n' "$raw" | wc -l)" -ne 2 ] || printf '%s\n' "$raw" | grep -qv '^:100644 100644 '; then`,
+  'echo "::error::Both refreshed files must remain regular 100644 text files"',
+  String.raw`printf '%s\n' "$raw"`,
+  'exit 1',
+  'fi',
+  String.raw`if git diff --cached --numstat | awk '$1 == "-" || $2 == "-" { found = 1 } END { exit !found }'; then`,
+  'echo "::error::The staged refresh must not contain a binary file"',
+  'exit 1',
+  'fi',
+];
+
+/** The checksum verify publishes, as a job that applies the patch reads it. */
+const VERIFIED_SHA = '${{ needs.verify.outputs.patchSha }}';
+
+/** The words of git's subcommands that apply a patch. */
+const APPLY_WORD = /(?<![\w-])(?:apply|am)(?![\w-])/u;
+
+/** The downloaded patch, by the runner folder it sits in or its file name. */
+const PATCH_PATH = /runner[._]temp|refresh\.patch/iu;
+
+/** The line that turns git hooks off for the rest of the job. */
+const HOOKS_OFF = 'git config core.hooksPath /dev/null';
+
+/** The git word, wherever a command may start with it. */
+const GIT_WORD = /(?<![\w-])git(?![\w-])/gu;
+
+/** The git subcommands that never run a hook. */
+const HOOKLESS_GIT = new Set(['add', 'apply', 'config', 'diff', 'status']);
+
+/**
+ * Whether a shell line may apply a patch: it names git and an apply word
+ * anywhere, so an option, a quote or extra spacing between them still counts.
+ *
+ * @param {string} line - One shell line.
+ * @returns {boolean} Whether it may apply a patch.
+ */
+function mayApply(line) {
+  return line.search(GIT_WORD) >= 0 && APPLY_WORD.test(line);
+}
+
+/**
+ * Whether a shell line may apply or read the downloaded patch, through git or
+ * any other tool.
+ *
+ * @param {string} line - One shell line.
+ * @returns {boolean} Whether it may touch the patch.
+ */
+function mayTouchPatch(line) {
+  return mayApply(line) || PATCH_PATH.test(line);
+}
+
+/**
+ * Whether a shell line may run a git command that can fire a hook. Each git
+ * call's first word must be a hookless subcommand; an option, a quote or
+ * anything else the scan cannot read counts as a call that can.
+ *
+ * @param {string} line - One shell line.
+ * @returns {boolean} Whether it may run a hook.
+ */
+function mayRunHook(line) {
+  return [...line.matchAll(GIT_WORD)].some(
+    (match) =>
+      !HOOKLESS_GIT.has(
+        line
+          .slice(match.index + match[0].length)
+          .trim()
+          .split(/\s/u)[0],
+      ),
+  );
+}
+
+/**
+ * A step's shell lines, trimmed and without blank lines but otherwise as
+ * written: a pinned script must match its quoting and spacing exactly.
+ *
+ * @param {any} step - The parsed step.
+ * @returns {string[]} Its lines, or none when it runs no shell.
+ */
+function scriptLines(step) {
+  return typeof step?.run === 'string'
+    ? step.run
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line !== '')
+    : [];
+}
+
+/**
+ * Where a step's shell body first departs from a pinned script.
+ *
+ * @param {any} step - The parsed step.
+ * @param {string[]} script - The pinned lines.
+ * @returns {string | undefined} The first difference, or `undefined` when the
+ *   body is exactly the script.
+ */
+function scriptDifference(step, script) {
+  const lines = scriptLines(step);
+  const at = script.findIndex((line, index) => lines[index] !== line);
+  if (at >= 0) {
+    return `line ${at + 1} must be ${JSON.stringify(script[at])}, found ${JSON.stringify(lines[at] ?? null)}`;
+  }
+  return lines.length > script.length
+    ? `line ${script.length + 1} ${JSON.stringify(lines[script.length])} is extra`
+    : undefined;
+}
+
+/**
+ * Whether a step always runs, in the default bash at the checkout root, and
+ * fails its job when it fails.
+ *
+ * @param {any} doc - The parsed workflow.
+ * @param {any} job - The parsed job.
+ * @param {any} step - The parsed step.
+ * @returns {boolean} Whether nothing skips it, swallows its failure, swaps its
+ *   shell or moves it to another folder, where its relative paths would read
+ *   other files.
+ */
+function runsStrictly(doc, job, step) {
+  return (
+    step?.if === undefined &&
+    step?.['continue-on-error'] === undefined &&
+    [step, job?.defaults?.run, doc?.defaults?.run].every(
+      (scope) => scope?.shell === undefined && scope?.['working-directory'] === undefined,
+    )
+  );
+}
+
+/**
+ * Asserts that the verify job checks the patch with the base commit's own
+ * checkers and installs nothing, so no refreshed code can vouch for itself.
+ *
+ * @param {any} doc - The parsed workflow.
+ * @param {any} job - The verify job.
+ */
+function checkRefreshVerify(doc, job) {
+  const rule = 'refresh split';
+  const where = `${REFRESH_WORKFLOW} job verify`;
+  const command = firstCommand(commandTexts(doc, job), INSTALL_COMMAND);
+  check(
+    rule,
+    command === undefined,
+    `${where} runs ${command}, which loads the refreshed dependencies`,
+  );
+  checkPlainActions(where, job);
+  const runs = jobStepList(job).filter((step) => step?.run !== undefined);
+  check(rule, runs.length === 1, `${where} must run its checks in exactly one step`);
+  const [step] = runs;
+  const difference = scriptDifference(step, VERIFY_SCRIPT);
+  check(
+    rule,
+    difference === undefined,
+    `${where} must run exactly the reviewed check script: ${difference}`,
+  );
+  check(
+    rule,
+    runsStrictly(doc, job, step),
+    `${where} must run its check step unconditionally, in bash, at the checkout root, and fail when it fails`,
+  );
+  check(
+    rule,
+    typeof step?.id === 'string' &&
+      job?.outputs?.patchSha === `\${{ steps.${step.id}.outputs.patchSha }}`,
+    `${where} must publish patchSha from its check step`,
+  );
+}
+
+/**
+ * Asserts that a job holding write access or a secret applies or reads the
+ * patch only once verify has passed it, and only through the pinned apply
+ * script, which checks it against verify's checksum first.
+ *
+ * @param {any} doc - The parsed workflow.
+ * @param {string} where - The job, for the message.
+ * @param {any} job - The parsed job.
+ */
+function checkVerifiedApply(doc, where, job) {
+  const rule = 'refresh split';
+  for (const step of jobStepList(job)) {
+    if (!scriptLines(step).some((line) => mayTouchPatch(line))) {
+      continue;
+    }
+    check(rule, needsOf(job).includes('verify'), `${where} applies the patch and must need verify`);
+    check(
+      rule,
+      step.env?.EXPECTED === VERIFIED_SHA,
+      `${where} must take EXPECTED from verify's patchSha`,
+    );
+    const difference = scriptDifference(step, PUSH_APPLY_SCRIPT);
+    check(
+      rule,
+      difference === undefined,
+      `${where} must apply the patch with exactly the reviewed script: ${difference}`,
+    );
+    check(
+      rule,
+      runsStrictly(doc, job, step),
+      `${where} must run its apply step unconditionally, in bash, at the checkout root, and fail when it fails`,
+    );
+  }
+}
+
+/**
+ * Asserts that a job holding write access or a secret turns git hooks off
+ * before any git command that can run one, since a hook could start Node, and
+ * that no line points them anywhere else. Each step turns them off itself: an
+ * earlier step can be skipped by its condition, so it proves nothing.
+ *
+ * @param {string} where - The job, for the message.
+ * @param {any} job - The parsed job.
+ */
+function checkHooksOff(where, job) {
+  const rule = 'refresh split';
+  for (const step of jobStepList(job)) {
+    let off = false;
+    for (const line of scriptLines(step)) {
+      if (/hookspath/iu.test(line)) {
+        check(rule, line === HOOKS_OFF, `${where} must point git hooks only at /dev/null: ${line}`);
+        off ||= line === HOOKS_OFF;
+      } else if (mayRunHook(line)) {
+        check(rule, off, `${where} must disable git hooks in the same step before it runs ${line}`);
+      }
+    }
+  }
+}
+
+/**
+ * Asserts the SDK refresh's split. The refreshed dependencies are unreviewed
+ * code, so only read-only jobs may start Node: the refresh job installs and
+ * tests them with install scripts off, and the verify job re-checks the patch
+ * with the base commit's checkers. A job holding write access or a secret runs
+ * no Node or package manager, calls no workflow, and uses only checkout and
+ * artifact download; the push job applies only the patch verify checksummed.
+ *
+ * @param {Map<string, { text: string, doc: any }>} workflows - Every workflow.
+ */
+function checkRefreshSplit(workflows) {
+  const rule = 'refresh split';
+  const doc = workflows.get(REFRESH_WORKFLOW)?.doc;
+  const jobs = new Map(jobsOf(doc));
+  for (const id of ['refresh', 'verify']) {
+    const job = jobs.get(id);
+    check(
+      rule,
+      job !== undefined && !holdsPrivilege(job, doc),
+      `${REFRESH_WORKFLOW} job ${id} must exist and hold no write access, Environment or secret`,
+    );
+  }
+  for (const [id, job] of jobs) {
+    if (!holdsPrivilege(job, doc)) {
+      continue;
+    }
+    const where = `${REFRESH_WORKFLOW} job ${id}`;
+    check(
+      rule,
+      job.uses === undefined,
+      `${where} holds write access or a secret and calls ${job.uses}`,
+    );
+    const command = firstCommand(commandTexts(doc, job), NODE_COMMAND);
+    check(
+      rule,
+      command === undefined,
+      `${where} holds write access or a secret and runs ${command}`,
+    );
+    checkPlainActions(where, job);
+    checkVerifiedApply(doc, where, job);
+    checkHooksOff(where, job);
+  }
+  check(
+    rule,
+    jobStepList(jobs.get('push')).some((step) => scriptLines(step).some((line) => mayApply(line))),
+    `${REFRESH_WORKFLOW} job push must apply the patch in a step`,
+  );
+  checkRefreshInstall(doc, jobs.get('refresh'));
+  checkRefreshVerify(doc, jobs.get('verify'));
+}
+
+/**
  * Runs every release rule against the real tree or an injected fixture.
  *
  * The rule functions close over the module-level {@link failures} and
@@ -3793,6 +4322,7 @@ export function collectReleaseFailures({
     checkSecretDelivery(workflows);
     checkPrivilegedCache(workflows, actions);
     checkActionPaths(workflows, actions);
+    checkRefreshSplit(workflows);
     return failures.slice();
   } finally {
     currentSources = savedSources;
@@ -7305,10 +7835,1083 @@ const FIXTURES = [
       });
     },
   },
+  {
+    name: 'refresh job gains write access',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh must exist and hold no write access, Environment or secret/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.permissions = { contents: 'write' };
+      });
+    },
+  },
+  {
+    name: 'refresh job reads a secret',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh must exist and hold no write access, Environment or secret/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.refresh.steps.find((candidate) => candidate.id === 'check');
+        step.env = { EXPO_TOKEN: '${{ secrets.EXPO_TOKEN }}' };
+      });
+    },
+  },
+  {
+    name: 'verify job gains write access',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must exist and hold no write access, Environment or secret/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.verify.permissions = { contents: 'write' };
+      });
+    },
+  },
+  {
+    name: 'verify job is gone',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must exist and hold no write access, Environment or secret/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        delete doc.jobs.verify;
+      });
+    },
+  },
+  // Each name the rule must reject in a job holding write access or a secret.
+  ...[
+    'node',
+    'npm',
+    'npx',
+    'pnpm',
+    'pnpx',
+    'yarn',
+    'yarnpkg',
+    'bun',
+    'bunx',
+    'corepack',
+    'node_modules',
+  ].map((command) => ({
+    name: `push job runs ${command}`,
+    rule: 'refresh split',
+    message: new RegExp(
+      String.raw`expo-sdk-refresh\.yml job push holds write access or a secret and runs ${command}$`,
+      'u',
+    ),
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.splice(2, 0, { run: `set -e\nCI=1 ${command} --version` });
+      });
+    },
+  })),
+  {
+    name: 'open-pr job runs npm by path through env',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job open-pr holds write access or a secret and runs npm$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs['open-pr'].steps.unshift({ run: '/usr/bin/env /usr/local/bin/npm --version' });
+      });
+    },
+  },
+  {
+    name: 'push job runs a hyphenated npm tool',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push holds write access or a secret and runs npm$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.splice(2, 0, { run: 'npm-run-all --version' });
+      });
+    },
+  },
+  {
+    name: 'push step runs under a node shell',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push holds write access or a secret and runs node$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.splice(2, 0, { shell: 'node {0}', run: 'process.exit(0)' });
+      });
+    },
+  },
+  {
+    name: 'open-pr job defaults to a node shell',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job open-pr holds write access or a secret and runs node$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs['open-pr'].defaults = { run: { shell: 'node {0}' } };
+      });
+    },
+  },
+  {
+    name: 'the refresh workflow defaults to a node shell',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push holds write access or a secret and runs node$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.defaults = { run: { shell: 'node {0}' } };
+      });
+    },
+  },
+  {
+    name: 'push job sets up Node',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push may use only actions\/checkout and actions\/download-artifact, not actions\/setup-node@/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.splice(2, 0, {
+          uses: 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+          with: { 'node-version': '22', 'package-manager-cache': false },
+        });
+      });
+    },
+  },
+  {
+    name: 'push job runs a local action',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push may use only actions\/checkout and actions\/download-artifact, not \.\/\.github\/actions\/setup-node$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.splice(2, 0, { uses: `./${ACTIONS}/${NODE_ACTION}` });
+      });
+    },
+  },
+  {
+    name: 'verify job runs a local action',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify may use only actions\/checkout and actions\/download-artifact, not \.\/\.github\/actions\/setup-node$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.verify.steps.splice(2, 0, { uses: `./${ACTIONS}/${NODE_ACTION}` });
+      });
+    },
+  },
+  {
+    name: 'verify downloads the artifact into the checkout',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must pass actions\/download-artifact exactly name: expo-sdk-refresh, path: \$\{\{ runner\.temp \}\}\/refresh$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        delete doc.jobs.verify.steps.find((step) =>
+          String(step.uses).startsWith('actions/download-artifact@'),
+        ).with.path;
+      });
+    },
+  },
+  {
+    name: 'push downloads the artifact over the checkout',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must pass actions\/download-artifact exactly name: expo-sdk-refresh, path: \$\{\{ runner\.temp \}\}\/refresh$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.find((step) =>
+          String(step.uses).startsWith('actions/download-artifact@'),
+        ).with.path = '.';
+      });
+    },
+  },
+  {
+    name: 'push downloads the artifact of another run',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must pass actions\/download-artifact exactly name: expo-sdk-refresh, path: \$\{\{ runner\.temp \}\}\/refresh$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        Object.assign(
+          doc.jobs.push.steps.find((step) =>
+            String(step.uses).startsWith('actions/download-artifact@'),
+          ).with,
+          {
+            'run-id': '1',
+            'github-token': '${{ github.token }}',
+          },
+        );
+      });
+    },
+  },
+  {
+    name: 'verify checks out another ref',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must pass actions\/checkout exactly ref: \$\{\{ github\.sha \}\}, persist-credentials: false$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.verify.steps.find((step) =>
+          String(step.uses).startsWith('actions/checkout@'),
+        ).with.ref = 'main';
+      });
+    },
+  },
+  {
+    name: 'push keeps its checkout credentials',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must pass actions\/checkout exactly ref: \$\{\{ github\.sha \}\}, persist-credentials: false$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        delete doc.jobs.push.steps.find((step) => String(step.uses).startsWith('actions/checkout@'))
+          .with['persist-credentials'];
+      });
+    },
+  },
+  {
+    name: 'push checks out with no inputs',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must pass actions\/checkout exactly ref: \$\{\{ github\.sha \}\}, persist-credentials: false$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        delete doc.jobs.push.steps.find((step) => String(step.uses).startsWith('actions/checkout@'))
+          .with;
+      });
+    },
+  },
+  {
+    name: 'native check gains write access',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job native holds write access or a secret and calls \.\/\.github\/workflows\/sms-apk-check\.yml$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.native.permissions = { contents: 'write' };
+      });
+    },
+  },
+  {
+    name: 'verify job installs the refreshed tree',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job verify runs npm, which loads the refreshed dependencies$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          node "$tools/lockfile.mjs" --registry\n',
+        '          npm ci --ignore-scripts\n          node "$tools/lockfile.mjs" --registry\n',
+      );
+    },
+  },
+  {
+    name: 'refresh drops the job-wide install-script switch',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh must set npm_config_ignore_scripts: 'true' for the whole job/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        delete doc.jobs.refresh.env.npm_config_ignore_scripts;
+      });
+    },
+  },
+  {
+    name: 'a refresh step turns install scripts back on',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh turns install scripts back on: NPM_CONFIG_IGNORE_SCRIPTS: false$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.refresh.steps.find((candidate) => candidate.id === 'check');
+        step.env = { NPM_CONFIG_IGNORE_SCRIPTS: 'false' };
+      });
+    },
+  },
+  {
+    name: 'a refresh step writes install scripts back on for later steps',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh turns install scripts back on: IGNORE_SCRIPTS=false'$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.splice(2, 0, {
+          run: `echo 'NPM_CONFIG_IGNORE_SCRIPTS=false' >> "$GITHUB_ENV"`,
+        });
+      });
+    },
+  },
+  {
+    name: 'the refresh workflow turns install scripts back on',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh turns install scripts back on: NPM_CONFIG_IGNORE_SCRIPTS: false$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.env = { NPM_CONFIG_IGNORE_SCRIPTS: 'false' };
+      });
+    },
+  },
+  {
+    name: 'the refresh job sets install scripts both ways',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh turns install scripts back on: npm_config_ignore-scripts: false$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.env['npm_config_ignore-scripts'] = 'false';
+      });
+    },
+  },
+  {
+    name: 'a refresh step passes install scripts false as a separate word',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh turns install scripts back on: --ignore-scripts false$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({ run: 'npm ci --ignore-scripts false' });
+      });
+    },
+  },
+  {
+    name: 'a refresh step passes install scripts false quoted',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job refresh turns install scripts back on: --ignore-scripts "false"$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.refresh.steps.push({ run: 'npm ci --ignore-scripts "false"' });
+      });
+    },
+  },
+  {
+    name: 'verify runs the checker from the refreshed tree',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 24 must be "node \\"\$tools\/checker\.mjs\\"", found "node scripts\/check-refresh-diff\.mjs"$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'node "$tools/checker.mjs"',
+        'node scripts/check-refresh-diff.mjs',
+      );
+    },
+  },
+  {
+    name: 'verify never copies the checker aside',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 20 must be "cp scripts\/check-refresh-diff\.mjs \\"\$tools\/checker\.mjs\\"", found "cp scripts\/lint-lockfile\.mjs/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          cp scripts/check-refresh-diff.mjs "$tools/checker.mjs"\n',
+        '',
+      );
+    },
+  },
+  {
+    name: 'verify copies its checkers into the downloaded artifact folder',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 19 must be "tools=\\"\$\(mktemp -d\)\\"", found "cp scripts\/check-refresh-diff\.mjs \\"\$RUNNER_TEMP\/refresh\/checker\.mjs\\""$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.run?.includes('$tools'));
+        step.run = step.run
+          .replace('tools="$(mktemp -d)"\n', '')
+          .replaceAll('"$tools/', '"$RUNNER_TEMP/refresh/');
+      });
+    },
+  },
+  {
+    name: 'verify copies its checkers after applying the patch',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 20 must be "cp scripts\/check-refresh-diff\.mjs \\"\$tools\/checker\.mjs\\"", found "git apply --check \\"\$patch\\""$/u,
+    mutate(workflows) {
+      const copies =
+        '          cp scripts/check-refresh-diff.mjs "$tools/checker.mjs"\n' +
+        '          cp scripts/lint-lockfile.mjs "$tools/lockfile.mjs"\n';
+      const apply = '          git apply --check "$patch"\n          git apply "$patch"\n';
+      replaceInWorkflow(workflows, REFRESH_WORKFLOW, `${copies}${apply}`, `${apply}${copies}`);
+    },
+  },
+  {
+    name: 'verify skips the lockfile lint',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 25 must be "node \\"\$tools\/lockfile\.mjs\\" --registry", found "echo/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          node "$tools/lockfile.mjs" --registry\n',
+        '',
+      );
+    },
+  },
+  {
+    name: 'verify lints the lockfile without the registry',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 25 must be "node \\"\$tools\/lockfile\.mjs\\" --registry", found "node \\"\$tools\/lockfile\.mjs\\""$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'node "$tools/lockfile.mjs" --registry',
+        'node "$tools/lockfile.mjs"',
+      );
+    },
+  },
+  {
+    name: 'verify lints the lockfile before applying the patch',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 20 must be "cp scripts\/check-refresh-diff\.mjs \\"\$tools\/checker\.mjs\\"", found "node \\"\$tools\/lockfile\.mjs\\" --registry"$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          node "$tools/lockfile.mjs" --registry\n',
+        '',
+      );
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          cp scripts/check-refresh-diff.mjs',
+        '          node "$tools/lockfile.mjs" --registry\n          cp scripts/check-refresh-diff.mjs',
+      );
+    },
+  },
+  {
+    name: 'verify lints the lockfile with the patched tree linter',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 25 must be "node \\"\$tools\/lockfile\.mjs\\" --registry", found "node scripts\/lint-lockfile\.mjs --registry"$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'node "$tools/lockfile.mjs"',
+        'node scripts/lint-lockfile.mjs',
+      );
+    },
+  },
+  {
+    name: 'verify publishes no checksum of the patch',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 26 must be "echo \\"patchSha=\$\(sha256sum/u,
+    mutate(workflows) {
+      replaceInWorkflow(workflows, REFRESH_WORKFLOW, 'sha256sum "$patch"', 'md5sum "$patch"');
+    },
+  },
+  {
+    name: 'verify lets the checker fail',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 24 must be "node \\"\$tools\/checker\.mjs\\"", found "node \\"\$tools\/checker\.mjs\\" \|\| true"$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'node "$tools/checker.mjs"\n',
+        'node "$tools/checker.mjs" || true\n',
+      );
+    },
+  },
+  {
+    name: 'verify copies the checker only in a comment',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 1 must be "set -euo pipefail", found "# cp scripts\/check-refresh-diff\.mjs/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        const copy = 'cp scripts/check-refresh-diff.mjs "$tools/checker.mjs"\n';
+        step.run = `# ${copy}${step.run.replace(copy, '')}`;
+      });
+    },
+  },
+  {
+    name: 'verify runs its checks in a second step',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job verify must run its checks in exactly one step$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        const checks = 'node "$tools/checker.mjs"\nnode "$tools/lockfile.mjs" --registry\n';
+        step.run = step.run.replace(checks, '');
+        doc.jobs.verify.steps.push({ run: checks });
+      });
+    },
+  },
+  {
+    name: 'verify lets its check step fail',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run its check step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        step['continue-on-error'] = true;
+      });
+    },
+  },
+  {
+    name: 'verify runs its check step only on a first attempt',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run its check step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        step.if = "github.run_attempt == '1'";
+      });
+    },
+  },
+  {
+    name: 'verify runs its check step under sh',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run its check step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        step.shell = 'sh {0}';
+      });
+    },
+  },
+  {
+    name: 'verify defaults to sh',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run its check step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.verify.defaults = { run: { shell: 'sh {0}' } };
+      });
+    },
+  },
+  {
+    name: 'the refresh workflow defaults to sh',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run its check step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.defaults = { run: { shell: 'sh {0}' } };
+      });
+    },
+  },
+  {
+    name: 'verify runs its check step in the artifact folder',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run its check step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        step['working-directory'] = '${{ runner.temp }}/refresh';
+      });
+    },
+  },
+  {
+    name: 'push defaults to the artifact folder',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must run its apply step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.defaults = { run: { 'working-directory': '${{ runner.temp }}/refresh' } };
+      });
+    },
+  },
+  {
+    name: 'the refresh workflow defaults to the artifact folder',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run its check step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.defaults = { run: { 'working-directory': '${{ runner.temp }}/refresh' } };
+      });
+    },
+  },
+  {
+    name: 'verify publishes patchSha from another step',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job verify must publish patchSha from its check step$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.verify.outputs.patchSha = '${{ steps.other.outputs.patchSha }}';
+      });
+    },
+  },
+  {
+    name: 'verify drops its path allow-list',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 14 must be "if \[ \\"\$paths\\" != \\"package-lock\.json package\.json \\" \]; then", found "if false; then"$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        step.run = step.run.replace(
+          'if [ "$paths" != "package-lock.json package.json " ]; then',
+          'if false; then',
+        );
+      });
+    },
+  },
+  {
+    name: 'verify publishes the checksum before its checks',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 24 must be "node \\"\$tools\/checker\.mjs\\"", found "echo \\"patchSha=/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        const lines = step.run.trimEnd().split('\n');
+        const sha = lines.pop();
+        lines.splice(-2, 0, sha);
+        step.run = `${lines.join('\n')}\n`;
+      });
+    },
+  },
+  {
+    name: 'verify loosens its shell options',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 1 must be "set -euo pipefail", found "set -uo pipefail"$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        step.run = step.run.replace('set -euo pipefail', 'set -uo pipefail');
+      });
+    },
+  },
+  {
+    name: 'verify applies the patch before its guard',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 3 must be "numstat=.*", found "git apply \\"\$patch\\""$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        const start = 'patch="$RUNNER_TEMP/refresh/refresh.patch"\n';
+        step.run = step.run.replace(start, `${start}git apply "$patch"\n`);
+      });
+    },
+  },
+  {
+    name: 'verify runs a command after its checks',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job verify must run exactly the reviewed check script: line 27 "git checkout -- \." is extra$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.verify.steps.find((candidate) => candidate.id === 'check');
+        step.run = `${step.run}git checkout -- .\n`;
+      });
+    },
+  },
+  {
+    name: 'push does not wait for verify',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push applies the patch and must need verify$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '    needs: [refresh, verify]\n',
+        '    needs: refresh\n',
+      );
+    },
+  },
+  {
+    name: 'push checks a checksum the refresh job wrote',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'EXPECTED: ${{ needs.verify.outputs.patchSha }}',
+        'EXPECTED: ${{ needs.refresh.outputs.patchSha }}',
+      );
+    },
+  },
+  {
+    name: 'push never checks the checksum',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must apply the patch with exactly the reviewed script: line 7 must be "echo \\"\$EXPECTED {2}\$patch\\" \| sha256sum -c -", found "numstat=/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        '          echo "$EXPECTED  $patch" | sha256sum -c -\n',
+        '',
+      );
+    },
+  },
+  {
+    name: 'push applies the patch before checking its checksum',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must apply the patch with exactly the reviewed script: line 7 must be "echo \\"\$EXPECTED {2}\$patch\\" \| sha256sum -c -", found "numstat=/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.push.steps.find((candidate) => candidate.env?.EXPECTED !== undefined);
+        const sum = 'echo "$EXPECTED  $patch" | sha256sum -c -\n';
+        step.run = `${step.run.replace(sum, '')}${sum}`;
+      });
+    },
+  },
+  {
+    name: 'push checks the patch against a sums file',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must apply the patch with exactly the reviewed script: line 7 must be "echo \\"\$EXPECTED {2}\$patch\\" \| sha256sum -c -", found "sha256sum -c \\"\$RUNNER_TEMP\/refresh\/sums\\""$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'echo "$EXPECTED  $patch" | sha256sum -c -',
+        'sha256sum -c "$RUNNER_TEMP/refresh/sums"',
+      );
+    },
+  },
+  {
+    name: 'push checks the checksum only in a comment',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must apply the patch with exactly the reviewed script: line 7 must be "echo \\"\$EXPECTED {2}\$patch\\" \| sha256sum -c -", found "# echo/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'echo "$EXPECTED  $patch" | sha256sum -c -',
+        '# echo "$EXPECTED  $patch" | sha256sum -c -',
+      );
+    },
+  },
+  {
+    name: 'push drops its path allow-list',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must apply the patch with exactly the reviewed script: line 19 must be "if \[ \\"\$paths\\" != \\"package-lock\.json package\.json \\" \]; then", found "if false; then"$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.push.steps.find((candidate) => candidate.env?.EXPECTED !== undefined);
+        step.run = step.run.replace(
+          'if [ "$paths" != "package-lock.json package.json " ]; then',
+          'if false; then',
+        );
+      });
+    },
+  },
+  {
+    name: 'push applies a second patch in another step',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must apply the patch with exactly the reviewed script: line 2 must be "patch=\\"\$RUNNER_TEMP\/refresh\/refresh\.patch\\"", found "git apply \\"\$RUNNER_TEMP\/refresh\/other\.patch\\""$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.splice(3, 0, {
+          env: { EXPECTED: '${{ needs.verify.outputs.patchSha }}' },
+          run: 'set -euo pipefail\ngit apply "$RUNNER_TEMP/refresh/other.patch"\n',
+        });
+      });
+    },
+  },
+  {
+    name: 'push applies another patch with a wide gap',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({ run: 'git  apply "$RUNNER_TEMP/refresh/other.patch"\n' });
+      });
+    },
+  },
+  {
+    name: 'push applies another patch through git -c',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({
+          run: 'git -c core.whitespace=nowarn apply "$RUNNER_TEMP/refresh/other.patch"\n',
+        });
+      });
+    },
+  },
+  {
+    name: 'push applies another patch through a quoted git',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({ run: '"git" apply "$RUNNER_TEMP/refresh/other.patch"\n' });
+      });
+    },
+  },
+  {
+    name: 'push applies the patch with patch(1)',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({ run: 'patch -p1 < "$RUNNER_TEMP/refresh/refresh.patch"\n' });
+      });
+    },
+  },
+  {
+    name: 'push copies the patch out through runner.temp',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({ run: 'cp "${{ runner.temp }}/refresh/x" fix.diff\n' });
+      });
+    },
+  },
+  {
+    name: 'push applies the patch with git am',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({
+          env: { PATCH: '${{ runner.temp }}/refresh/refresh.patch' },
+          run: 'git config core.hooksPath /dev/null\ngit am "$PATCH"\n',
+        });
+      });
+    },
+  },
+  {
+    name: 'push reads the patch by its file name',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({
+          run: 'cd /home/runner/work/_temp/refresh\ncat refresh.patch\n',
+        });
+      });
+    },
+  },
+  {
+    name: 'push lists the downloaded artifact folder',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must take EXPECTED from verify's patchSha$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({ run: 'ls -la "$RUNNER_TEMP/refresh"\n' });
+      });
+    },
+  },
+  {
+    name: 'push lets its apply step fail',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must run its apply step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.push.steps.find((candidate) => candidate.env?.EXPECTED !== undefined);
+        step['continue-on-error'] = true;
+      });
+    },
+  },
+  {
+    name: 'push applies the patch under sh',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must run its apply step unconditionally, in bash, at the checkout root, and fail when it fails$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.push.steps.find((candidate) => candidate.env?.EXPECTED !== undefined);
+        step.shell = 'sh {0}';
+      });
+    },
+  },
+  {
+    name: 'push no longer applies the patch',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job push must apply the patch in a step$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps = doc.jobs.push.steps.filter(
+          (candidate) => candidate.env?.EXPECTED === undefined,
+        );
+      });
+    },
+  },
+  {
+    name: 'open-pr applies the patch too',
+    rule: 'refresh split',
+    message: /expo-sdk-refresh\.yml job open-pr applies the patch and must need verify$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.push.steps.find((candidate) => candidate.env?.EXPECTED !== undefined);
+        doc.jobs['open-pr'].steps.unshift(structuredClone(step));
+      });
+    },
+  },
+  {
+    name: 'push commits with git hooks enabled',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must disable git hooks in the same step before it runs git switch -c "\$branch"$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'git config core.hooksPath /dev/null',
+        'git config core.hooksPath .husky/_',
+      );
+    },
+  },
+  {
+    name: 'push points git hooks at the tree in lower case',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must point git hooks only at \/dev\/null: git config core\.hookspath \.husky$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'git config core.hooksPath /dev/null',
+        'git config core.hookspath .husky',
+      );
+    },
+  },
+  {
+    name: 'push disables git hooks only after committing',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must disable git hooks in the same step before it runs git switch -c "\$branch"$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        const step = doc.jobs.push.steps.find((candidate) => candidate.id === 'push');
+        const hooks = 'git config core.hooksPath /dev/null\n';
+        step.run = `${step.run.replace(hooks, '')}${hooks}`;
+      });
+    },
+  },
+  {
+    name: 'push disables git hooks only in a comment',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must disable git hooks in the same step before it runs git switch -c "\$branch"$/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        'git config core.hooksPath /dev/null',
+        '# git config core.hooksPath /dev/null',
+      );
+    },
+  },
+  {
+    name: 'push amends a commit before disabling git hooks',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must disable git hooks in the same step before it runs git commit --amend --no-edit$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.splice(3, 0, { run: 'git commit --amend --no-edit' });
+      });
+    },
+  },
+  {
+    name: 'push points git hooks back at the tree for one commit',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must point git hooks only at \/dev\/null: git -c core\.hooksPath=\.husky commit -m/u,
+    mutate(workflows) {
+      replaceInWorkflow(
+        workflows,
+        REFRESH_WORKFLOW,
+        "git commit -m 'chore(deps): refresh",
+        "git -c core.hooksPath=.husky commit -m 'chore(deps): refresh",
+      );
+    },
+  },
+  {
+    name: 'push runs git in a later step than the one that disables hooks',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job push must disable git hooks in the same step before it runs git tag refresh$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.push.steps.push({ run: 'git tag refresh' });
+      });
+    },
+  },
+  {
+    name: 'open-pr pushes with git hooks on',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job open-pr must disable git hooks in the same step before it runs git push origin HEAD$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs['open-pr'].steps.unshift({ run: 'git push origin HEAD' });
+      });
+    },
+  },
+  {
+    name: 'open-pr commits through git -c with git hooks on',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job open-pr must disable git hooks in the same step before it runs git -c user\.name=x commit --allow-empty -m x$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs['open-pr'].steps.unshift({ run: 'git -c user.name=x commit --allow-empty -m x' });
+      });
+    },
+  },
+  {
+    name: 'open-pr resets with git hooks on',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job open-pr must disable git hooks in the same step before it runs git reset --hard$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs['open-pr'].steps.unshift({ run: 'git reset --hard' });
+      });
+    },
+  },
+  {
+    name: 'open-pr pushes through a quoted git with git hooks on',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job open-pr must disable git hooks in the same step before it runs "git" push origin HEAD$/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs['open-pr'].steps.unshift({ run: '"git" push origin HEAD' });
+      });
+    },
+  },
+  {
+    name: 'a refresh job passes every secret to a remote workflow',
+    rule: 'refresh split',
+    message:
+      /expo-sdk-refresh\.yml job extra holds write access or a secret and calls octo\/tools\/\.github\/workflows\/x\.yml@/u,
+    mutate(workflows) {
+      editWorkflow(workflows, REFRESH_WORKFLOW, (doc) => {
+        doc.jobs.extra = {
+          needs: 'push',
+          permissions: { contents: 'read' },
+          uses: 'octo/tools/.github/workflows/x.yml@0123456789abcdef0123456789abcdef01234567',
+          secrets: 'inherit',
+        };
+      });
+    },
+  },
 ];
 
 /** The minimum number of fixture cases; guards against a vacuous table. */
-const MIN_FIXTURES = 269;
+const MIN_FIXTURES = 365;
 
 /**
  * Proves the fixture harness can observe a broken rule and that the symlinked
@@ -7317,6 +8920,11 @@ const MIN_FIXTURES = 269;
  * @returns {void}
  */
 export function runFixtures() {
+  execFileSync(
+    process.execPath,
+    [fileURLToPath(new URL('./check-refresh-diff.mjs', import.meta.url)), '--self-test'],
+    { stdio: 'inherit' },
+  );
   easEnvSelfTest();
   findMatchingUpdateSelfTest();
   verifyApkSelfTest();
@@ -7436,7 +9044,7 @@ function main() {
         'preview namespace, tag provenance, gh tokens, pull-request isolation,\n' +
         'orchestration, asset safety, paginated update lookup, local build hygiene,\n' +
         'APK signature profiles, release-secret boundaries, secret delivery, the\n' +
-        'privileged npm cache and action paths all hold.',
+        'privileged npm cache, action paths and the SDK refresh split all hold.',
     );
   }
 }

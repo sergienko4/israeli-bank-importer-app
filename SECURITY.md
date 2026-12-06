@@ -100,6 +100,17 @@ checks. The rules below are enforced automatically, not by convention:
   another action the job downloaded under checkout's name.
   `npm run check:release` fails on any `uses` that climbs out of the repository
   it names, so the other rules can trust an action's name.
+- **The SDK refresh pushes only a verified two-file patch.** Refreshed
+  dependency code runs only in jobs with no write access and no secret: the
+  refresh job with install scripts off, and the APK check it calls, which
+  installs with them on. A read-only job copies the base commit's checkers
+  into a fresh temporary folder outside the downloaded patch, applies the
+  patch, runs those copies on it and records its checksum. The job that can
+  write applies only a patch with that checksum, runs no Node or package
+  manager, and turns git hooks off in each step before any git command that
+  can run one. `npm run check:release` pins both scripts line for line, and fails if
+  a job holding write access or a secret (including `secrets: inherit`) names
+  Node or a package manager.
 - **Transitive vulnerabilities are patched with version-scoped `overrides`.**
   Scoped keys (for example `brace-expansion@1`) are used deliberately: a blanket
   bump would drag a CommonJS consumer onto an ESM-only major and break the

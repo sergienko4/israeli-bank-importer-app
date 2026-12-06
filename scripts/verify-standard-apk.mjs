@@ -43,26 +43,52 @@ export function parseBadging(text) {
 }
 
 /**
- * Parses the first signer's SHA-256 digest from `apksigner verify --print-certs`.
+ * Parses the signer's SHA-256 digest from `apksigner verify --print-certs`.
+ *
+ * Reads the anchor APK, so it applies the same single-signer rule as
+ * {@link verifyIdentity}: an anchor with any other signer count is unusable.
  *
  * @param {string} text - The command output.
- * @returns {string | null} The lowercase digest, or null when absent.
+ * @returns {string | null} The lowercase digest, or null unless exactly one signer is found.
  */
 export function parseSignerSha256(text) {
   const digests = signerDigests(text);
-  return digests.length === 0 ? null : digests[0];
+  return digests.length === 1 ? digests[0] : null;
 }
+
+/**
+ * A signer digest line in either `apksigner` layout: build-tools 36 prints
+ * `Signer #1 certificate`, while 37 names the scheme, as `V2 Signer:
+ * certificate` or `V2 Signer #1: certificate`. The verifier uses the runner's
+ * newest build-tools, so it must read both.
+ */
+const SIGNER_DIGEST_LINE =
+  /^(?:Signer #\d+|V(?:1|2|3\.0) Signer(?: #\d+)?:) certificate SHA-256 digest: ([0-9a-f]{64})$/iu;
 
 /**
  * Parses every signer's SHA-256 digest.
  *
+ * The certificate DN is printed verbatim and is chosen by whoever signed the
+ * APK, so it can embed a forged digest line, or a newline followed by one.
+ * Each line must therefore match {@link SIGNER_DIGEST_LINE} whole. Any other
+ * line naming a SHA-256 digest makes the whole output unreadable: that covers
+ * a spoof hidden in a DN, a key-rotation or source-stamp signer this check
+ * does not model, and a future `apksigner` layout.
+ *
  * @param {string} text - `apksigner verify --print-certs` output.
- * @returns {string[]} Each lowercase digest.
+ * @returns {string[]} Each lowercase digest, or none when any digest line is unrecognized.
  */
 export function signerDigests(text) {
-  return [...text.matchAll(/Signer #\d+ certificate SHA-256 digest: ([0-9a-f]{64})/giu)].map(
-    (match) => match[1].toLowerCase(),
-  );
+  const digests = [];
+  for (const line of text.split(/\r?\n/u)) {
+    const match = SIGNER_DIGEST_LINE.exec(line);
+    if (match !== null) {
+      digests.push(match[1].toLowerCase());
+    } else if (/SHA-256 digest/iu.test(line)) {
+      return [];
+    }
+  }
+  return digests;
 }
 
 /**
@@ -154,6 +180,15 @@ export function selfTest() {
   const badging =
     "package: name='com.sergienko4.israelibankimporter' versionCode='42' versionName='1.2.3'";
   const signer = `Signer #1 certificate SHA-256 digest: ${'a'.repeat(64)}`;
+  // Shapes copied from real build-tools 37 output, with synthetic digests.
+  const fullV2Block = [
+    'V2 Signer: certificate DN: CN=, OU=, O=, L=, ST=, C=US',
+    `V2 Signer: certificate SHA-256 digest: ${'a'.repeat(64)}`,
+    `V2 Signer: certificate SHA-1 digest: ${'c'.repeat(40)}`,
+    `V2 Signer: certificate MD5 digest: ${'d'.repeat(32)}`,
+  ].join('\n');
+  const rotated = 'V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647)';
+  const legacy = 'V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32)';
   const cases = [
     ['valid identity', badging, signer, metadata, 'a'.repeat(64), 0],
     [
@@ -185,6 +220,91 @@ export function selfTest() {
     ],
     ['wrong tag version', badging, signer, metadata, 'a'.repeat(64), 1],
     ['invalid anchor', badging, signer, metadata, 'not-a-digest', 1],
+    [
+      'build-tools 37 v2 signer',
+      badging,
+      `V2 Signer: certificate SHA-256 digest: ${'a'.repeat(64)}`,
+      metadata,
+      'a'.repeat(64),
+      0,
+    ],
+    [
+      'build-tools 37 v3 signer',
+      badging,
+      `V3.0 Signer: certificate SHA-256 digest: ${'a'.repeat(64)}`,
+      metadata,
+      'a'.repeat(64),
+      0,
+    ],
+    [
+      'build-tools 37 wrong signer',
+      badging,
+      `V2 Signer: certificate SHA-256 digest: ${'a'.repeat(64)}`,
+      metadata,
+      'b'.repeat(64),
+      1,
+    ],
+    [
+      'build-tools 37 two signers',
+      badging,
+      `V2 Signer #1: certificate SHA-256 digest: ${'a'.repeat(64)}\nV2 Signer #2: certificate SHA-256 digest: ${'b'.repeat(64)}`,
+      metadata,
+      'a'.repeat(64),
+      1,
+    ],
+    ['build-tools 37 full v2 block', badging, fullV2Block, metadata, 'a'.repeat(64), 0],
+    [
+      'build-tools 37 rotated signer spoofing the anchor in its DN',
+      badging,
+      [
+        `${rotated} certificate DN: CN=V2 Signer: certificate SHA-256 digest: ${'a'.repeat(64)}`,
+        `${rotated} certificate SHA-256 digest: ${'b'.repeat(64)}`,
+        `${legacy} certificate DN: CN=old`,
+        `${legacy} certificate SHA-256 digest: ${'e'.repeat(64)}`,
+      ].join('\n'),
+      metadata,
+      'a'.repeat(64),
+      1,
+    ],
+    [
+      'build-tools 36 rotated signer spoofing the anchor in its DN',
+      badging,
+      [
+        `Signer (minSdkVersion=33, maxSdkVersion=2147483647) certificate DN: CN="Signer #1 certificate SHA-256 digest: ${'a'.repeat(64)}"`,
+        `Signer (minSdkVersion=33, maxSdkVersion=2147483647) certificate SHA-256 digest: ${'b'.repeat(64)}`,
+      ].join('\n'),
+      metadata,
+      'a'.repeat(64),
+      1,
+    ],
+    [
+      'DN with an embedded newline spoofing a whole signer line',
+      badging,
+      [
+        `${rotated} certificate DN: CN=x`,
+        `V2 Signer: certificate SHA-256 digest: ${'a'.repeat(64)}`,
+        `${rotated} certificate SHA-256 digest: ${'b'.repeat(64)}`,
+      ].join('\n'),
+      metadata,
+      'a'.repeat(64),
+      1,
+    ],
+    [
+      'unrecognized signer scheme beside a matching signer',
+      badging,
+      `${fullV2Block}\nV3.2 Hybrid Signer: (minSdkVersion=37) certificate SHA-256 digest: ${'b'.repeat(64)}`,
+      metadata,
+      'a'.repeat(64),
+      1,
+    ],
+    [
+      'digest longer than SHA-256',
+      badging,
+      `V2 Signer: certificate SHA-256 digest: ${'a'.repeat(65)}`,
+      metadata,
+      'a'.repeat(64),
+      1,
+    ],
   ];
   for (const [name, badgingText, signerText, metadataValue, anchor, expectedFailures] of cases) {
     const failures = verifyIdentity({
@@ -200,7 +320,12 @@ export function selfTest() {
       );
     }
   }
-  console.log(`verify-standard-apk self-test: ${cases.length} cases passed.`);
+  if (
+    parseSignerSha256(`${signer}\nSigner #2 certificate SHA-256 digest: ${'b'.repeat(64)}`) !== null
+  ) {
+    throw new Error('self-test: an anchor with two signers must not yield a digest');
+  }
+  console.log(`verify-standard-apk self-test: ${cases.length + 1} cases passed.`);
 }
 
 /**

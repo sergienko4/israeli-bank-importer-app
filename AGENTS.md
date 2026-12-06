@@ -140,13 +140,34 @@ Every workflow that touches EAS starts with the same `EXPO_TOKEN` guard step, so
 a fork without an Expo account gets a green skip instead of a red run. Keep that
 shape when adding one.
 
-`expo-sdk-refresh.yml` owns the Expo SDK 57 patch line. It runs weekly, applies
-`npx expo install --fix`, proves the result with every CI gate that needs no
-secret (including Expo Doctor and the importer contract), and calls
-`sms-apk-check.yml` for the APK build and JVM tests before it opens a pull
-request. It uses `GITHUB_TOKEN`, so that pull request normally starts no
+`expo-sdk-refresh.yml` owns the Expo SDK 57 patch line. It runs weekly. The
+`refresh` job is read-only and sets `npm_config_ignore_scripts=true` for the
+whole job, so `npm ci --ignore-scripts` and `expo install --fix` both skip
+dependency install scripts. It proves the
+result with every CI gate that needs no secret (including Expo Doctor and the
+importer contract), runs `scripts/check-refresh-diff.mjs` (only existing
+dependency versions may move), and uploads a two-file patch. A read-only
+`verify` job copies the base commit's two checkers into a fresh temporary
+folder outside the downloaded patch, applies the patch, runs those copies, and
+records the patch's checksum.
+A `push` job with write access and no Node/npm applies the patch only when its
+checksum matches, asserts exactly `package.json` and `package-lock.json` are
+regular 100644 text files, turns git hooks off in each step before any git
+command that can run one, and pushes a run-scoped branch. It
+then calls `sms-apk-check.yml` for the APK build and JVM tests before opening
+the pull request with `GITHUB_TOKEN`, so that pull request normally starts no
 workflows: the gates run inside the workflow. If GitHub offers "Approve
 workflows to run", approve it and wait for the required checks before merging.
+`npm run check:release` pins the verify and apply scripts line for line, run in
+bash at the checkout root, and requires any push step that applies or reads
+the patch to be that apply script. It fails when a job here that holds write
+access or a secret names Node or a package manager, calls a workflow, or uses
+an action other than checkout of the base commit without stored credentials or
+download of this run's artifact into the runner's temp folder.
+The GitHub App token (or a maintainer close/reopen) that would make normal
+`pull_request` CI run remains owner-gated. The accepted residual is that a
+normal `pull_request` run executes refreshed dependency install scripts with
+`SONAR_TOKEN` available, as any dependency PR does.
 Do not hand this line back to Dependabot — an expo patch can move a native pin,
 and Dependabot resolves to npm `latest` instead of the SDK's
 `bundledNativeModules`.
